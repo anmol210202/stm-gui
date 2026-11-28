@@ -2,6 +2,8 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +27,7 @@ const (
 	defaultMaxUpdateSize   = int64(512 << 20)
 	releaseCheckTimeout    = 5 * time.Second
 	manifestFetchTimeout   = 10 * time.Second
+	checksumFetchTimeout   = 15 * time.Second
 	downloadRequestTimeout = 60 * time.Second
 	maxRedirects           = 10
 )
@@ -44,6 +47,74 @@ func updateURLForArch(arch string) (string, error) {
 		return "", fmt.Errorf("stm binary updates require an amd64 build, got %s", arch)
 	}
 	return "https://gitlab.com/stmproject/stm/-/raw/binaries/stm-linux-amd64", nil
+}
+
+func checksumLocation(binaryURL string) (string, string, error) {
+	u, err := url.Parse(binaryURL)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid update URL: %w", err)
+	}
+	filename := path.Base(u.Path)
+	if filename == "" || filename == "." || filename == "/" {
+		return "", "", fmt.Errorf("update URL has no binary filename: %s", binaryURL)
+	}
+
+	sumsURL := *u
+	sumsURL.Path = path.Join(path.Dir(u.Path), "SHA256SUMS")
+	sumsURL.RawQuery = ""
+	sumsURL.Fragment = ""
+	return sumsURL.String(), filename, nil
+}
+
+func parseSHA256Sums(data []byte, filename string) (string, error) {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[len(fields)-1], "*")
+		if path.Base(name) != filename {
+			continue
+		}
+
+		sum := strings.ToLower(fields[0])
+		if len(sum) != sha256.Size*2 {
+			return "", fmt.Errorf("invalid SHA256 checksum for %s", filename)
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			return "", fmt.Errorf("invalid SHA256 checksum for %s", filename)
+		}
+		return sum, nil
+	}
+	return "", fmt.Errorf("no SHA256 checksum found for %s", filename)
+}
+
+func fetchExpectedChecksum(binaryURL string) (string, error) {
+	sumsURL, filename, err := checksumLocation(binaryURL)
+	if err != nil {
+		return "", err
+	}
+
+	client := &http.Client{Timeout: checksumFetchTimeout}
+	resp, err := client.Get(sumsURL)
+	if err != nil {
+		return "", fmt.Errorf("failed to download %s: %w", sumsURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checksum download returned HTTP %d", resp.StatusCode)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("failed to read checksum manifest: %w", err)
+	}
+	return parseSHA256Sums(data, filename)
 }
 
 type versionIdentifier struct {
@@ -419,6 +490,11 @@ func DownloadAndApplyUpdate(downloadURL string, exePath string) error {
 		}
 	}
 
+	expectedSum, err := fetchExpectedChecksum(downloadURL)
+	if err != nil {
+		return fmt.Errorf("checksum verification failed: %w", err)
+	}
+
 	exeDir := filepath.Dir(exePath)
 	tmpFile, err := os.CreateTemp(exeDir, ".stm-update-*")
 	if err != nil {
@@ -447,16 +523,17 @@ func DownloadAndApplyUpdate(downloadURL string, exePath string) error {
 	}
 	limited := io.LimitReader(resp.Body, limit+1)
 
+	hasher := sha256.New()
 	header := make([]byte, elfHeaderSize)
 	n, err := io.ReadFull(limited, header)
 	if err != nil || !validELFHeader(header[:n]) {
 		return closeTempWithError(tmpFile, errors.New("downloaded file is not a valid ELF binary"))
 	}
-	if _, err := tmpFile.Write(header[:n]); err != nil {
+	if _, err := io.MultiWriter(tmpFile, hasher).Write(header[:n]); err != nil {
 		return closeTempWithError(tmpFile, fmt.Errorf("failed to write ELF header: %w", err))
 	}
 
-	copied, err := io.Copy(tmpFile, limited)
+	copied, err := io.Copy(io.MultiWriter(tmpFile, hasher), limited)
 	if err != nil {
 		return closeTempWithError(tmpFile, fmt.Errorf("failed to stream binary: %w", err))
 	}
@@ -466,6 +543,11 @@ func DownloadAndApplyUpdate(downloadURL string, exePath string) error {
 	}
 	if resp.ContentLength >= 0 && total != resp.ContentLength {
 		return closeTempWithError(tmpFile, fmt.Errorf("download size mismatch: got %d bytes, expected %d", total, resp.ContentLength))
+	}
+
+	actualSum := hex.EncodeToString(hasher.Sum(nil))
+	if actualSum != expectedSum {
+		return closeTempWithError(tmpFile, fmt.Errorf("SHA256 mismatch: got %s, expected %s", actualSum, expectedSum))
 	}
 
 	if err := tmpFile.Chmod(0755); err != nil {

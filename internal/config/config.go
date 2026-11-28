@@ -163,14 +163,22 @@ func LoadEmbeddedManifest() (*Manifest, error) {
 	return &m, nil
 }
 
-func LoadManifest() (*Manifest, error) {
-	if data, err := os.ReadFile(manifestOverridePath()); err == nil {
-		var m Manifest
-		if err := json.Unmarshal(data, &m); err == nil {
-			return &m, nil
-		}
+func loadManifestOverride() (*Manifest, bool) {
+	data, err := os.ReadFile(manifestOverridePath())
+	if err != nil {
+		return nil, false
 	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, false
+	}
+	return &m, true
+}
 
+func LoadManifest() (*Manifest, error) {
+	if m, ok := loadManifestOverride(); ok {
+		return m, nil
+	}
 	return LoadEmbeddedManifest()
 }
 
@@ -235,32 +243,60 @@ func enforceAceSLSComponent(remote, embedded *Manifest) {
 // back to the embedded manifest when offline, malformed, or when a remote
 // component would replace AceSLS with an obsolete hook.
 func FetchLatestManifest() *Manifest {
-	embedded, _ := LoadManifest()
-	if _, err := os.Stat(manifestOverridePath()); err == nil {
-		return embedded
+	embedded, _ := LoadEmbeddedManifest()
+	override, hasOverride := loadManifestOverride()
+	base := embedded
+	if hasOverride {
+		base = override
+	}
+
+	applyEmbeddedVersion := func() {
+		if base != nil && embedded != nil {
+			base.LatestSTMVersion = embedded.LatestSTMVersion
+		}
 	}
 
 	url := GetRemoteManifestURL()
 	if url == "" {
-		return embedded
+		if hasOverride {
+			applyEmbeddedVersion()
+		}
+		return base
 	}
 
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
-		return embedded
+		if hasOverride {
+			applyEmbeddedVersion()
+		}
+		return base
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return embedded
+		if hasOverride {
+			applyEmbeddedVersion()
+		}
+		return base
 	}
 
 	var remote Manifest
 	if err := json.NewDecoder(resp.Body).Decode(&remote); err != nil || len(remote.Components) == 0 {
-		return embedded
+		if hasOverride {
+			applyEmbeddedVersion()
+		}
+		return base
 	}
 	enforceAceSLSComponent(&remote, embedded)
-	return &remote
+	if !hasOverride {
+		return &remote
+	}
+	if remote.LatestSTMVersion != "" {
+		base.LatestSTMVersion = remote.LatestSTMVersion
+	} else {
+		applyEmbeddedVersion()
+	}
+	return base
 }
 
 func GetSTMDir() string {

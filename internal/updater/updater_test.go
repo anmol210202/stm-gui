@@ -3,6 +3,8 @@ package updater
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -22,6 +23,22 @@ func testELF(extra string) []byte {
 	header := []byte("\x7fELF\x02\x01\x01\x00")
 	header = append(header, make([]byte, 8)...)
 	return append(header, []byte(extra)...)
+}
+
+func payloadChecksum(payload []byte) string {
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+func checksumTestServer(payload []byte, checksum string) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/stm-linux-amd64", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	})
+	mux.HandleFunc("/SHA256SUMS", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "%s  stm-linux-amd64\n", checksum)
+	})
+	return httptest.NewServer(mux)
 }
 
 func captureStdout(t *testing.T, fn func()) string {
@@ -296,12 +313,10 @@ func TestDownloadAndApplyUpdate(t *testing.T) {
 	}
 
 	newContent := testELF("new-updated-binary-content")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(newContent)
-	}))
+	server := checksumTestServer(newContent, payloadChecksum(newContent))
 	defer server.Close()
 
-	if err := DownloadAndApplyUpdate(server.URL, exePath); err != nil {
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err != nil {
 		t.Fatalf("DownloadAndApplyUpdate failed: %v", err)
 	}
 
@@ -338,12 +353,11 @@ func TestDownloadAndApplyUpdateRejectsInvalidELF(t *testing.T) {
 		t.Fatalf("failed to create dummy exe: %v", err)
 	}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("\x7fELF-not-a-valid-header"))
-	}))
+	payload := []byte("\x7fELF-not-a-valid-header")
+	server := checksumTestServer(payload, payloadChecksum(payload))
 	defer server.Close()
 
-	if err := DownloadAndApplyUpdate(server.URL, exePath); err == nil {
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err == nil {
 		t.Fatal("expected invalid ELF header to be rejected")
 	}
 	current, err := os.ReadFile(exePath)
@@ -368,13 +382,10 @@ func TestDownloadAndApplyUpdateCapsContentLength(t *testing.T) {
 	}
 
 	payload := testELF(strings.Repeat("x", 984))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-		_, _ = w.Write(payload)
-	}))
+	server := checksumTestServer(payload, payloadChecksum(payload))
 	defer server.Close()
 
-	if err := DownloadAndApplyUpdate(server.URL, exePath); err == nil || !strings.Contains(err.Error(), "exceeding") {
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err == nil || !strings.Contains(err.Error(), "exceeding") {
 		t.Fatalf("expected Content-Length cap error, got %v", err)
 	}
 }
@@ -389,13 +400,18 @@ func TestDownloadAndApplyUpdateCapsUnknownLength(t *testing.T) {
 		t.Fatalf("failed to create dummy exe: %v", err)
 	}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	payload := testELF(strings.Repeat("y", 100))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/SHA256SUMS" {
+			_, _ = fmt.Fprintf(w, "%s  stm-linux-amd64\n", payloadChecksum(payload))
+			return
+		}
 		w.Header().Set("Transfer-Encoding", "chunked")
-		_, _ = w.Write(testELF(strings.Repeat("y", 100)))
+		_, _ = w.Write(payload)
 	}))
 	defer server.Close()
 
-	if err := DownloadAndApplyUpdate(server.URL, exePath); err == nil || !strings.Contains(err.Error(), "limit") {
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("expected download size limit error, got %v", err)
 	}
 }
@@ -411,8 +427,62 @@ func TestDownloadAndApplyUpdateHTTPError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := DownloadAndApplyUpdate(server.URL, exePath); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err == nil || !strings.Contains(err.Error(), "HTTP 404") {
 		t.Fatalf("expected HTTP 404 error, got %v", err)
+	}
+}
+
+func TestDownloadAndApplyUpdateRejectsChecksumMismatch(t *testing.T) {
+	tempDir := t.TempDir()
+	exePath := filepath.Join(tempDir, "stm")
+	oldContent := testELF("unchanged")
+	if err := os.WriteFile(exePath, oldContent, 0755); err != nil {
+		t.Fatalf("failed to create dummy exe: %v", err)
+	}
+
+	newContent := testELF("tampered-binary-content")
+	server := checksumTestServer(newContent, strings.Repeat("0", 64))
+	defer server.Close()
+
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
+		t.Fatalf("expected SHA256 mismatch error, got %v", err)
+	}
+	current, err := os.ReadFile(exePath)
+	if err != nil {
+		t.Fatalf("failed to read exe: %v", err)
+	}
+	if !bytes.Equal(current, oldContent) {
+		t.Fatal("exe was modified despite checksum mismatch")
+	}
+}
+
+func TestDownloadAndApplyUpdateRequiresChecksum(t *testing.T) {
+	tempDir := t.TempDir()
+	exePath := filepath.Join(tempDir, "stm")
+	oldContent := testELF("unchanged")
+	if err := os.WriteFile(exePath, oldContent, 0755); err != nil {
+		t.Fatalf("failed to create dummy exe: %v", err)
+	}
+
+	newContent := testELF("new-updated-binary-content")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/SHA256SUMS" {
+			http.Error(w, "missing", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write(newContent)
+	}))
+	defer server.Close()
+
+	if err := DownloadAndApplyUpdate(server.URL+"/stm-linux-amd64", exePath); err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+		t.Fatalf("expected missing checksum error, got %v", err)
+	}
+	current, err := os.ReadFile(exePath)
+	if err != nil {
+		t.Fatalf("failed to read exe: %v", err)
+	}
+	if !bytes.Equal(current, oldContent) {
+		t.Fatal("exe was modified without a checksum")
 	}
 }
 

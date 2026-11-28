@@ -143,6 +143,48 @@ func TestFetchLatestManifest(t *testing.T) {
 	}
 }
 
+func TestFetchLatestManifestOverrideUsesRemoteReleaseVersion(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	overrideDir := filepath.Join(tempHome, ".config", "stm")
+	if err := os.MkdirAll(overrideDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	overrideJSON := `{"schema_version":"2.0","name":"override-manifest","updated_at":"2026-11-27","latest_stm_version":"v2.3.4","components":{"slsteam_64":{"version":"20261112130346","upstream":"AceSLS/SLSsteam"}}}`
+	if err := os.WriteFile(filepath.Join(overrideDir, "manifest.json"), []byte(overrideJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	const remoteJSON = `{"schema_version":"2.0","name":"remote-manifest","updated_at":"2026-11-29","latest_stm_version":"v3.0.1","components":{"slsteam_64":{"version":"20261112130346","upstream":"AceSLS/SLSsteam"}}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(remoteJSON))
+	}))
+	defer server.Close()
+
+	t.Setenv("STM_MANIFEST_URL", server.URL+"/manifest.json")
+	m := FetchLatestManifest()
+	if m == nil || m.Name != "override-manifest" {
+		t.Fatalf("expected component override to remain active, got %+v", m)
+	}
+	if m.LatestSTMVersion != "v3.0.1" {
+		t.Fatalf("expected remote release version, got %q", m.LatestSTMVersion)
+	}
+
+	t.Setenv("STM_MANIFEST_URL", server.URL+"/fail")
+	mFallback := FetchLatestManifest()
+	if mFallback == nil || mFallback.LatestSTMVersion != "v3.0.1" {
+		t.Fatalf("expected embedded release version on remote failure, got %+v", mFallback)
+	}
+}
+
 func TestVersionLess(t *testing.T) {
 	cases := []struct {
 		a, b string

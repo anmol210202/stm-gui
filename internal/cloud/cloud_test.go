@@ -1,20 +1,22 @@
 package cloud
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Helper for mocking execCommand in tests
-func fakeExecCommand(exitCode int, output string) func(string, ...string) *exec.Cmd {
-	return func(command string, args ...string) *exec.Cmd {
+func fakeExecCommand(exitCode int, output string) func(context.Context, string, ...string) *exec.Cmd {
+	return func(ctx context.Context, command string, args ...string) *exec.Cmd {
 		cs := []string{"-test.run=TestHelperProcess", "--", command}
 		cs = append(cs, args...)
-		cmd := exec.Command(os.Args[0], cs...)
+		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
 		cmd.Env = []string{
 			"GO_WANT_HELPER_PROCESS=1",
 			fmt.Sprintf("STUB_EXIT_CODE=%d", exitCode),
@@ -24,8 +26,8 @@ func fakeExecCommand(exitCode int, output string) func(string, ...string) *exec.
 	}
 }
 
-func fakeExecCommandFor(outputs map[string]string) func(string, ...string) *exec.Cmd {
-	return func(command string, args ...string) *exec.Cmd {
+func fakeExecCommandFor(outputs map[string]string) func(context.Context, string, ...string) *exec.Cmd {
+	return func(ctx context.Context, command string, args ...string) *exec.Cmd {
 		key := ""
 		if len(args) > 0 {
 			key = args[0]
@@ -33,7 +35,7 @@ func fakeExecCommandFor(outputs map[string]string) func(string, ...string) *exec
 		out := outputs[key]
 		cs := []string{"-test.run=TestHelperProcess", "--", command}
 		cs = append(cs, args...)
-		cmd := exec.Command(os.Args[0], cs...)
+		cmd := exec.CommandContext(ctx, os.Args[0], cs...)
 		cmd.Env = []string{
 			"GO_WANT_HELPER_PROCESS=1",
 			"STUB_EXIT_CODE=0",
@@ -209,11 +211,11 @@ func TestPublishLocalAppDiscoversLocalAccount(t *testing.T) {
 		"scan-all":              `{"success":true,"apps":[]}`,
 		"publish-full-manifest": `{"success":true,"manifest_published":true,"cn_published":true,"drained":true}`,
 	})
-	execCommand = func(command string, args ...string) *exec.Cmd {
+	execCommand = func(ctx context.Context, command string, args ...string) *exec.Cmd {
 		if len(args) > 0 && args[0] == "publish-full-manifest" {
 			publishArgs = append([]string(nil), args...)
 		}
-		return base(command, args...)
+		return base(ctx, command, args...)
 	}
 
 	res, err := PublishLocalApp(200900, "")
@@ -259,5 +261,34 @@ func TestGetCloudStatusAndSyncAll(t *testing.T) {
 	results, err := SyncAllRemoteApps("999")
 	if err != nil || len(results) != 1 || !results[0].Success {
 		t.Fatalf("SyncAllRemoteApps failed: err=%v, res=%+v", err, results)
+	}
+}
+
+func TestGetAuthStatusCommandTimeout(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+
+	cliFile := filepath.Join(tmp, ".local/share/CloudRedirect/cloud_redirect_cli")
+	if err := os.MkdirAll(filepath.Dir(cliFile), 0755); err != nil {
+		t.Fatalf("failed to create CLI dir: %v", err)
+	}
+	if err := os.WriteFile(cliFile, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatalf("failed to create dummy CLI: %v", err)
+	}
+
+	origExec := execCommand
+	origTimeout := statusCommandTimeout
+	defer func() {
+		execCommand = origExec
+		statusCommandTimeout = origTimeout
+	}()
+	statusCommandTimeout = 50 * time.Millisecond
+	execCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "sleep", "5")
+	}
+
+	_, _, err := GetAuthStatus("gdrive")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected CLI timeout error, got %v", err)
 	}
 }

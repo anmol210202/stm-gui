@@ -112,7 +112,7 @@ func hubcapGet(endpoint, key string) (*http.Response, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("User-Agent", "stm/3.0.0 (Linux; x86_64)")
+	req.Header.Set("User-Agent", "stm/3.0.1 (Linux; x86_64)")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {

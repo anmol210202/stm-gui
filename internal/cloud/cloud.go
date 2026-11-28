@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"stm/internal/assets"
 	"stm/internal/metadata"
 )
+
+const longCommandTimeout = 60 * time.Second
 
 // CloudConfig represents ~/.config/CloudRedirect/config.json configuration.
 type CloudConfig struct {
@@ -66,7 +69,21 @@ type PublishResult struct {
 	Message           string `json:"message"`
 }
 
-var execCommand = exec.Command
+var (
+	statusCommandTimeout = 8 * time.Second
+	execCommand          = exec.CommandContext
+)
+
+func runCLI(timeout time.Duration, cli string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	out, err := execCommand(ctx, cli, args...).CombinedOutput()
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return out, fmt.Errorf("timed out after %s: %w", timeout, err)
+	}
+	return out, err
+}
 
 // ResolveCLIPath returns the candidate path for cloud_redirect_cli.
 // If the binary is not found on disk, it automatically extracts the embedded 64-bit binary.
@@ -174,8 +191,7 @@ func GetAuthStatus(provider string) (bool, string, error) {
 		return false, "", fmt.Errorf("cloud_redirect_cli not installed at %s", cli)
 	}
 
-	cmd := execCommand(cli, "auth-status", provider)
-	out, err := cmd.CombinedOutput()
+	out, err := runCLI(statusCommandTimeout, cli, "auth-status", provider)
 	rawJSON := ParseLastJSON(string(out))
 	if rawJSON == "" {
 		if err != nil {
@@ -203,8 +219,7 @@ func ListCloudApps(provider string) ([]CloudApp, string, error) {
 		return nil, "", fmt.Errorf("cloud_redirect_cli not found")
 	}
 
-	cmd := execCommand(cli, "scan-all", provider)
-	out, err := cmd.CombinedOutput()
+	out, err := runCLI(statusCommandTimeout, cli, "scan-all", provider)
 	rawJSON := ParseLastJSON(string(out))
 	if rawJSON == "" {
 		if err != nil {
@@ -318,8 +333,7 @@ func SyncRemoteApp(appID int, accountID ...string) (*SyncResult, error) {
 	}
 
 	storageRoot := ResolveStorageRoot()
-	cmd := execCommand(cli, "sync-remote-app", provider, acct, strconv.Itoa(appID), storageRoot)
-	out, err := cmd.CombinedOutput()
+	out, err := runCLI(longCommandTimeout, cli, "sync-remote-app", provider, acct, strconv.Itoa(appID), storageRoot)
 	rawJSON := ParseLastJSON(string(out))
 
 	name := metadata.ResolveAppName(appID)
@@ -466,8 +480,7 @@ func PublishLocalApp(appID int, accountID string) (*PublishResult, error) {
 		}
 	}
 
-	cmd := execCommand(cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveStorageRoot())
-	out, err := cmd.CombinedOutput()
+	out, err := runCLI(longCommandTimeout, cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveStorageRoot())
 	rawJSON := ParseLastJSON(string(out))
 
 	name := metadata.ResolveAppName(appID)
