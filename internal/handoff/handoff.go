@@ -1,0 +1,861 @@
+package handoff
+
+import (
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"stm/internal/appstate"
+	"stm/internal/assurance"
+	"stm/internal/config"
+	"stm/internal/install"
+	"stm/internal/metadata"
+	"stm/internal/nativeplugins"
+	"stm/internal/slsapi"
+	"stm/internal/steam"
+)
+
+var (
+	fetchHubcapPackage    = metadata.FetchHubcapPackage
+	fetchLuaToolsManifest = metadata.FetchLuaToolsManifest
+	fetchMRC              = metadata.FetchMRC
+	deployNativePlugins   = nativeplugins.EnsureDeployed
+	checkSaves            = assurance.CheckSaves
+	ensureAchievements    = assurance.EnsureAchievements
+
+	acfStateFlagsRe      = regexp.MustCompile(`"StateFlags"\s+"(\d+)"`)
+	acfSizeOnDiskRe      = regexp.MustCompile(`"SizeOnDisk"\s+"(\d+)"`)
+	acfBytesToDownloadRe = regexp.MustCompile(`"BytesToDownload"\s+"(\d+)"`)
+)
+
+// HandoffOptions configures the handoff operation for an application.
+type HandoffOptions struct {
+	AppID        int
+	AppName      string
+	DLCAppIDs    []int
+	DepotKeys    map[int]string
+	ManifestIDs  map[int]string
+	AppTokens    map[int]string
+	LibraryIndex int
+	AutoInstall  bool
+	ConfigPath   string
+}
+
+// HandoffResult contains the outcome of the handoff operation.
+type HandoffResult struct {
+	AppID             int            `json:"appid"`
+	AppName           string         `json:"app_name"`
+	DLCsAdded         int            `json:"dlcs_added"`
+	KeysAdded         int            `json:"keys_added"`
+	ManifestsAdded    int            `json:"manifests_added"`
+	ManifestsSeeded   int            `json:"manifests_seeded"`
+	MRCsResolved      int            `json:"mrcs_resolved"`
+	PluginsDeployed   int            `json:"plugins_deployed"`
+	HubcapStatus      string         `json:"hubcap_status,omitempty"`
+	MetadataWarning   string         `json:"metadata_warning,omitempty"`
+	SavesReady        bool           `json:"saves_ready"`
+	AchievementsReady bool           `json:"achievements_ready"`
+	AchievementSkips  map[int]string `json:"achievement_skips,omitempty"`
+	AssuranceIssues   []string       `json:"assurance_issues,omitempty"`
+	ConfigSaved       bool           `json:"config_saved"`
+	PipeSent          bool           `json:"pipe_sent"`
+	AutoInstall       bool           `json:"auto_install"`
+	LibraryIndex      int            `json:"library_index"`
+}
+
+// ResolveConfigFile finds or creates the primary SLSsteam config.yaml.
+func ResolveConfigFile(customPath ...string) (string, error) {
+	if len(customPath) > 0 && customPath[0] != "" {
+		return customPath[0], nil
+	}
+
+	configDir := ""
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		configDir = filepath.Join(xdg, "SLSsteam")
+	}
+	if configDir == "" {
+		configDir = slsapi.ResolveSLSConfigDir()
+	}
+	if configDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		configDir = filepath.Join(home, ".config", "SLSsteam")
+	}
+
+	if _, err := os.Stat(configDir); os.IsNotExist(err) {
+		if err := os.MkdirAll(configDir, 0755); err != nil {
+			return "", fmt.Errorf("failed creating SLSsteam directory %s: %w", configDir, err)
+		}
+	}
+
+	cfgPath := filepath.Join(configDir, "config.yaml")
+	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+		mgr := install.ParseSLSConfig("")
+		mgr.SetScalar("API", "yes")
+		mgr.SetScalar("DisableUpdates", "yes")
+		mgr.SetScalar("Plugins", "no")
+		mgr.SetScalar("DisableCloud", "no")
+		if err := mgr.SaveWithBackup(cfgPath); err != nil {
+			return "", fmt.Errorf("failed writing initial config.yaml: %w", err)
+		}
+	}
+
+	return cfgPath, nil
+}
+
+// PerformHandoff registers a game in SLSsteam, caches depot metadata locally, and triggers native install if requested.
+func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
+	if opts.AppID <= 0 {
+		return nil, fmt.Errorf("invalid app ID: %d", opts.AppID)
+	}
+
+	if opts.DepotKeys == nil {
+		opts.DepotKeys = make(map[int]string)
+	}
+	if opts.ManifestIDs == nil {
+		opts.ManifestIDs = make(map[int]string)
+	}
+	if opts.AppTokens == nil {
+		opts.AppTokens = make(map[int]string)
+	}
+
+	CleanZeroDepotACF(opts.AppID)
+
+	cfgPath, err := ResolveConfigFile(opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+
+	deployedPlugins, err := deployNativePlugins()
+	if err != nil {
+		return nil, fmt.Errorf("failed deploying native download plugins: %w", err)
+	}
+
+	manifestsSeeded, hubcapStatus := resolveDepotMetadata(&opts)
+	metadataWarning := resolveLuaToolsMetadata(&opts)
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed reading config: %w", err)
+	}
+
+	mgr := install.ParseSLSConfig(string(content))
+	mgr.EnsureStandardSchema()
+	mgr.SetScalar("API", "yes")
+	mgr.SetScalar("Plugins", "yes")
+	mgr.SetScalar("DisableUpdates", "yes")
+	mgr.SetScalar("DisableCloud", "no")
+
+	mgr.AddAppID("AdditionalApps", opts.AppID)
+
+	dlcsAdded := 0
+	for _, dlcID := range opts.DLCAppIDs {
+		if dlcID > 0 && dlcID != opts.AppID && mgr.AddAppID("AdditionalApps", dlcID) {
+			dlcsAdded++
+		}
+	}
+	mgr.SyncUnlockedAppIDs()
+
+	for depotID, keyHex := range opts.DepotKeys {
+		if depotID <= 0 || !validDepotKey(keyHex) {
+			continue
+		}
+		mgr.SetMapEntry("DecryptionKeys", strconv.Itoa(depotID), keyHex)
+		if depotID != opts.AppID {
+			mgr.AddAppID("AdditionalDepots", depotID)
+		}
+	}
+	for depotID, manifestGID := range opts.ManifestIDs {
+		if depotID > 0 && manifestGID != "" {
+			mgr.SetMapEntry("ManifestIds", strconv.Itoa(depotID), manifestGID)
+		}
+	}
+	for appID, token := range opts.AppTokens {
+		if appID > 0 && token != "" {
+			mgr.SetMapEntry("AppTokens", strconv.Itoa(appID), token)
+		}
+	}
+
+	mrcs := resolveMRCIDs(opts.ManifestIDs)
+	manifestIDs := make([]string, 0, len(mrcs))
+	for manifestID := range mrcs {
+		manifestIDs = append(manifestIDs, manifestID)
+	}
+	sort.Strings(manifestIDs)
+	for _, manifestID := range manifestIDs {
+		mgr.SetMapEntry("MRCIds", manifestID, mrcs[manifestID])
+	}
+
+	keysAdded, manifestsAdded, err := saveDepotMetadata(opts.AppID, opts.AppName, opts.DepotKeys, opts.ManifestIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		return nil, fmt.Errorf("failed saving SLSsteam config: %w", err)
+	}
+
+	unlockedIDs := []int{opts.AppID}
+	for _, dlcID := range opts.DLCAppIDs {
+		if dlcID > 0 {
+			unlockedIDs = append(unlockedIDs, dlcID)
+		}
+	}
+	if err := appstate.MarkUnlocked(unlockedIDs...); err != nil {
+		return nil, fmt.Errorf("failed recording unlocked apps: %w", err)
+	}
+
+	achievementStatus := ensureAchievements(opts.AppID, opts.DLCAppIDs)
+	saveStatus := assurance.SaveStatus{}
+	if opts.AutoInstall {
+		saveStatus = checkSaves()
+	}
+
+	assuranceIssues := append([]string{}, achievementStatus.Issues...)
+	if opts.AutoInstall {
+		assuranceIssues = append(assuranceIssues, saveStatus.Issues...)
+	}
+
+	pipeSent := false
+	if opts.AutoInstall && len(assuranceIssues) == 0 && slsapi.IsPipeAvailable() {
+		libraryIdx := opts.LibraryIndex
+		if libraryIdx < 0 {
+			libraryIdx = 0
+		}
+		_ = slsapi.ReloadLua()
+		err = slsapi.InstallApp(opts.AppID, libraryIdx)
+		pipeSent = (err == nil)
+		slsapi.RetrySendCommandAsync(fmt.Sprintf("install|%d|%d", opts.AppID, libraryIdx), 6, 2*time.Second)
+	}
+
+	return &HandoffResult{
+		AppID:             opts.AppID,
+		AppName:           opts.AppName,
+		DLCsAdded:         dlcsAdded,
+		KeysAdded:         keysAdded,
+		ManifestsAdded:    manifestsAdded,
+		ManifestsSeeded:   manifestsSeeded,
+		MRCsResolved:      len(mrcs),
+		PluginsDeployed:   len(deployedPlugins),
+		HubcapStatus:      hubcapStatus,
+		MetadataWarning:   metadataWarning,
+		SavesReady:        !opts.AutoInstall || saveStatus.Ready,
+		AchievementsReady: achievementStatus.Ready,
+		AchievementSkips:  achievementStatus.Skipped,
+		AssuranceIssues:   assuranceIssues,
+		ConfigSaved:       true,
+		PipeSent:          pipeSent,
+		AutoInstall:       opts.AutoInstall,
+		LibraryIndex:      opts.LibraryIndex,
+	}, nil
+}
+
+// RemoveApp removes an application from SLSsteam's AdditionalApps list.
+func RemoveApp(appID int, customPath ...string) error {
+	if appID <= 0 {
+		return fmt.Errorf("invalid app ID: %d", appID)
+	}
+
+	cfgPath, err := ResolveConfigFile(customPath...)
+	if err != nil {
+		return err
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return fmt.Errorf("failed reading config: %w", err)
+	}
+
+	mgr := install.ParseSLSConfig(string(content))
+	mgr.EnsureStandardSchema()
+	mgr.RemoveAppID("AdditionalApps", appID)
+	mgr.RemoveAppID("AppIds", appID)
+
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		return err
+	}
+	if err := appstate.ForgetUnlocked(appID); err != nil {
+		return err
+	}
+
+	if slsapi.IsPipeAvailable() {
+		_ = slsapi.UninstallApp(appID)
+	}
+
+	return nil
+}
+
+// ListUnlockedApps returns all AppIDs registered under AdditionalApps in config.yaml.
+func ListUnlockedApps(customPath ...string) ([]int, error) {
+	cfgPath, err := ResolveConfigFile(customPath...)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[int]bool)
+	var result []int
+	if content, err := os.ReadFile(cfgPath); err == nil {
+		mgr := install.ParseSLSConfig(string(content))
+		for _, id := range mgr.GetAppIDs("AdditionalApps") {
+			if !seen[id] && id > 0 {
+				seen[id] = true
+				result = append(result, id)
+			}
+		}
+	}
+
+	return result, nil
+}
+
+func resolveLuaToolsMetadata(opts *HandoffOptions) string {
+	if !metadata.LuaToolsSessionAvailable() {
+		return ""
+	}
+	manifest, err := fetchLuaToolsManifest(opts.AppID)
+	if err != nil {
+		return fmt.Sprintf("lua.tools metadata unavailable: %v", err)
+	}
+
+	mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, manifest.DepotKeys, manifest.ManifestIDs)
+	for appID, token := range manifest.AppTokens {
+		if opts.AppTokens[appID] == "" {
+			opts.AppTokens[appID] = token
+		}
+	}
+
+	known := make(map[int]bool, len(opts.DLCAppIDs))
+	for _, appID := range opts.DLCAppIDs {
+		known[appID] = true
+	}
+	for _, appID := range manifest.ExtraAppIDs {
+		if !known[appID] {
+			known[appID] = true
+			opts.DLCAppIDs = append(opts.DLCAppIDs, appID)
+		}
+	}
+	return ""
+}
+
+func resolveMRCIDs(manifestIDs map[int]string) map[string]string {
+	resolved := make(map[string]string)
+	seen := make(map[string]bool)
+	manifests := make([]string, 0, len(manifestIDs))
+
+	for _, manifestID := range manifestIDs {
+		manifestID = strings.TrimSpace(manifestID)
+		if manifestID == "" || seen[manifestID] {
+			continue
+		}
+		seen[manifestID] = true
+		manifests = append(manifests, manifestID)
+	}
+	sort.Strings(manifests)
+
+	for _, manifestID := range manifests {
+		code, err := fetchMRC(manifestID)
+		if err != nil || code == "" {
+			continue
+		}
+		resolved[manifestID] = code
+	}
+	return resolved
+}
+
+func validDepotKey(keyHex string) bool {
+	if len(keyHex) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(keyHex)
+	return err == nil
+}
+
+func saveDepotMetadata(appID int, appName string, depotKeys, manifestIDs map[int]string) (int, int, error) {
+	ks, err := metadata.LoadKeyStore()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed loading depot key store: %w", err)
+	}
+
+	keysAdded := 0
+	for depotID, keyHex := range depotKeys {
+		if depotID <= 0 || keyHex == "" {
+			continue
+		}
+		if _, exists := ks.GetDepotKey(depotID); !exists {
+			keysAdded++
+		}
+		ks.SetDepotKey(depotID, keyHex)
+	}
+
+	manifestsAdded := 0
+	for depotID, manifestGID := range manifestIDs {
+		if depotID <= 0 || manifestGID == "" {
+			continue
+		}
+		if _, exists := ks.GetManifestID(depotID); !exists {
+			manifestsAdded++
+		}
+		ks.SetManifestID(depotID, manifestGID)
+	}
+
+	if appName != "" {
+		ks.SetAppName(appID, appName)
+	}
+
+	if err := ks.Save(); err != nil {
+		return 0, 0, fmt.Errorf("failed saving depot key store: %w", err)
+	}
+	return keysAdded, manifestsAdded, nil
+}
+
+func resolveDepotMetadata(opts *HandoffOptions) (int, string) {
+	hubcapKey := config.GetHubcapKey()
+	if hubcapKey == "" {
+		preseedDepotCache()
+		return copyLocalManifests(opts.ManifestIDs), "skipped (no API key)"
+	}
+
+	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey)
+	status := ""
+	if err != nil {
+		status = fmt.Sprintf("unavailable: %v", err)
+	} else if len(pkg.DepotKeys) == 0 && len(pkg.ManifestIDs) == 0 {
+		status = "checked (no metadata for this app)"
+	} else {
+		mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, pkg.DepotKeys, pkg.ManifestIDs)
+		status = fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(pkg.DepotKeys), len(pkg.ManifestIDs))
+	}
+
+	preseedDepotCache()
+	seeded := copyLocalManifests(opts.ManifestIDs)
+
+	if pkg != nil {
+		for depotID, manifestGID := range opts.ManifestIDs {
+			if hasDepotManifest(depotID, manifestGID) {
+				continue
+			}
+			data, ok := pkg.ManifestFiles[depotID]
+			if !ok || len(data) == 0 {
+				continue
+			}
+			seeded += saveManifestToDepotCache(depotID, manifestGID, data)
+		}
+	}
+	return seeded, status
+}
+
+func steamAppsDirs() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.Getenv("HOME")
+	}
+
+	dirs := make([]string, 0, 5)
+	if configured := os.Getenv("STEAM_DIR"); configured != "" {
+		dirs = append(dirs, filepath.Join(configured, "steamapps"))
+	}
+	if found, err := steam.FindSteamDir(); err == nil && found != "" {
+		dirs = append(dirs, filepath.Join(found, "steamapps"))
+	}
+	dirs = append(dirs,
+		filepath.Join(home, ".local", "share", "Steam", "steamapps"),
+		filepath.Join(home, ".steam", "steam", "steamapps"),
+		filepath.Join(home, ".steam", "debian-installation", "steamapps"),
+		filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam", "steamapps"),
+	)
+
+	seen := make(map[string]bool, len(dirs))
+	result := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		result = append(result, dir)
+	}
+	return result
+}
+
+// CleanZeroDepotACF removes stale or corrupt appmanifest_<appid>.acf files that have 0 mounted depots
+// or SizeOnDisk: 0 when the game was fake-installed.
+func CleanZeroDepotACF(appID int) bool {
+	if appID <= 0 {
+		return false
+	}
+	acfName := fmt.Sprintf("appmanifest_%d.acf", appID)
+	cleaned := false
+
+	for _, dir := range steamAppsDirs() {
+		acfPath := filepath.Join(dir, acfName)
+		data, err := os.ReadFile(acfPath)
+		if err == nil {
+			content := string(data)
+			isEmptyDepots := strings.Contains(content, "\"InstalledDepots\"\n\t{\n\t}") ||
+				strings.Contains(content, "\"InstalledDepots\"\n\t{\n\t\t}") ||
+				!strings.Contains(content, "\"InstalledDepots\"")
+			isZeroSize := strings.Contains(content, "\"SizeOnDisk\"\t\t\"0\"")
+			if isEmptyDepots || isZeroSize {
+				_ = os.Remove(acfPath)
+				cleaned = true
+			}
+		}
+		dlDir := filepath.Join(dir, "downloading", strconv.Itoa(appID))
+		if fi, err := os.Stat(dlDir); err == nil && fi.IsDir() {
+			entries, _ := os.ReadDir(dlDir)
+			if len(entries) == 0 {
+				_ = os.RemoveAll(dlDir)
+			}
+		}
+	}
+	return cleaned
+}
+
+// NativeInstallStatus reports whether Steam turned an install command into a real download.
+type NativeInstallStatus struct {
+	Started         bool
+	Complete        bool
+	Detail          string
+	BytesToDownload int64
+	SizeOnDisk      int64
+}
+
+// WaitForNativeInstall polls briefly after an install command. A zero-depot
+// install or a subscription/configuration rejection is returned as an error so
+// callers cannot report success for an unlock-only install.
+func WaitForNativeInstall(appID int, timeout time.Duration) (*NativeInstallStatus, error) {
+	status := &NativeInstallStatus{Detail: "queued"}
+	if appID <= 0 {
+		return status, fmt.Errorf("invalid app ID: %d", appID)
+	}
+
+	logOffsets := map[string]int64{}
+	for _, logPath := range []string{slsLogPath(), contentLogPath()} {
+		offset := int64(0)
+		if info, err := os.Stat(logPath); err == nil {
+			offset = info.Size()
+		}
+		logOffsets[logPath] = offset
+	}
+
+	deadline := time.Now().Add(timeout)
+	for {
+		next, err := inspectNativeInstall(appID, logOffsets, true)
+		if next != nil {
+			status = next
+		}
+		if err != nil {
+			return status, err
+		}
+		if status.Started || !time.Now().Before(deadline) {
+			return status, nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// InstallStatus inspects Steam ACF and log state once without waiting.
+func InstallStatus(appID int) (*NativeInstallStatus, error) {
+	if appID <= 0 {
+		return &NativeInstallStatus{Detail: "unknown"}, fmt.Errorf("invalid app ID: %d", appID)
+	}
+
+	logOffsets := map[string]int64{}
+	const tailBytes = int64(1 << 20)
+	for _, logPath := range []string{slsLogPath(), contentLogPath()} {
+		offset := int64(0)
+		if info, err := os.Stat(logPath); err == nil && info.Size() > tailBytes {
+			offset = info.Size() - tailBytes
+		}
+		logOffsets[logPath] = offset
+	}
+	return inspectNativeInstall(appID, logOffsets, false)
+}
+
+func inspectNativeInstall(appID int, logOffsets map[string]int64, allowCorrelatedLogFailures bool) (*NativeInstallStatus, error) {
+	status := &NativeInstallStatus{Detail: "queued"}
+
+	for _, dir := range steamAppsDirs() {
+		acfPath := filepath.Join(dir, fmt.Sprintf("appmanifest_%d.acf", appID))
+		data, err := os.ReadFile(acfPath)
+		if err != nil {
+			continue
+		}
+		content := string(data)
+		stateFlags := acfNumber(content, acfStateFlagsRe)
+		sizeOnDisk := acfNumber(content, acfSizeOnDiskRe)
+		bytesToDownload := acfNumber(content, acfBytesToDownloadRe)
+		status.BytesToDownload = bytesToDownload
+		status.SizeOnDisk = sizeOnDisk
+
+		if stateFlags == 4 && sizeOnDisk == 0 && bytesToDownload == 0 {
+			return status, fmt.Errorf("Steam created a zero-depot install for AppID %d; no files will download", appID)
+		}
+		if bytesToDownload > 0 || sizeOnDisk > 0 {
+			status.Started = true
+		}
+		if stateFlags == 4 && sizeOnDisk > 0 {
+			status.Started = true
+			status.Complete = true
+			status.Detail = "installed"
+			return status, nil
+		}
+	}
+
+	if err := scanInstallFailureLogs(appID, logOffsets, allowCorrelatedLogFailures); err != nil {
+		return status, err
+	}
+	if status.Started {
+		status.Detail = "downloading"
+	}
+	return status, nil
+}
+
+func acfNumber(content string, re *regexp.Regexp) int64 {
+	match := re.FindStringSubmatch(content)
+	if len(match) < 2 {
+		return 0
+	}
+	value, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return value
+}
+
+func scanInstallFailureLogs(appID int, offsets map[string]int64, allowCorrelatedFailures bool) error {
+	id := strconv.Itoa(appID)
+	explicitPatterns := []*regexp.Regexp{
+		regexp.MustCompile(`Failed installing AppID ` + id),
+		regexp.MustCompile(`AppID ` + id + ` update canceled : (?:No subscription|Missing configuration|Connection timeout|Failed downloading .* manifests)`),
+		regexp.MustCompile(`AppID ` + id + ` (?:has no changes, 0 active:|finished update, 0 mounted depots)`),
+	}
+	correlatedPatterns := []*regexp.Regexp{
+		regexp.MustCompile(`manifest request received 401`),
+		regexp.MustCompile(`MRC providers failed for manifest`),
+	}
+	identifiers := appLogIdentifiers(appID)
+
+	for logPath, offset := range offsets {
+		info, err := os.Stat(logPath)
+		if err != nil || info.Size() <= offset {
+			continue
+		}
+		f, err := os.Open(logPath)
+		if err != nil {
+			continue
+		}
+		_, _ = f.Seek(offset, io.SeekStart)
+		data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+		_ = f.Close()
+		offsets[logPath] = info.Size()
+		if err != nil {
+			continue
+		}
+
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			for _, pattern := range explicitPatterns {
+				if match := pattern.FindString(line); match != "" {
+					return fmt.Errorf("Native install failed for AppID %d: %s", appID, match)
+				}
+			}
+			if !allowCorrelatedFailures || !lineMentionsApp(line, id, identifiers) {
+				continue
+			}
+			for _, pattern := range correlatedPatterns {
+				if match := pattern.FindString(line); match != "" {
+					return fmt.Errorf("Native install failed for AppID %d: %s", appID, match)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func lineMentionsApp(line, appID string, identifiers map[string]bool) bool {
+	if strings.Contains(line, "AppID "+appID) {
+		return true
+	}
+	for identifier := range identifiers {
+		if identifier != appID && strings.Contains(line, identifier) {
+			return true
+		}
+	}
+	return false
+}
+
+func appLogIdentifiers(appID int) map[string]bool {
+	identifiers := map[string]bool{strconv.Itoa(appID): true}
+	acfDepotRe := regexp.MustCompile(`"(\d+)"\s*\{`)
+	acfManifestRe := regexp.MustCompile(`"manifest"\s+"(\d+)"`)
+
+	for _, dir := range steamAppsDirs() {
+		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("appmanifest_%d.acf", appID)))
+		if err != nil {
+			continue
+		}
+		for _, match := range acfDepotRe.FindAllStringSubmatch(string(data), -1) {
+			if len(match) > 1 {
+				identifiers[match[1]] = true
+			}
+		}
+		for _, match := range acfManifestRe.FindAllStringSubmatch(string(data), -1) {
+			if len(match) > 1 {
+				identifiers[match[1]] = true
+			}
+		}
+	}
+	return identifiers
+}
+
+func slsLogPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.Getenv("HOME")
+	}
+	return filepath.Join(home, ".SLSsteam.log")
+}
+
+func contentLogPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.Getenv("HOME")
+	}
+	if configured := os.Getenv("STEAM_DIR"); configured != "" {
+		return filepath.Join(configured, "logs", "content_log.txt")
+	}
+	return filepath.Join(home, ".local", "share", "Steam", "logs", "content_log.txt")
+}
+
+func hasDepotManifest(depotID int, manifestGID string) bool {
+	manifestName := fmt.Sprintf("%d_%s.manifest", depotID, manifestGID)
+	for _, dir := range depotCacheDirs() {
+		p := filepath.Join(dir, manifestName)
+		if fi, err := os.Stat(p); err == nil && fi.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func copyLocalManifests(manifestIDs map[int]string) int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0
+	}
+
+	searchDirs := []string{
+		filepath.Join(home, ".config", "SLSsteam", "manifests"),
+		filepath.Join(home, ".local", "share", "SLSsteam", "manifests"),
+		filepath.Join(home, ".local", "share", "Steam", "depotcache"),
+		filepath.Join(home, ".steam", "steam", "depotcache"),
+	}
+
+	targetDirs := []string{
+		filepath.Join(home, ".local", "share", "Steam", "depotcache"),
+		filepath.Join(home, ".steam", "steam", "depotcache"),
+		filepath.Join(home, ".config", "SLSsteam", "manifests"),
+	}
+
+	copied := 0
+	for depotID, manifestGID := range manifestIDs {
+		manifestName := fmt.Sprintf("%d_%s.manifest", depotID, manifestGID)
+		var sourceData []byte
+
+		for _, sDir := range searchDirs {
+			sPath := filepath.Join(sDir, manifestName)
+			if data, err := os.ReadFile(sPath); err == nil && len(data) > 0 {
+				sourceData = data
+				break
+			}
+		}
+
+		if len(sourceData) > 0 {
+			for _, tDir := range targetDirs {
+				if fi, err := os.Stat(filepath.Dir(tDir)); err == nil && fi.IsDir() {
+					_ = os.MkdirAll(tDir, 0755)
+					tPath := filepath.Join(tDir, manifestName)
+					if _, err := os.Stat(tPath); os.IsNotExist(err) {
+						if err := os.WriteFile(tPath, sourceData, 0644); err == nil {
+							copied++
+						}
+					}
+				}
+			}
+		}
+	}
+	return copied
+}
+
+func mergeDepotMetadata(keys, manifests, foundKeys, foundManifests map[int]string) {
+	for depotID, key := range foundKeys {
+		if keys[depotID] == "" && key != "" {
+			keys[depotID] = key
+		}
+	}
+	for depotID, manifestID := range foundManifests {
+		if manifests[depotID] == "" && manifestID != "" {
+			manifests[depotID] = manifestID
+		}
+	}
+}
+
+func depotCacheDirs() []string {
+	dirs := make([]string, 0, 7)
+	add := func(dir string) {
+		for _, existing := range dirs {
+			if existing == dir {
+				return
+			}
+		}
+		dirs = append(dirs, dir)
+	}
+
+	if steamDir, err := steam.FindSteamDir(); err == nil && steamDir != "" {
+		add(filepath.Join(steamDir, "depotcache"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		add(filepath.Join(home, ".local", "share", "Steam", "depotcache"))
+		add(filepath.Join(home, ".steam", "steam", "depotcache"))
+		add(filepath.Join(home, ".steam", "debian-installation", "depotcache"))
+		add(filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam", "depotcache"))
+		add(filepath.Join(home, ".config", "SLSsteam", "manifests"))
+	}
+	return dirs
+}
+
+func preseedDepotCache() {
+	for _, dir := range depotCacheDirs() {
+		if info, err := os.Stat(filepath.Dir(dir)); err == nil && info.IsDir() {
+			_ = os.MkdirAll(dir, 0755)
+		}
+	}
+}
+
+func saveManifestToDepotCache(depotID int, manifestGID string, data []byte) int {
+	if depotID <= 0 || manifestGID == "" || len(data) == 0 {
+		return 0
+	}
+
+	manifestName := fmt.Sprintf("%d_%s.manifest", depotID, manifestGID)
+	written := 0
+	for _, dir := range depotCacheDirs() {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			if err := os.WriteFile(filepath.Join(dir, manifestName), data, 0644); err == nil {
+				written++
+			}
+		}
+	}
+	return written
+}

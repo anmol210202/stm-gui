@@ -1,0 +1,518 @@
+package cloud
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"stm/internal/assets"
+	"stm/internal/metadata"
+)
+
+// CloudConfig represents ~/.config/CloudRedirect/config.json configuration.
+type CloudConfig struct {
+	Provider         string            `json:"provider"`
+	StatsSyncEnabled bool              `json:"stats_sync_enabled"`
+	SyncAchievements bool              `json:"sync_achievements"`
+	SyncPlaytime     bool              `json:"sync_playtime"`
+	TokenPaths       map[string]string `json:"token_paths,omitempty"`
+}
+
+// CloudApp represents an application with cloud save data.
+type CloudApp struct {
+	AccountID  string `json:"account_id"`
+	AppID      int    `json:"app_id"`
+	Name       string `json:"name"`
+	Synced     bool   `json:"synced"`
+	FileCount  int    `json:"file_count,omitempty"`
+	LastSynced string `json:"last_synced,omitempty"`
+}
+
+// CloudStatus holds diagnostic and runtime cloud save information.
+type CloudStatus struct {
+	Provider      string     `json:"provider"`
+	Authenticated bool       `json:"authenticated"`
+	TokenPath     string     `json:"token_path,omitempty"`
+	AccountID     string     `json:"account_id,omitempty"`
+	StorageRoot   string     `json:"storage_root"`
+	CLIPath       string     `json:"cli_path"`
+	CLIInstalled  bool       `json:"cli_installed"`
+	Apps          []CloudApp `json:"apps"`
+	LastChecked   string     `json:"last_checked"`
+}
+
+// SyncResult holds the result of a cloud save synchronization.
+type SyncResult struct {
+	Success   bool   `json:"success"`
+	AppID     int    `json:"app_id"`
+	AppName   string `json:"app_name"`
+	HadNewer  bool   `json:"had_newer"`
+	FileCount int    `json:"file_count"`
+	Message   string `json:"message"`
+}
+
+type PublishResult struct {
+	Success           bool   `json:"success"`
+	AppID             int    `json:"app_id"`
+	AppName           string `json:"app_name"`
+	ManifestPublished bool   `json:"manifest_published"`
+	CNPublished       bool   `json:"cn_published"`
+	Drained           bool   `json:"drained"`
+	Message           string `json:"message"`
+}
+
+var execCommand = exec.Command
+
+// ResolveCLIPath returns the candidate path for cloud_redirect_cli.
+// If the binary is not found on disk, it automatically extracts the embedded 64-bit binary.
+func ResolveCLIPath() string {
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "."
+	}
+	candidates := []string{
+		filepath.Join(home, ".local/share/CloudRedirect/cloud_redirect_cli"),
+		filepath.Join(home, ".local/bin/cloud_redirect_cli"),
+	}
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+			return c
+		}
+	}
+
+	// Auto-extract from embedded assets into ~/.local/share/CloudRedirect
+	destDir := filepath.Join(home, ".local/share/CloudRedirect")
+	if err := assets.ExtractCloudRedirect("x86_64", destDir); err == nil {
+		target := filepath.Join(destDir, "cloud_redirect_cli")
+		if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
+			return target
+		}
+	}
+
+	return candidates[0]
+}
+
+// ResolveStorageRoot returns the CloudRedirect local storage directory.
+func ResolveStorageRoot() string {
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "."
+	}
+	return filepath.Join(home, ".config/CloudRedirect/storage")
+}
+
+// GetCloudConfig loads the configuration from ~/.config/CloudRedirect/config.json.
+func GetCloudConfig() (*CloudConfig, error) {
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "."
+	}
+	cfgFile := filepath.Join(home, ".config/CloudRedirect/config.json")
+	data, err := os.ReadFile(cfgFile)
+	if err != nil {
+		defaultCfg := &CloudConfig{
+			Provider:         "gdrive",
+			StatsSyncEnabled: true,
+			SyncAchievements: true,
+			SyncPlaytime:     true,
+		}
+		if os.IsNotExist(err) {
+			return defaultCfg, nil
+		}
+		return defaultCfg, err
+	}
+
+	var cfg CloudConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("malformed CloudRedirect config: %w", err)
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = "gdrive"
+	}
+	return &cfg, nil
+}
+
+// SaveCloudConfig saves the configuration to ~/.config/CloudRedirect/config.json.
+func SaveCloudConfig(cfg *CloudConfig) error {
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = "."
+	}
+	cfgDir := filepath.Join(home, ".config/CloudRedirect")
+	_ = os.MkdirAll(cfgDir, 0755)
+	cfgFile := filepath.Join(cfgDir, "config.json")
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(cfgFile, data, 0644)
+}
+
+// ParseLastJSON extracts the last valid JSON line from tool output.
+func ParseLastJSON(output string) string {
+	lines := strings.Split(output, "\n")
+	var last string
+	for _, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			last = trimmed
+		}
+	}
+	return last
+}
+
+// GetAuthStatus checks authentication state for a given provider.
+func GetAuthStatus(provider string) (bool, string, error) {
+	cli := ResolveCLIPath()
+	if _, err := os.Stat(cli); os.IsNotExist(err) {
+		return false, "", fmt.Errorf("cloud_redirect_cli not installed at %s", cli)
+	}
+
+	cmd := execCommand(cli, "auth-status", provider)
+	out, err := cmd.CombinedOutput()
+	rawJSON := ParseLastJSON(string(out))
+	if rawJSON == "" {
+		if err != nil {
+			return false, "", fmt.Errorf("failed running auth-status: %w", err)
+		}
+		return false, "", fmt.Errorf("no JSON status returned from cli")
+	}
+
+	var resp struct {
+		Authenticated bool   `json:"authenticated"`
+		TokenPath     string `json:"token_path"`
+		Error         string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &resp); err != nil {
+		return false, "", fmt.Errorf("invalid auth response: %w", err)
+	}
+
+	return resp.Authenticated, resp.TokenPath, nil
+}
+
+// ListCloudApps scans the cloud provider for backed-up applications.
+func ListCloudApps(provider string) ([]CloudApp, string, error) {
+	cli := ResolveCLIPath()
+	if _, err := os.Stat(cli); os.IsNotExist(err) {
+		return nil, "", fmt.Errorf("cloud_redirect_cli not found")
+	}
+
+	cmd := execCommand(cli, "scan-all", provider)
+	out, err := cmd.CombinedOutput()
+	rawJSON := ParseLastJSON(string(out))
+	if rawJSON == "" {
+		if err != nil {
+			return nil, "", fmt.Errorf("failed running scan-all: %w", err)
+		}
+		return nil, "", fmt.Errorf("no scan output from cli")
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Apps    []struct {
+			AccountID string `json:"account_id"`
+			AppID     string `json:"app_id"`
+		} `json:"apps"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &resp); err != nil {
+		return nil, "", fmt.Errorf("invalid scan JSON: %w", err)
+	}
+
+	accountID := ""
+	var apps []CloudApp
+	seen := make(map[int]bool)
+
+	for _, a := range resp.Apps {
+		id, err := strconv.Atoi(a.AppID)
+		if err != nil || id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if accountID == "" && a.AccountID != "" {
+			accountID = a.AccountID
+		}
+
+		name := metadata.ResolveAppName(id)
+		if name == "" {
+			name = fmt.Sprintf("Steam App %d", id)
+		}
+
+		apps = append(apps, CloudApp{
+			AccountID: a.AccountID,
+			AppID:     id,
+			Name:      name,
+			Synced:    true,
+		})
+	}
+
+	return apps, accountID, nil
+}
+
+// GetCloudStatus aggregates the complete status of the cloud saves integration.
+func GetCloudStatus() (*CloudStatus, error) {
+	cfg, _ := GetCloudConfig()
+	provider := cfg.Provider
+	cli := ResolveCLIPath()
+	cliInstalled := false
+	if fi, err := os.Stat(cli); err == nil && !fi.IsDir() {
+		cliInstalled = true
+	}
+
+	status := &CloudStatus{
+		Provider:     provider,
+		StorageRoot:  ResolveStorageRoot(),
+		CLIPath:      cli,
+		CLIInstalled: cliInstalled,
+		LastChecked:  time.Now().Format("2006-01-02 15:04:05"),
+	}
+
+	if !cliInstalled {
+		return status, nil
+	}
+
+	auth, tokenPath, err := GetAuthStatus(provider)
+	status.Authenticated = auth
+	status.TokenPath = tokenPath
+	if err != nil || !auth {
+		return status, nil
+	}
+
+	apps, accountID, _ := ListCloudApps(provider)
+	status.Apps = apps
+	status.AccountID = accountID
+
+	return status, nil
+}
+
+// SyncRemoteApp syncs a specific app from the cloud to local storage.
+func SyncRemoteApp(appID int, accountID ...string) (*SyncResult, error) {
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		return nil, err
+	}
+	provider := cfg.Provider
+
+	cli := ResolveCLIPath()
+	if _, err := os.Stat(cli); os.IsNotExist(err) {
+		return nil, fmt.Errorf("cloud_redirect_cli not found at %s", cli)
+	}
+
+	acct := ""
+	if len(accountID) > 0 && accountID[0] != "" {
+		acct = accountID[0]
+	} else {
+		// Discover primary account
+		_, discoveredAcct, err := ListCloudApps(provider)
+		if err != nil || discoveredAcct == "" {
+			acct = "0"
+		} else {
+			acct = discoveredAcct
+		}
+	}
+
+	storageRoot := ResolveStorageRoot()
+	cmd := execCommand(cli, "sync-remote-app", provider, acct, strconv.Itoa(appID), storageRoot)
+	out, err := cmd.CombinedOutput()
+	rawJSON := ParseLastJSON(string(out))
+
+	name := metadata.ResolveAppName(appID)
+	if name == "" {
+		name = fmt.Sprintf("AppID %d", appID)
+	}
+
+	if rawJSON == "" {
+		if err != nil {
+			return nil, fmt.Errorf("sync failed: %w (output: %s)", err, string(out))
+		}
+		return &SyncResult{
+			Success: true,
+			AppID:   appID,
+			AppName: name,
+			Message: "Sync completed",
+		}, nil
+	}
+
+	var resp struct {
+		Success   bool   `json:"success"`
+		HadNewer  bool   `json:"had_newer"`
+		FileCount int    `json:"local_file_count"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &resp); err != nil {
+		return nil, fmt.Errorf("invalid sync JSON: %w", err)
+	}
+
+	msg := "Already up to date"
+	if resp.HadNewer {
+		msg = fmt.Sprintf("Downloaded %d updated file(s) from cloud", resp.FileCount)
+	}
+
+	return &SyncResult{
+		Success:   resp.Success,
+		AppID:     appID,
+		AppName:   name,
+		HadNewer:  resp.HadNewer,
+		FileCount: resp.FileCount,
+		Message:   msg,
+	}, nil
+}
+
+// SyncAllRemoteApps synchronizes all discovered cloud-stored saves.
+func SyncAllRemoteApps(accountID ...string) ([]*SyncResult, error) {
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		return nil, err
+	}
+	provider := cfg.Provider
+
+	apps, acct, err := ListCloudApps(provider)
+	if err != nil {
+		return nil, err
+	}
+	if len(accountID) > 0 && accountID[0] != "" {
+		acct = accountID[0]
+	}
+
+	var results []*SyncResult
+	for _, a := range apps {
+		res, err := SyncRemoteApp(a.AppID, acct)
+		if err != nil {
+			results = append(results, &SyncResult{
+				Success: false,
+				AppID:   a.AppID,
+				AppName: a.Name,
+				Message: fmt.Sprintf("Error: %v", err),
+			})
+		} else {
+			results = append(results, res)
+		}
+	}
+
+	return results, nil
+}
+
+func discoverLocalAccountID(appID int) string {
+	root := ResolveStorageRoot()
+	roots := []string{filepath.Join(root, "storage"), root}
+	var fallback string
+
+	for _, scanRoot := range roots {
+		entries, err := os.ReadDir(scanRoot)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			if _, err := strconv.Atoi(entry.Name()); err != nil {
+				continue
+			}
+			if fallback == "" {
+				fallback = entry.Name()
+			}
+			if _, err := os.Stat(filepath.Join(scanRoot, entry.Name(), strconv.Itoa(appID))); err == nil {
+				return entry.Name()
+			}
+		}
+	}
+
+	return fallback
+}
+
+func discoverAccountID(provider string, appID int) string {
+	apps, accountID, err := ListCloudApps(provider)
+	if err == nil {
+		for _, app := range apps {
+			if app.AppID == appID && app.AccountID != "" {
+				return app.AccountID
+			}
+		}
+		if accountID != "" {
+			return accountID
+		}
+	}
+
+	return discoverLocalAccountID(appID)
+}
+
+func PublishLocalApp(appID int, accountID string) (*PublishResult, error) {
+	if appID <= 0 {
+		return nil, fmt.Errorf("invalid app ID: %d", appID)
+	}
+
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		return nil, err
+	}
+	provider := cfg.Provider
+
+	cli := ResolveCLIPath()
+	if _, err := os.Stat(cli); os.IsNotExist(err) {
+		return nil, fmt.Errorf("cloud_redirect_cli not found at %s", cli)
+	}
+
+	if accountID == "" {
+		accountID = discoverAccountID(provider, appID)
+		if accountID == "" {
+			return nil, fmt.Errorf("no CloudRedirect account found for app %d", appID)
+		}
+	}
+
+	cmd := execCommand(cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveStorageRoot())
+	out, err := cmd.CombinedOutput()
+	rawJSON := ParseLastJSON(string(out))
+
+	name := metadata.ResolveAppName(appID)
+	if name == "" {
+		name = fmt.Sprintf("AppID %d", appID)
+	}
+
+	if rawJSON == "" {
+		if err != nil {
+			return nil, fmt.Errorf("publish failed: %w (output: %s)", err, string(out))
+		}
+		return &PublishResult{
+			Success: true,
+			AppID:   appID,
+			AppName: name,
+			Message: "Cloud save state published",
+		}, nil
+	}
+
+	var resp struct {
+		Success           bool   `json:"success"`
+		ManifestPublished bool   `json:"manifest_published"`
+		CNPublished       bool   `json:"cn_published"`
+		Drained           bool   `json:"drained"`
+		Error             string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &resp); err != nil {
+		return nil, fmt.Errorf("invalid publish JSON: %w", err)
+	}
+
+	msg := "Cloud save state published"
+	if !resp.Drained {
+		msg = "Cloud save state published but background queue did not fully drain"
+	}
+	if resp.Error != "" {
+		msg = resp.Error
+	}
+
+	return &PublishResult{
+		Success:           resp.Success,
+		AppID:             appID,
+		AppName:           name,
+		ManifestPublished: resp.ManifestPublished,
+		CNPublished:       resp.CNPublished,
+		Drained:           resp.Drained,
+		Message:           msg,
+	}, nil
+}

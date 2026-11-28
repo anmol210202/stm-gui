@@ -1,0 +1,1680 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mattn/go-isatty"
+
+	"stm/internal/appstate"
+	"stm/internal/assurance"
+	"stm/internal/cheevo"
+	"stm/internal/cloud"
+	"stm/internal/completion"
+	"stm/internal/config"
+	"stm/internal/credits"
+	"stm/internal/doctor"
+	"stm/internal/drm"
+	"stm/internal/handoff"
+	"stm/internal/install"
+	"stm/internal/launchhook"
+	"stm/internal/metadata"
+	"stm/internal/planner"
+	"stm/internal/postinstall"
+	"stm/internal/purge"
+	"stm/internal/report"
+	"stm/internal/steam"
+	"stm/internal/tui"
+	"stm/internal/ui"
+	"stm/internal/updater"
+	"stm/internal/wrapper"
+)
+
+const (
+	Version = "3.0.0"
+)
+
+func printHelp() {
+	ui.PrintBanner(Version)
+	fmt.Printf(" %sUSAGE%s\n", ui.Bold, ui.Reset)
+	fmt.Printf("   %sstm%s %s<command>%s %s[flags]%s\n\n", ui.Cyan, ui.Reset, ui.Mauve, ui.Reset, ui.Subtext, ui.Reset)
+
+	fmt.Printf(" %sCOMMANDS%s\n", ui.Bold, ui.Reset)
+	commands := [][2]string{
+		{"tui", "Launch interactive terminal companion for AceSLS/SLSsteam"},
+		{"search", "Search Steam Store for games and DLCs"},
+		{"add", "Unlock game in Steam library & optionally queue download"},
+		{"plan", "Preview depots, DLCs, saves and achievements for an app"},
+		{"post", "Run optional post-install tasks (DRM, shortcuts)"},
+		{"remove", "Remove unlocked game from AceSLS/SLSsteam"},
+		{"list", "List games currently unlocked in AceSLS/SLSsteam"},
+		{"verify", "Verify install, saves and achievements for an app"},
+		{"jobs", "Show install/download state for tracked apps"},
+		{"config", "View or set API keys and configuration"},
+		{"cloud", "Inspect and sync CloudRedirect saves (status/list/sync)"},
+		{"doctor", "Check AceSLS/SLSsteam hooks, API pipe & ELF architecture"},
+		{"install", "Deploy AceSLS/SLSsteam and CloudRedirect"},
+		{"cheevo", "Generate achievement schemas & stats (powered by SLS-AH by niwia)"},
+		{"drm", "Detect and unpack SteamStub DRM (check/unpack/restore)"},
+		{"report", "Generate diagnostic support bundle for troubleshooting"},
+		{"logs", "View sanitized recent AceSLS/SLSsteam hook log tail"},
+		{"update", "Check for and install stm binary updates"},
+		{"fix", "Auto-repair system; 'repair <appid>' repairs one app"},
+		{"status", "Display active architecture, snapshot status & launcher state"},
+		{"launch", "Launch Steam via managed universal wrapper"},
+		{"launch-hook", "Run the post-game launch hook (internal use)"},
+		{"snapshot", "Create an instant backup snapshot of current hooks and configs"},
+		{"rollback", "Restore previous working snapshot in 1 second"},
+		{"purge", "Remove all hooks and shims to restore stock Steam"},
+		{"completion", "Generate shell completion script (bash, zsh, fish)"},
+		{"credits", "Display upstream authors, community projects & testers"},
+		{"version", "Display stm CLI version and curated manifest metadata"},
+		{"help", "Show this help screen"},
+	}
+
+	for _, c := range commands {
+		fmt.Printf("   %s%-12s%s %s%s%s\n", ui.Cyan, c[0], ui.Reset, ui.Subtext, c[1], ui.Reset)
+	}
+
+	fmt.Printf("\n %sEXAMPLES%s\n", ui.Bold, ui.Reset)
+	fmt.Printf("   %s$ stm doctor%s         %s# Inspect current environment health%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm install%s        %s# Deploy AceSLS hooks & launchers%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm launch%s         %s# Start Steam with hooks active%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm rollback%s       %s# Revert to previous snapshot if anything goes wrong%s\n\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+}
+
+func printVersion() {
+	ui.PrintBanner(Version)
+	m, err := config.LoadEmbeddedManifest()
+	if err != nil || m == nil {
+		ui.Warn("Curated manifest is unavailable; metadata may be incomplete.")
+		return
+	}
+
+	fmt.Printf("   %sCurated Manifest:%s %s (schema v%s, updated %s)\n\n", ui.Bold, ui.Reset, m.Name, m.SchemaVersion, m.UpdatedAt)
+}
+
+func showStatus() {
+	ui.Header("Steam Tool Manager Status")
+
+	state, err := config.LoadState()
+	if err != nil || state.ActiveArch == "" || state.ActiveArch == "unmanaged" {
+		ui.Row("Status", "Not Installed (Stock Steam or Unmanaged)")
+	} else {
+		ui.Row("Architecture", fmt.Sprintf("%s%s%s (installed %s)", ui.Green, state.ActiveArch, ui.Reset, state.InstalledAt))
+	}
+
+	snapDir := config.GetSnapshotDir()
+	latestSnap := filepath.Join(snapDir, "latest")
+	snapshotLabel := "None"
+	if fi, err := os.Stat(latestSnap); err == nil && fi.IsDir() {
+		target, err := filepath.EvalSymlinks(latestSnap)
+		if err != nil {
+			snapshotLabel = fmt.Sprintf("%s (unresolved)", filepath.Base(latestSnap))
+		} else {
+			snapshotLabel = filepath.Base(target)
+		}
+	}
+	ui.Row("Latest Snapshot", snapshotLabel)
+
+	wPath := wrapper.GetWrapperPath()
+	if _, err := os.Stat(wPath); err == nil {
+		ui.Row("Universal Wrapper", fmt.Sprintf("%sActive%s (%s)", ui.Green, ui.Reset, wPath))
+	} else {
+		ui.Row("Universal Wrapper", fmt.Sprintf("%sNot Deployed%s", ui.Yellow, ui.Reset))
+	}
+
+	if wrapper.IsLocalBinInPath() {
+		ui.Row("PATH Precedence", fmt.Sprintf("%sOK%s (~/.local/bin is in $PATH)", ui.Green, ui.Reset))
+	} else {
+		ui.Row("PATH Precedence", fmt.Sprintf("%sWARNING%s (~/.local/bin missing from $PATH)", ui.Yellow, ui.Reset))
+	}
+
+	ui.Footer()
+	fmt.Printf("  %sRun 'stm doctor' for detailed diagnostic health checks.%s\n\n", ui.Subtext, ui.Reset)
+}
+
+func showCloudStatus() {
+	status, err := cloud.GetCloudStatus()
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Failed to inspect cloud saves: %v", err))
+		os.Exit(1)
+	}
+
+	ui.Header("Cloud Saves Status")
+	authValue := ui.Red + "NO" + ui.Reset
+	if status.Authenticated {
+		authValue = ui.Green + "YES" + ui.Reset
+	}
+	ui.Row("Provider", status.Provider)
+	ui.Row("Authenticated", authValue)
+	ui.Row("Cloud Apps", strconv.Itoa(len(status.Apps)))
+	ui.Row("Storage Root", status.StorageRoot)
+	ui.Row("CLI Path", status.CLIPath)
+	ui.Row("CLI Installed", strconv.FormatBool(status.CLIInstalled))
+	ui.Row("Account ID", status.AccountID)
+	ui.Row("Last Checked", status.LastChecked)
+	if !status.CLIInstalled {
+		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
+	} else if !status.Authenticated {
+		ui.Warn("Cloud provider is not authenticated; cloud saves are unavailable.")
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func showCloudApps() {
+	status, err := cloud.GetCloudStatus()
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Failed to list cloud saves: %v", err))
+		os.Exit(1)
+	}
+
+	ui.Header("Cloud Saves Library")
+	ui.Row("Provider", status.Provider)
+	ui.Row("Authenticated", strconv.FormatBool(status.Authenticated))
+	if !status.CLIInstalled {
+		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
+	} else if !status.Authenticated {
+		ui.Warn("Cloud provider is not authenticated; run the CloudRedirect CLI login first.")
+	} else if len(status.Apps) == 0 {
+		ui.Info("No cloud save entries found for the current provider.")
+	} else {
+		fmt.Println()
+		for _, app := range status.Apps {
+			fmt.Printf("  %s%-10d %s%s\n", ui.Cyan, app.AppID, app.Name, ui.Reset)
+		}
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func parseCloudSyncArgs(args []string) (appIDs []int, accountID string, syncAll bool, wantHelp bool, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--all":
+			syncAll = true
+		case arg == "--account" || strings.HasPrefix(arg, "--account="):
+			value := ""
+			if arg == "--account" {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+					return nil, "", false, false, fmt.Errorf("--account requires an account ID")
+				}
+				i++
+				value = args[i]
+			} else {
+				value = strings.TrimPrefix(arg, "--account=")
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				return nil, "", false, false, fmt.Errorf("--account requires a non-empty account ID")
+			}
+			accountID = value
+		case arg == "--help" || arg == "-h":
+			wantHelp = true
+		default:
+			appID, parseErr := strconv.Atoi(arg)
+			if parseErr != nil || appID <= 0 {
+				return nil, "", false, false, fmt.Errorf("invalid AppID: %s", arg)
+			}
+			appIDs = append(appIDs, appID)
+		}
+	}
+	return appIDs, accountID, syncAll, wantHelp, nil
+}
+
+func runCloudSyncCommand(args []string) {
+	appIDs, accountID, syncAll, wantHelp, err := parseCloudSyncArgs(args)
+	if err != nil {
+		ui.Fail(err.Error())
+		os.Exit(1)
+	}
+	if wantHelp {
+		fmt.Println("Usage: stm cloud sync [AppID...|--all] [--account ID]")
+		fmt.Println("  --all            Sync every discovered cloud save entry")
+		fmt.Println("  AppID            Sync only the given AppIDs (repeatable)")
+		fmt.Println("  --account ID     Override the discovered CloudRedirect account ID")
+		return
+	}
+	if syncAll && len(appIDs) > 0 {
+		ui.Fail("Use either --all or explicit AppIDs, not both")
+		os.Exit(1)
+	}
+	if !syncAll && len(appIDs) == 0 {
+		ui.Fail("Usage: stm cloud sync [AppID...|--all] [--account ID]")
+		os.Exit(1)
+	}
+
+	ui.Header("Cloud Saves Sync")
+	var results []*cloud.SyncResult
+	if syncAll {
+		results, err = cloud.SyncAllRemoteApps(accountID)
+	} else {
+		for _, appID := range appIDs {
+			res, syncErr := cloud.SyncRemoteApp(appID, accountID)
+			if syncErr != nil {
+				results = append(results, &cloud.SyncResult{
+					Success: false,
+					AppID:   appID,
+					Message: fmt.Sprintf("Error: %v", syncErr),
+				})
+				continue
+			}
+			results = append(results, res)
+		}
+	}
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Cloud sync failed: %v", err))
+		ui.Footer()
+		fmt.Println()
+		os.Exit(1)
+	}
+
+	failed := false
+	if len(results) == 0 {
+		ui.Info("No cloud saves found to sync.")
+	}
+	for _, res := range results {
+		if res == nil {
+			continue
+		}
+		if res.Success {
+			ui.Pass(fmt.Sprintf("%s (%d): %s", res.AppName, res.AppID, res.Message))
+		} else {
+			failed = true
+			ui.Fail(fmt.Sprintf("%s (%d): %s", res.AppName, res.AppID, res.Message))
+		}
+	}
+	ui.Footer()
+	fmt.Println()
+	if failed {
+		os.Exit(1)
+	}
+}
+
+func runCloudCommand(args []string) {
+	if len(args) == 0 {
+		showCloudStatus()
+		return
+	}
+
+	switch args[0] {
+	case "status", "check":
+		showCloudStatus()
+	case "list", "ls", "apps":
+		showCloudApps()
+	case "sync", "pull":
+		runCloudSyncCommand(args[1:])
+	case "help", "-h", "--help":
+		fmt.Println("Usage: stm cloud <status|list|sync> [flags]")
+		fmt.Println("  status              Show provider, auth state, CLI path and app count")
+		fmt.Println("  list                List discovered cloud save entries")
+		fmt.Println("  sync [AppID|--all]  Sync selected or all cloud saves")
+		fmt.Println("  --account ID        Override discovered CloudRedirect account ID")
+	default:
+		ui.Fail(fmt.Sprintf("Unknown cloud command: %s", args[0]))
+		fmt.Println("Run 'stm cloud help' for usage.")
+		os.Exit(1)
+	}
+}
+
+func terminateUnhookedSteam(message string) {
+	ui.Warn(message)
+	steam.KillSteam()
+	if steam.IsSteamRunning() {
+		ui.Fail("Steam is still running; refusing to relaunch with hooks.")
+		os.Exit(1)
+	}
+}
+
+func startSteamInBackground(wPath string, forwardArgs []string) (*exec.Cmd, error) {
+	launchCmd := exec.Command(wPath, forwardArgs...)
+	launchCmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", os.DevNull, err)
+	}
+	defer devNull.Close()
+
+	launchCmd.Stdin = devNull
+	launchCmd.Stdout = devNull
+	launchCmd.Stderr = devNull
+	if err := launchCmd.Start(); err != nil {
+		return nil, err
+	}
+	return launchCmd, nil
+}
+
+func main() {
+	// The pure Go resolver can stall on unreachable IPv6 nameservers during manifest and release downloads.
+	net.DefaultResolver.PreferGo = false
+
+	if len(os.Args) < 2 {
+		if isatty.IsTerminal(os.Stdout.Fd()) {
+			if err := tui.RunTUI(Version); err != nil {
+				fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
+		printHelp()
+		os.Exit(0)
+	}
+
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	switch cmd {
+	case "tui", "gui", "app":
+		if err := tui.RunTUI(Version); err != nil {
+			ui.Fail(fmt.Sprintf("TUI error: %v", err))
+			os.Exit(1)
+		}
+
+	case "search":
+		runSearchCommand(args)
+
+	case "add":
+		runAddCommand(args)
+
+	case "plan":
+		runPlanCommand(args)
+
+	case "post":
+		runPostCommand(args)
+
+	case "remove", "rm":
+		runRemoveCommand(args)
+
+	case "list", "ls":
+		runListCommand()
+
+	case "verify", "check-app":
+		runVerifyCommand(args)
+
+	case "jobs":
+		runJobsCommand(args)
+
+	case "config", "cfg":
+		runConfigCommand(args)
+
+	case "cloud":
+		runCloudCommand(args)
+
+	case "doctor", "doc", "check":
+		issues := doctor.RunDoctor()
+		if issues > 0 {
+			os.Exit(1)
+		}
+
+	case "fix", "repair":
+		if len(args) > 0 {
+			runAppRepairCommand(args)
+		} else {
+			ui.Header("System Repair & Self-Healing")
+			ui.Info("Verifying AceSLS hooks, config.yaml flags and the API pipe...")
+			if err := install.FixEnvironment(); err != nil {
+				ui.Fail(fmt.Sprintf("Error during repair: %v", err))
+				os.Exit(1)
+			}
+			ui.Footer()
+			ui.Pass("Environment repaired successfully! Run 'stm doctor' to verify.")
+			fmt.Println()
+		}
+
+	case "install":
+		forceArch := ""
+		for _, a := range args {
+			switch a {
+			case "--64", "64", "x86_64":
+				forceArch = "x86_64"
+			case "--32", "32", "i686":
+				ui.Fail("32-bit installs are no longer supported")
+				os.Exit(1)
+			}
+		}
+		if err := install.Install(forceArch, Version); err != nil {
+			ui.Fail(fmt.Sprintf("Install failed: %v", err))
+			os.Exit(1)
+		}
+		ui.Pass("Steam environment configured and ready!")
+		fmt.Printf("     %sYou can now launch Steam via 'stm launch' or from your application menu.%s\n\n", ui.Subtext, ui.Reset)
+		credits.PrintCredits()
+
+	case "update", "upgrade":
+		if err := updater.RunUpdateCommand(Version); err != nil {
+			os.Exit(1)
+		}
+		if err := install.FixEnvironment(); err != nil {
+			ui.Warn(fmt.Sprintf("Post-update repair skipped: %v", err))
+		}
+
+	case "status":
+		showStatus()
+
+	case "snapshot", "backup":
+		ui.Header("Creating Safety Snapshot")
+		id, err := install.CreateSnapshot()
+		if err != nil {
+			ui.Fail(fmt.Sprintf("Failed to create snapshot: %v", err))
+			os.Exit(1)
+		}
+		ui.Footer()
+		ui.Pass(fmt.Sprintf("Snapshot created: %s%s%s", ui.Bold, id, ui.Reset))
+		fmt.Println()
+
+	case "rollback", "restore":
+		ui.Header("Snapshot Rollback")
+		ui.Info("Restoring previous hooks, sidecars, and configs...")
+		if err := install.Rollback(); err != nil {
+			ui.Fail(fmt.Sprintf("Rollback failed: %v", err))
+			os.Exit(1)
+		}
+		ui.Footer()
+		ui.Pass("Successfully restored previous working snapshot!")
+		fmt.Println()
+
+	case "launch":
+		foreground := false
+		var forwardArgs []string
+		for _, a := range args {
+			if a == "--foreground" || a == "-f" || a == "--fg" {
+				foreground = true
+			} else {
+				forwardArgs = append(forwardArgs, a)
+			}
+		}
+
+		wPath := wrapper.GetWrapperPath()
+		if _, err := os.Stat(wPath); os.IsNotExist(err) {
+			if err := wrapper.DeployUserLauncher(); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to deploy Steam launcher: %v", err))
+				os.Exit(1)
+			}
+		}
+
+		if foreground {
+			if steam.IsSteamRunning() && !steam.IsSLSsteamInjectedInRunningSteam() {
+				terminateUnhookedSteam("Steam is running UNHOOKED! Terminating and relaunching with hooks...")
+			}
+			launchCmd := exec.Command(wPath, forwardArgs...)
+			launchCmd.Stdin = os.Stdin
+			launchCmd.Stdout = os.Stdout
+			launchCmd.Stderr = os.Stderr
+			if err := launchCmd.Run(); err != nil {
+				ui.Fail(fmt.Sprintf("Steam launch failed: %v", err))
+				os.Exit(1)
+			}
+			break
+		}
+
+		ui.Header("Steam Universal Launcher")
+		if steam.IsSteamRunning() {
+			if !steam.IsSLSsteamInjectedInRunningSteam() {
+				terminateUnhookedSteam("Steam is running UNHOOKED (AceSLS hooks not attached)!")
+				ui.Info("Starting Steam in background with AceSLS hooks...")
+				launchCmd, err := startSteamInBackground(wPath, forwardArgs)
+				if err != nil {
+					ui.Fail(fmt.Sprintf("Failed to relaunch Steam: %v", err))
+					os.Exit(1)
+				}
+				ui.Pass(fmt.Sprintf("Steam relaunched successfully with hooks! (PID: %d)", launchCmd.Process.Pid))
+			} else {
+				ui.Info("Steam is already running with hooks active. Forwarding launch command to active instance...")
+				launchCmd := exec.Command(wPath, forwardArgs...)
+				if err := launchCmd.Run(); err != nil {
+					ui.Fail(fmt.Sprintf("Failed to forward launch command: %v", err))
+					os.Exit(1)
+				}
+				ui.Pass("Command forwarded successfully!")
+			}
+		} else {
+			ui.Info("Starting Steam in background with AceSLS hooks...")
+			launchCmd, err := startSteamInBackground(wPath, forwardArgs)
+			if err != nil {
+				ui.Fail(fmt.Sprintf("Failed to launch Steam: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass(fmt.Sprintf("Steam launched successfully! (PID: %d)", launchCmd.Process.Pid))
+			ui.Info("Tip: Run 'stm launch --foreground' to attach live terminal logs.")
+		}
+		ui.Footer()
+
+	case "cheevo", "achievements", "achievement":
+		runCheevoCommand(args)
+
+	case "drm", "steamless":
+		runDRMCommand(args)
+
+	case "report", "troubleshoot", "support":
+		runReportCommand(args)
+
+	case "logs", "log":
+		runLogsCommand(args)
+
+	case "completion", "autocomplete":
+		runCompletionCommand(args)
+
+	case "credits", "credit", "authors", "thanks":
+		credits.PrintCredits()
+
+	case "launch-hook", "on-launch":
+		launchhook.RunLaunchHook(Version)
+
+	case "purge", "uninstall":
+		if err := purge.DoPurge(); err != nil {
+			ui.Fail(fmt.Sprintf("Purge failed: %v", err))
+			os.Exit(1)
+		}
+
+	case "version", "-v", "--version":
+		printVersion()
+
+	case "help", "-h", "--help":
+		printHelp()
+
+	default:
+		ui.Fail(fmt.Sprintf("Unknown command: %s", cmd))
+		printHelp()
+		os.Exit(1)
+	}
+}
+
+func runDRMCommand(args []string) {
+	ui.Header("SteamStub DRM Manager")
+	if len(args) == 0 {
+		args = []string{"help"}
+	}
+
+	switch args[0] {
+	case "check":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			ui.Fail("Usage: stm drm check <AppID|path>")
+			os.Exit(1)
+		}
+		report, err := drm.Check(args[1])
+		if err != nil {
+			ui.Fail(fmt.Sprintf("DRM check failed: %v", err))
+			os.Exit(1)
+		}
+		label := report.Target
+		if report.AppID > 0 {
+			label = fmt.Sprintf("AppID %d", report.AppID)
+		}
+		ui.Info(fmt.Sprintf("%s: %d executable(s), %d packed", label, len(report.Executables), report.PackedCount))
+		for _, exe := range report.Executables {
+			if exe.Packed {
+				ui.Fail(fmt.Sprintf("  %s — %s", exe.Path, exe.Variant))
+			} else {
+				ui.Pass(fmt.Sprintf("  %s — clean", exe.Path))
+			}
+		}
+	case "unpack":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			ui.Fail("Usage: stm drm unpack <AppID|path>")
+			os.Exit(1)
+		}
+		results, err := drm.Unpack(args[1])
+		if err != nil {
+			ui.Fail(fmt.Sprintf("DRM unpack failed: %v", err))
+			os.Exit(1)
+		}
+		if len(results) == 0 {
+			ui.Info("No SteamStub-packed executables found.")
+			break
+		}
+		for _, result := range results {
+			ui.Pass(fmt.Sprintf("Unpacked %s", result.Path))
+			fmt.Printf("        %sBackup:%s %s\n", ui.Subtext, ui.Reset, result.Backup)
+		}
+		ui.Info("Restart Steam to reload the unpacked executable.")
+	case "restore":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			ui.Fail("Usage: stm drm restore <AppID|path>")
+			os.Exit(1)
+		}
+		results, err := drm.Restore(args[1])
+		if err != nil {
+			ui.Fail(fmt.Sprintf("DRM restore failed: %v", err))
+			os.Exit(1)
+		}
+		if len(results) == 0 {
+			ui.Info("No backups found for this target.")
+			break
+		}
+		for _, result := range results {
+			ui.Pass(fmt.Sprintf("Restored %s", result.Path))
+		}
+	case "help", "-h", "--help":
+		fmt.Println("Usage: stm drm <check|unpack|restore> <AppID|path>")
+		fmt.Println("  check <AppID|path>   Report SteamStub-packed executables")
+		fmt.Println("  unpack <AppID|path>  Back up and unpack packed executables in place")
+		fmt.Println("  restore <AppID|path> Restore original executables from .bak")
+		fmt.Println("")
+		fmt.Println("Steamless CLI is resolved from $STEAMLESS_CLI, ~/.local/share/SLSsteam/steamless-bin, or PATH.")
+	default:
+		ui.Fail(fmt.Sprintf("Unknown drm command: %s", args[0]))
+		fmt.Println("Run 'stm drm help' for usage.")
+		os.Exit(1)
+	}
+
+	ui.Footer()
+}
+
+func runCheevoCommand(args []string) {
+	if len(args) > 0 && (args[0] == "set-key" || args[0] == "key") {
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			ui.Fail("Usage: stm cheevo set-key <API_KEY>")
+			os.Exit(1)
+		}
+		key := strings.TrimSpace(args[1])
+		if err := config.SetSteamAPIKey(key); err != nil {
+			ui.Fail(fmt.Sprintf("Failed to save Steam API key: %v", err))
+			os.Exit(1)
+		}
+		ui.Pass("Steam Web API key saved successfully!")
+		fmt.Printf("     %sKey persisted in ~/.local/share/stm/state.json%s\n\n", ui.Subtext, ui.Reset)
+		return
+	}
+
+	if len(args) > 0 && args[0] == "generate" {
+		args = args[1:]
+	}
+
+	apiKey := config.GetSteamAPIKey()
+	appID := 0
+	lang := "english"
+	force := false
+	generateAll := false
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case strings.HasPrefix(a, "--key="):
+			apiKey = strings.TrimSpace(strings.TrimPrefix(a, "--key="))
+		case strings.HasPrefix(a, "--api-key="):
+			apiKey = strings.TrimSpace(strings.TrimPrefix(a, "--api-key="))
+		case a == "--key" || a == "--api-key":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
+				ui.Fail(a + " requires an API key")
+				os.Exit(1)
+			}
+			i++
+			apiKey = strings.TrimSpace(args[i])
+		case strings.HasPrefix(a, "--lang="):
+			lang = strings.TrimSpace(strings.TrimPrefix(a, "--lang="))
+			if lang == "" {
+				ui.Fail("--lang requires a language code")
+				os.Exit(1)
+			}
+		case a == "--lang":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
+				ui.Fail("--lang requires a language code")
+				os.Exit(1)
+			}
+			i++
+			lang = strings.TrimSpace(args[i])
+		case a == "--all":
+			generateAll = true
+		case a == "--force" || a == "-f":
+			force = true
+		case strings.HasPrefix(a, "-"):
+			ui.Fail(fmt.Sprintf("Unknown cheevo flag: %s", a))
+			os.Exit(1)
+		default:
+			id, err := strconv.Atoi(a)
+			if err != nil || id <= 0 {
+				ui.Fail(fmt.Sprintf("Invalid AppID: %s", a))
+				os.Exit(1)
+			}
+			appID = id
+		}
+	}
+
+	if generateAll && appID > 0 {
+		ui.Fail("Use either an AppID or --all, not both")
+		os.Exit(1)
+	}
+
+	if apiKey == "" {
+		ui.Header("Steam Achievement Schema Generator")
+		ui.Warn("A free Steam Web API key is required to query achievement definitions.")
+		fmt.Printf("        %s→ Get your free key at:%s %shttps://steamcommunity.com/dev/apikey%s\n", ui.Subtext, ui.Reset, ui.Sky, ui.Reset)
+		fmt.Printf("        %s→ Save it using:%s %sstm cheevo set-key <YOUR_API_KEY>%s\n", ui.Subtext, ui.Reset, ui.Bold, ui.Reset)
+		fmt.Printf("        %s→ Or run with:%s   %sstm cheevo --api-key=<KEY>%s\n\n", ui.Subtext, ui.Reset, ui.Bold, ui.Reset)
+		os.Exit(1)
+	}
+
+	sdir, err := steam.FindSteamDir()
+	if err != nil || sdir == "" {
+		ui.Fail("Could not locate Steam installation directory!")
+		os.Exit(1)
+	}
+
+	if appID > 0 {
+		ui.Header(fmt.Sprintf("Generating Achievement Schema (AppID %d)", appID))
+		ui.Info("Using SLS-AH schema generation algorithms (credit: niwia/SLSah)")
+		res, err := cheevo.GenerateForApp(nil, sdir, apiKey, appID, lang, force)
+		if err != nil {
+			ui.Fail(fmt.Sprintf("Achievement generation failed: %s", config.RedactSecrets(err.Error())))
+			os.Exit(1)
+		}
+		ui.Footer()
+		if res.Skipped {
+			ui.Pass(fmt.Sprintf("AppID %d schema is already up-to-date (use --force to overwrite)", appID))
+		} else {
+			ui.Pass(fmt.Sprintf("Generated %d achievement(s) for %s (%d)", res.AchievementCount, res.GameName, appID))
+			fmt.Printf("     %sSchema written to appcache/stats/UserGameStatsSchema_%d.bin%s\n", ui.Subtext, appID, ui.Reset)
+			if res.StatsWrittenCount > 0 {
+				fmt.Printf("     %sCreated %d user stat tracking file(s)%s\n", ui.Subtext, res.StatsWrittenCount, ui.Reset)
+			}
+		}
+		fmt.Println()
+	} else {
+		ui.Header("Batch Generating Achievement Schemas")
+		ui.Info("Using SLS-AH schema generation algorithms (credit: niwia/SLSah)")
+		ui.Info("Scanning libraryfolders.vdf for installed games...")
+		results, err := cheevo.GenerateForAllInstalled(nil, sdir, apiKey, lang, force)
+		if err != nil {
+			ui.Fail(fmt.Sprintf("Batch generation failed: %s", config.RedactSecrets(err.Error())))
+			os.Exit(1)
+		}
+		ui.Footer()
+		generatedCount := 0
+		skippedCount := 0
+		for _, res := range results {
+			if res.Skipped {
+				skippedCount++
+				fmt.Printf("  ●  AppID %d: already up-to-date\n", res.AppID)
+			} else {
+				generatedCount++
+				fmt.Printf("  ✔  %s (%d): %d achievements generated\n", res.GameName, res.AppID, res.AchievementCount)
+			}
+		}
+		fmt.Println()
+		ui.Pass(fmt.Sprintf("Processed %d game(s): %d generated, %d up-to-date", len(results), generatedCount, skippedCount))
+		fmt.Printf("     %sRestart Steam ('stm launch') to reload achievement caches.%s\n\n", ui.Subtext, ui.Reset)
+	}
+}
+
+func runReportCommand(args []string) {
+	outPath := "stm-report.txt"
+	copyToClip := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--copy" || arg == "-c":
+			copyToClip = true
+		case arg == "--output" || arg == "-o":
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				ui.Fail(arg + " requires an output path")
+				os.Exit(1)
+			}
+			i++
+			outPath = strings.TrimSpace(args[i])
+		case strings.HasPrefix(arg, "--output="):
+			outPath = strings.TrimSpace(strings.TrimPrefix(arg, "--output="))
+			if outPath == "" {
+				ui.Fail("--output requires an output path")
+				os.Exit(1)
+			}
+		default:
+			ui.Fail(fmt.Sprintf("Unknown report flag: %s", arg))
+			os.Exit(1)
+		}
+	}
+
+	ui.Header("Generating Troubleshooting Support Bundle")
+	ui.Info("Gathering system info, AceSLS hooks, pipe status, and sanitized logs...")
+
+	rep := report.GenerateReport(Version)
+
+	if err := report.SaveReport(rep, outPath); err != nil {
+		ui.Fail(fmt.Sprintf("Failed to save report: %v", err))
+		os.Exit(1)
+	}
+
+	absPath, _ := filepath.Abs(outPath)
+	ui.Pass(fmt.Sprintf("Report saved successfully to: %s%s%s", ui.Bold, absPath, ui.Reset))
+
+	if copyToClip {
+		if err := report.CopyToClipboard(rep); err != nil {
+			ui.Warn(fmt.Sprintf("Clipboard copy skipped: %v", err))
+		} else {
+			ui.Pass("Diagnostic report copied to clipboard! (Ready to paste on GitHub or Discord)")
+		}
+	} else {
+		fmt.Printf("     %sTip: Run 'stm report --copy' to automatically copy to clipboard.%s\n", ui.Subtext, ui.Reset)
+	}
+	ui.Footer()
+}
+
+func runLogsCommand(args []string) {
+	if len(args) > 1 {
+		ui.Fail("Usage: stm logs [line count]")
+		os.Exit(1)
+	}
+
+	lines := 50
+	if len(args) == 1 {
+		val, err := strconv.Atoi(args[0])
+		if err != nil || val <= 0 {
+			ui.Fail(fmt.Sprintf("Invalid line count: %s", args[0]))
+			os.Exit(1)
+		}
+		lines = val
+	}
+	report.PrintRecentLogs(lines)
+}
+
+func runCompletionCommand(args []string) {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		ui.Header("Shell Autocompletion Scripts")
+		fmt.Printf("   %sUsage:%s stm completion <bash|zsh|fish>\n\n", ui.Bold, ui.Reset)
+		fmt.Printf("   %sBash:%s\n", ui.Cyan, ui.Reset)
+		fmt.Printf("     eval \"$(stm completion bash)\"   # Temporary for current session\n")
+		fmt.Printf("     stm completion bash > ~/.local/share/bash-completion/completions/stm\n\n")
+		fmt.Printf("   %sZsh:%s\n", ui.Cyan, ui.Reset)
+		fmt.Printf("     stm completion zsh > ~/.zfunc/_stm\n\n")
+		fmt.Printf("   %sFish:%s\n", ui.Cyan, ui.Reset)
+		fmt.Printf("     stm completion fish > ~/.config/fish/completions/stm.fish\n\n")
+		ui.Footer()
+		return
+	}
+
+	shell := strings.ToLower(args[0])
+	switch shell {
+	case "bash":
+		fmt.Print(completion.GenBashCompletion())
+	case "zsh":
+		fmt.Print(completion.GenZshCompletion())
+	case "fish":
+		fmt.Print(completion.GenFishCompletion())
+	default:
+		ui.Fail(fmt.Sprintf("Unsupported shell: %s. Supported: bash, zsh, fish", shell))
+		os.Exit(1)
+	}
+}
+
+func runSearchCommand(args []string) {
+	if len(args) == 0 {
+		ui.Fail("Usage: stm search <game title>")
+		os.Exit(1)
+	}
+	query := strings.Join(args, " ")
+	ui.Info(fmt.Sprintf("Searching Steam Store for %q...", query))
+	results, err := metadata.SearchStore(query)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Search failed: %v", err))
+		os.Exit(1)
+	}
+	if len(results) == 0 {
+		ui.Warn("No matching games found.")
+		return
+	}
+	ui.Header(fmt.Sprintf("Search Results (%d matches)", len(results)))
+	for _, item := range results {
+		price := item.Price
+		if price == "" {
+			price = "Free / Unpriced"
+		}
+		ui.Row(fmt.Sprintf("AppID %-8d", item.AppID), fmt.Sprintf("%-45s [%s]", item.Name, price))
+	}
+	ui.Footer()
+	fmt.Printf("  %sTo add a game: stm add <appid> [--install]%s\n\n", ui.Subtext, ui.Reset)
+}
+
+func parseAppIDArg(args []string) (int, bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	appID, err := strconv.Atoi(args[0])
+	if err != nil || appID <= 0 {
+		return 0, false
+	}
+	return appID, true
+}
+
+func lookupAppMetadata(appID int) (string, []int) {
+	info, err := metadata.FetchAppDetails(appID)
+	if err == nil && info != nil {
+		name := strings.TrimSpace(info.Name)
+		if name == "" {
+			name = metadata.ResolveAppNameFromAppInfo(appID)
+		}
+		if name == "" {
+			name = fmt.Sprintf("App %d", appID)
+		}
+		return name, info.DLCAppIDs
+	}
+	name := metadata.ResolveAppNameFromAppInfo(appID)
+	dlcIDs := []int{}
+	if record, ok, err := appstate.Get(appID); err == nil && ok {
+		if name == "" && record.Name != "" {
+			name = record.Name
+		}
+		for _, id := range record.Achievements.CheckedAppIDs {
+			if id != appID {
+				dlcIDs = append(dlcIDs, id)
+			}
+		}
+	}
+	if name == "" {
+		name = fmt.Sprintf("App %d", appID)
+	}
+	return name, dlcIDs
+}
+
+func installStateFromStatus(status *handoff.NativeInstallStatus, err error) (appstate.DownloadState, bool) {
+	state := appstate.DownloadState{
+		State:       "unknown",
+		LastChecked: time.Now().Format(time.RFC3339),
+	}
+	if status == nil {
+		if err != nil {
+			state.State = "failed"
+			state.Detail = err.Error()
+		}
+		return state, false
+	}
+	state.BytesToDownload = status.BytesToDownload
+	state.SizeOnDisk = status.SizeOnDisk
+	state.Detail = status.Detail
+	switch {
+	case status.Complete:
+		state.State = "installed"
+	case status.Started:
+		state.State = "downloading"
+	default:
+		state.State = "queued"
+	}
+	if err != nil {
+		state.State = "failed"
+		state.Detail = err.Error()
+	}
+	return state, status.Complete && err == nil
+}
+
+func recordFromChecks(appID int, name string, installState appstate.DownloadState, installed bool, saves assurance.SaveStatus, achievements assurance.AchievementStatus) appstate.Record {
+	return appstate.Record{
+		AppID:     appID,
+		Name:      name,
+		Installed: installed,
+		Download:  installState,
+		Saves: appstate.SaveState{
+			Ready:       saves.Ready,
+			Provider:    saves.Provider,
+			AccountID:   saves.AccountID,
+			Issues:      saves.Issues,
+			Warnings:    saves.Warnings,
+			LastChecked: time.Now().Format(time.RFC3339),
+		},
+		Achievements: appstate.AchievementState{
+			Ready:         achievements.Ready,
+			CheckedAppIDs: achievements.CheckedAppIDs,
+			SchemaPresent: achievements.SchemaPresent,
+			Skipped:       achievements.Skipped,
+			Issues:        achievements.Issues,
+			LastChecked:   time.Now().Format(time.RFC3339),
+		},
+	}
+}
+
+func runVerifyCommand(args []string) {
+	appID, ok := parseAppIDArg(args)
+	if !ok {
+		ui.Fail("Usage: stm verify <appid>")
+		os.Exit(1)
+	}
+
+	ui.Header(fmt.Sprintf("Verify App %d", appID))
+	name, dlcIDs := lookupAppMetadata(appID)
+	fmt.Printf("  %sGame:%s %s\n", ui.Bold, ui.Reset, name)
+
+	installStatus, installErr := handoff.InstallStatus(appID)
+	installState, installed := installStateFromStatus(installStatus, installErr)
+	saves := assurance.CheckSaves()
+	achievements := assurance.CheckAchievements(appID, dlcIDs)
+
+	if installed {
+		ui.Pass(fmt.Sprintf("Install: installed (%s)", formatBytes(installState.SizeOnDisk)))
+	} else {
+		ui.Warn(fmt.Sprintf("Install: %s (%s)", installState.State, installState.Detail))
+	}
+	if saves.Ready {
+		ui.Pass(fmt.Sprintf("Saves: CloudRedirect ready (%s)", saves.AccountID))
+	} else {
+		ui.Fail("Saves: not ready")
+		for _, issue := range saves.Issues {
+			ui.Warn(fmt.Sprintf("   - %s", issue))
+		}
+	}
+	if achievements.Ready {
+		ui.Pass(fmt.Sprintf("Achievements: %d app schema(s) ready", len(achievements.SchemaPresent)))
+	} else {
+		ui.Fail("Achievements: not ready")
+		for _, issue := range achievements.Issues {
+			ui.Warn(fmt.Sprintf("   - %s", issue))
+		}
+	}
+
+	record := recordFromChecks(appID, name, installState, installed, saves, achievements)
+	if err := appstate.Upsert(record); err != nil {
+		ui.Warn(fmt.Sprintf("Could not persist verification state: %v", err))
+	}
+	ui.Footer()
+	if !installed || !saves.Ready || !achievements.Ready {
+		os.Exit(1)
+	}
+	ui.Pass("All release gates passed for this app.")
+	fmt.Println()
+}
+
+func runAppRepairCommand(args []string) {
+	appID, ok := parseAppIDArg(args)
+	if !ok {
+		ui.Fail("Usage: stm repair <appid>")
+		os.Exit(1)
+	}
+
+	ui.Header(fmt.Sprintf("Repair App %d", appID))
+	name, dlcIDs := lookupAppMetadata(appID)
+	if err := install.EnsureCloudRedirectConfig(); err != nil {
+		ui.Warn(fmt.Sprintf("CloudRedirect config repair failed: %v", err))
+	} else {
+		ui.Pass("CloudRedirect sync settings enabled.")
+	}
+
+	res, err := handoff.PerformHandoff(handoff.HandoffOptions{
+		AppID:     appID,
+		AppName:   name,
+		DLCAppIDs: dlcIDs,
+	})
+	if err != nil {
+		ui.Fail(fmt.Sprintf("App repair failed: %v", err))
+		os.Exit(1)
+	}
+	fmt.Printf("  %sKeys/MRCs:%s %d/%d, manifests seeded %d, plugins %d\n", ui.Bold, ui.Reset, res.KeysAdded, res.MRCsResolved, res.ManifestsSeeded, res.PluginsDeployed)
+
+	installStatus, installErr := handoff.InstallStatus(appID)
+	installState, installed := installStateFromStatus(installStatus, installErr)
+	saves := assurance.CheckSaves()
+	achievements := assurance.CheckAchievementsWithSkips(appID, dlcIDs, res.AchievementSkips)
+	record := recordFromChecks(appID, name, installState, installed, saves, achievements)
+	if err := appstate.Upsert(record); err != nil {
+		ui.Warn(fmt.Sprintf("Could not persist repair state: %v", err))
+	}
+
+	for _, issue := range res.AssuranceIssues {
+		ui.Warn(fmt.Sprintf("   - %s", issue))
+	}
+	for _, issue := range saves.Issues {
+		ui.Warn(fmt.Sprintf("   - %s", issue))
+	}
+	for _, issue := range achievements.Issues {
+		ui.Warn(fmt.Sprintf("   - %s", issue))
+	}
+	ui.Footer()
+	if len(res.AssuranceIssues) > 0 || !saves.Ready || !achievements.Ready {
+		ui.Fail("App repair could not satisfy all release gates.")
+		os.Exit(1)
+	}
+	ui.Pass("App repaired; saves and achievements are ready.")
+	fmt.Println()
+}
+
+func runJobsCommand(args []string) {
+	ui.Header("Native Install Jobs")
+	store, err := appstate.Load()
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Failed loading app state: %v", err))
+		os.Exit(1)
+	}
+
+	ids := make([]int, 0)
+	seen := make(map[int]bool)
+	add := func(id int) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(args) > 0 {
+		if id, ok := parseAppIDArg(args); ok {
+			add(id)
+		} else {
+			ui.Fail("Usage: stm jobs [appid]")
+			os.Exit(1)
+		}
+	}
+	if len(ids) == 0 {
+		for _, key := range sortedStateKeys(store) {
+			add(atoiOrDefault(key, 0))
+		}
+	}
+	if len(ids) == 0 {
+		if apps, err := handoff.ListUnlockedApps(); err == nil {
+			for _, id := range apps {
+				add(id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		ui.Info("No tracked install jobs. Run 'stm add <appid> --install' first.")
+		ui.Footer()
+		fmt.Println()
+		return
+	}
+
+	for _, id := range ids {
+		record, exists := store.Get(id)
+		if !exists || record.Name == "" {
+			record.Name, _ = lookupAppMetadata(id)
+		}
+		installStatus, installErr := handoff.InstallStatus(id)
+		state, installed := installStateFromStatus(installStatus, installErr)
+		record.AppID = id
+		record.Installed = installed
+		record.Download = state
+		store.Upsert(record)
+
+		detail := state.Detail
+		if detail == "" {
+			detail = state.State
+		}
+		ui.Row(fmt.Sprintf("AppID %-8d %-38s", id, truncateText(record.Name, 38)), fmt.Sprintf("%-12s %s", state.State, detail))
+		if state.SizeOnDisk > 0 {
+			fmt.Printf("      %sSize on disk:%s %s, queued %s\n", ui.Subtext, ui.Reset, formatBytes(state.SizeOnDisk), formatBytes(state.BytesToDownload))
+		}
+		for _, issue := range record.Saves.Issues {
+			fmt.Printf("      %sSaves:%s %s\n", ui.Subtext, ui.Reset, issue)
+		}
+		for _, issue := range record.Achievements.Issues {
+			fmt.Printf("      %sAchievements:%s %s\n", ui.Subtext, ui.Reset, issue)
+		}
+	}
+	if err := store.Save(); err != nil {
+		ui.Warn(fmt.Sprintf("Could not persist job state: %v", err))
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func sortedStateKeys(store *appstate.Store) []string {
+	keys := make([]string, 0, len(store.Apps))
+	for key := range store.Apps {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func atoiOrDefault(value string, fallback int) int {
+	id, err := strconv.Atoi(value)
+	if err != nil {
+		return fallback
+	}
+	return id
+}
+
+func truncateText(value string, max int) string {
+	if max <= 0 || len(value) <= max {
+		return value
+	}
+	return value[:max-1] + "…"
+}
+
+func formatBytes(value int64) string {
+	if value <= 0 {
+		return "0 B"
+	}
+	const unit = 1024
+	units := []string{"B", "KB", "MB", "GB", "TB"}
+	size := float64(value)
+	index := 0
+	for size >= unit && index < len(units)-1 {
+		size /= unit
+		index++
+	}
+	return fmt.Sprintf("%.1f %s", size, units[index])
+}
+
+func yesNo(value bool) string {
+	if value {
+		return fmt.Sprintf("%syes%s", ui.Green, ui.Reset)
+	}
+	return fmt.Sprintf("%sno%s", ui.Yellow, ui.Reset)
+}
+
+func planLanguageArg(args []string) string {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--language=") {
+			if value := strings.TrimSpace(strings.TrimPrefix(arg, "--language=")); value != "" {
+				return value
+			}
+		}
+		if arg == "--language" && i+1 < len(args) {
+			if value := strings.TrimSpace(args[i+1]); value != "" {
+				return value
+			}
+		}
+	}
+	return "english"
+}
+
+func runPlanCommand(args []string) {
+	appID, ok := parseAppIDArg(args)
+	if !ok {
+		ui.Fail("Usage: stm plan <appid> [--language <lang>]")
+		os.Exit(1)
+	}
+
+	ui.Header(fmt.Sprintf("Install Plan for App %d", appID))
+	name, dlcIDs := lookupAppMetadata(appID)
+	appType := "app"
+	if info, err := metadata.FetchAppDetails(appID); err == nil && info != nil {
+		if info.Name != "" {
+			name = info.Name
+		}
+		if info.Type != "" {
+			appType = info.Type
+		}
+	}
+	plan := planner.Build(planner.Collect(appID, name, appType, dlcIDs, planLanguageArg(args)))
+
+	fmt.Printf("  %sGame:%s %s\n", ui.Bold, ui.Reset, plan.Name)
+	ui.Row("Type", plan.Type)
+	ui.Row("DLC AppIDs", fmt.Sprintf("%d", len(plan.DLCIDs)))
+	ui.Row("Language", fmt.Sprintf("%s (Steam client setting)", plan.Language))
+	ui.Row("Registered in AceSLS", yesNo(plan.Registered))
+	ui.Row("CloudRedirect saves", yesNo(plan.SavesReady))
+	ui.Row("Achievement schemas", yesNo(plan.AchievementsReady))
+	ui.Row("Install state", fmt.Sprintf("%s%s%s", ui.Bold, plan.InstallState, ui.Reset))
+	if plan.InstallDetail != "" {
+		ui.Row("Install detail", plan.InstallDetail)
+	}
+
+	if len(plan.Depots) > 0 {
+		fmt.Printf("\n  %sDepot readiness:%s\n", ui.Bold, ui.Reset)
+		for _, depot := range plan.Depots {
+			ui.Row(fmt.Sprintf("  depot %s", depot.DepotID), fmt.Sprintf("key %s, manifest %s", yesNo(depot.KeyReady), yesNo(depot.ManifestReady)))
+		}
+	}
+	if len(plan.Actions) > 0 {
+		fmt.Printf("\n  %sRecommended actions:%s\n", ui.Bold, ui.Reset)
+		for _, action := range plan.Actions {
+			fmt.Printf("    %s→ %s%s\n", ui.Subtext, ui.Reset, action)
+		}
+	}
+	for _, warning := range plan.Warnings {
+		ui.Warn(warning)
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func runPostCommand(args []string) {
+	appID, ok := parseAppIDArg(args)
+	if !ok {
+		ui.Fail("Usage: stm post <appid> [--drm] [--shortcuts]")
+		os.Exit(1)
+	}
+
+	opts := postinstall.Options{AppID: appID, UnpackDRM: true, RefreshShortcuts: true}
+	flags := args[1:]
+	if len(flags) > 0 {
+		opts.UnpackDRM = false
+		opts.RefreshShortcuts = false
+		for _, flag := range flags {
+			switch flag {
+			case "--drm":
+				opts.UnpackDRM = true
+			case "--shortcuts":
+				opts.RefreshShortcuts = true
+			default:
+				ui.Fail(fmt.Sprintf("Unknown post-install flag: %s", flag))
+				os.Exit(1)
+			}
+		}
+	}
+
+	ui.Header(fmt.Sprintf("Post-Install Tasks for App %d", appID))
+	result, err := postinstall.Run(opts)
+	if result != nil {
+		for _, task := range result.Tasks {
+			ui.Pass(task)
+		}
+		if result.DRMUnpacked > 0 {
+			ui.Row("SteamStub unpacked", fmt.Sprintf("%d executable(s)", result.DRMUnpacked))
+		}
+	}
+	if err != nil {
+		ui.Fail(err.Error())
+		ui.Footer()
+		fmt.Println()
+		os.Exit(1)
+	}
+	ui.Footer()
+	ui.Pass("Post-install tasks completed.")
+	fmt.Println()
+}
+
+func runAddCommand(args []string) {
+	if len(args) == 0 {
+		ui.Fail("Usage: stm add <appid> [--install] [--post]")
+		os.Exit(1)
+	}
+	appIDStr := args[0]
+	appID, err := strconv.Atoi(appIDStr)
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", appIDStr))
+		os.Exit(1)
+	}
+	autoInstall := false
+	postInstall := false
+	for _, a := range args[1:] {
+		if a == "--install" || a == "-i" {
+			autoInstall = true
+		}
+		if a == "--post" {
+			postInstall = true
+		}
+	}
+	ui.Info(fmt.Sprintf("Fetching details for Steam App %d...", appID))
+	info, err := metadata.FetchAppDetails(appID)
+	appName := fmt.Sprintf("App %d", appID)
+	var dlcs []int
+	if err != nil {
+		if localName := metadata.ResolveAppName(appID); localName != "" {
+			appName = localName
+		} else {
+			ui.Warn(fmt.Sprintf("App details unavailable: %v", err))
+		}
+	} else if info != nil {
+		appName = info.Name
+		dlcs = info.DLCAppIDs
+	}
+	ui.Header(fmt.Sprintf("Adding %s (%d)", appName, appID))
+	if len(dlcs) > 0 {
+		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
+	}
+	res, err := handoff.PerformHandoff(handoff.HandoffOptions{
+		AppID:       appID,
+		AppName:     appName,
+		DLCAppIDs:   dlcs,
+		AutoInstall: autoInstall,
+	})
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Handoff failed for AppID %d: %v", appID, err))
+		ui.Footer()
+		fmt.Println()
+		os.Exit(1)
+	}
+	if res == nil {
+		ui.Fail(fmt.Sprintf("Handoff failed for AppID %d: no result returned", appID))
+		ui.Footer()
+		fmt.Println()
+		os.Exit(1)
+	}
+	ui.Footer()
+	if res.HubcapStatus != "" {
+		fmt.Printf("     %sHubcap: %s%s\n", ui.Subtext, res.HubcapStatus, ui.Reset)
+	}
+	if res.MetadataWarning != "" {
+		ui.Warn(res.MetadataWarning)
+	}
+	installFailed := false
+	installComplete := false
+	installStarted := false
+	switch {
+	case res.AutoInstall && len(res.AssuranceIssues) > 0:
+		ui.Fail("Setup incomplete; native install was not sent.")
+		installFailed = true
+	case res.AutoInstall && !res.PipeSent:
+		ui.Fail("Native install command could not be sent to Steam.")
+		ui.Info("Depots, keys and manifests were staged; retry with Steam running.")
+		installFailed = true
+	case res.AutoInstall:
+		status, err := handoff.WaitForNativeInstall(appID, 30*time.Second)
+		if err != nil {
+			ui.Fail(fmt.Sprintf("Native install did not start: %v", err))
+			ui.Info("Depots, keys and manifests were staged; retry with Steam running.")
+			installFailed = true
+		} else if status.Complete {
+			installComplete = true
+			ui.Pass("✓ Game added and fully installed in Steam!")
+		} else if status.Started {
+			installStarted = true
+			ui.Pass("✓ Game added and native download started in Steam!")
+		} else {
+			ui.Warn("Game added, but Steam has not started the download yet.")
+			ui.Info("Check 'stm jobs' or Steam's downloads list before treating this as installed.")
+			installFailed = true
+		}
+	default:
+		ui.Pass("✓ Game added and unlocked in Steam Library!")
+		fmt.Printf("     %sOpen Steam to view and click 'Install'.%s\n", ui.Subtext, ui.Reset)
+	}
+
+	stateStatus, stateErr := handoff.InstallStatus(appID)
+	downloadState, installed := installStateFromStatus(stateStatus, stateErr)
+	saves := assurance.CheckSaves()
+	achievements := assurance.CheckAchievementsWithSkips(appID, dlcs, res.AchievementSkips)
+	if err := appstate.Upsert(recordFromChecks(appID, appName, downloadState, installed, saves, achievements)); err != nil {
+		ui.Warn(fmt.Sprintf("Could not persist app state: %v", err))
+	}
+
+	if res.MRCsResolved > 0 {
+		fmt.Printf("     %sResolved %d manifest request code(s) for native downloads.%s\n", ui.Subtext, res.MRCsResolved, ui.Reset)
+	}
+	if res.PluginsDeployed > 0 {
+		fmt.Printf("     %sDeployed %d native download plugins; restart Steam if it was already running.%s\n", ui.Subtext, res.PluginsDeployed, ui.Reset)
+	}
+	if res.AutoInstall {
+		if res.SavesReady {
+			ui.Pass("Saves: CloudRedirect is ready for this game.")
+		} else {
+			ui.Fail("Saves: CloudRedirect is not ready; full install guarantee failed.")
+		}
+	} else {
+		fmt.Printf("     %sSaves: CloudRedirect is checked when you install.%s\n", ui.Subtext, ui.Reset)
+	}
+	if res.AchievementsReady {
+		ui.Pass("Achievements: schema and stats files are ready.")
+	} else {
+		ui.Fail("Achievements: schema or stats files are missing; full setup failed.")
+	}
+	if len(res.AssuranceIssues) > 0 {
+		for _, issue := range res.AssuranceIssues {
+			ui.Warn(fmt.Sprintf("   - %s", issue))
+		}
+		fmt.Printf("     %sFix the issues above, then re-run 'stm add %d --install'.%s\n", ui.Subtext, appID, ui.Reset)
+		fmt.Println()
+		os.Exit(2)
+	}
+	if installFailed {
+		os.Exit(3)
+	}
+
+	postFailed := false
+	if postInstall && !autoInstall {
+		ui.Info("Post-install tasks skipped; use 'stm post <appid>' after installing.")
+	} else if postInstall && installComplete {
+		result, err := postinstall.Run(postinstall.Options{
+			AppID:            appID,
+			UnpackDRM:        true,
+			RefreshShortcuts: true,
+		})
+		for _, task := range result.Tasks {
+			ui.Pass(task)
+		}
+		if err != nil {
+			ui.Fail(err.Error())
+			postFailed = true
+		}
+	} else if postInstall && installStarted {
+		ui.Info("Download still running; run 'stm post <appid>' once Steam finishes.")
+	}
+	if postFailed {
+		os.Exit(4)
+	}
+	fmt.Println()
+}
+
+func runRemoveCommand(args []string) {
+	if len(args) == 0 {
+		ui.Fail("Usage: stm remove <appid>")
+		os.Exit(1)
+	}
+	appID, err := strconv.Atoi(args[0])
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[0]))
+		os.Exit(1)
+	}
+	if err := handoff.RemoveApp(appID); err != nil {
+		ui.Fail(fmt.Sprintf("Failed to remove app: %v", err))
+		os.Exit(1)
+	}
+	if store, err := appstate.Load(); err == nil {
+		store.Delete(appID)
+		_ = store.Save()
+	}
+	if err := appstate.ForgetUnlocked(appID); err != nil {
+		ui.Warn(fmt.Sprintf("Could not update unlocked apps list: %v", err))
+	}
+	ui.Pass(fmt.Sprintf("Removed AppID %d from AceSLS/SLSsteam configuration.", appID))
+}
+
+func runListCommand() {
+	apps, err := appstate.UnlockedApps()
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Failed to list apps: %v", err))
+		os.Exit(1)
+	}
+	ui.Header(fmt.Sprintf("Games unlocked by STM/SLSsteam (%d total)", len(apps)))
+	if len(apps) == 0 {
+		fmt.Printf("  %sNo games registered yet. Run 'stm search <game>' or 'stm add <appid>'.%s\n", ui.Subtext, ui.Reset)
+	} else {
+		for _, id := range apps {
+			ui.Row(fmt.Sprintf("AppID %-8d", id), "Unlocked in AceSLS/SLSsteam")
+		}
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func maskSecret(s string) string {
+	if s == "" {
+		return fmt.Sprintf("%s(not configured)%s", ui.Subtext, ui.Reset)
+	}
+	if len(s) <= 8 {
+		return "********"
+	}
+	return s[:4] + "..." + s[len(s)-4:]
+}
+
+func runConfigCommand(args []string) {
+	if len(args) == 0 || args[0] == "get" || args[0] == "list" || args[0] == "show" {
+		ui.Header("STM Configuration & Integration Keys")
+		ui.Row("Hubcap API Key", maskSecret(config.GetHubcapKey()))
+		ui.Row("Steam Web API Key", maskSecret(config.GetSteamAPIKey()))
+		luatoolsToken, _, _ := config.GetLuaToolsSession()
+		if luatoolsToken == "" && metadata.LuaToolsSessionAvailable() {
+			luatoolsToken = "available via Lumen session"
+		}
+		ui.Row("lua.tools Session", maskSecret(luatoolsToken))
+
+		if ks, err := metadata.LoadKeyStore(); err == nil {
+			ui.Row("Cached Depot Keys", fmt.Sprintf("%d keys in local keystore", len(ks.DepotKeys)))
+		}
+
+		ui.Footer()
+		fmt.Printf("  %sTo configure keys:%s\n", ui.Bold, ui.Reset)
+		fmt.Printf("    stm config set hubcap_key <KEY>         %s# Set Hubcap manifest API key%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set steam_api_key <KEY>      %s# Set SLS-AH achievement schema API key%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n\n", ui.Subtext, ui.Reset)
+		return
+	}
+
+	subcmd := strings.ToLower(args[0])
+	switch subcmd {
+	case "set":
+		if len(args) < 3 {
+			ui.Fail("Usage: stm config set <key_name> <value>")
+			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token")
+			os.Exit(1)
+		}
+		keyName := strings.ToLower(args[1])
+		val := strings.TrimSpace(args[2])
+
+		switch keyName {
+		case "hubcap", "hubcap_key", "hubcap_api_key":
+			if err := config.SetHubcapKey(val); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to set Hubcap key: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ Hubcap API Key saved successfully.")
+		case "steam_api_key", "steam_key", "steam":
+			if err := config.SetSteamAPIKey(val); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to set Steam API key: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ Steam Web API Key saved successfully.")
+		case "luatools", "luatools_token", "lua_tools_token":
+			if err := config.SetLuaToolsSession(val, "", 0); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to set lua.tools token: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ lua.tools Access Token saved successfully.")
+		default:
+			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
+			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token")
+			os.Exit(1)
+		}
+
+	case "unset", "del", "remove", "rm":
+		if len(args) < 2 {
+			ui.Fail("Usage: stm config unset <key_name>")
+			os.Exit(1)
+		}
+		keyName := strings.ToLower(args[1])
+		switch keyName {
+		case "hubcap", "hubcap_key", "hubcap_api_key":
+			if err := config.SetHubcapKey(""); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to remove Hubcap key: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ Hubcap API Key removed.")
+		case "steam_api_key", "steam_key", "steam":
+			if err := config.SetSteamAPIKey(""); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to remove Steam API key: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ Steam Web API Key removed.")
+		case "luatools", "luatools_token", "lua_tools_token":
+			if err := config.SetLuaToolsSession("", "", 0); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to remove lua.tools token: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ lua.tools Access Token removed.")
+		default:
+			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
+			os.Exit(1)
+		}
+
+	default:
+		ui.Fail(fmt.Sprintf("Unknown config subcommand: %s. Use 'stm config get' or 'stm config set <key> <val>'.", subcmd))
+		os.Exit(1)
+	}
+}

@@ -1,0 +1,306 @@
+package config
+
+import (
+	_ "embed"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed manifest.json
+var DefaultManifestBytes []byte
+
+var DefaultRemoteManifestURL = "https://gitlab.com/stmproject/stm/-/raw/master/manifest.json"
+
+func GetRemoteManifestURL() string {
+	if u := os.Getenv("STM_MANIFEST_URL"); u != "" {
+		return u
+	}
+	return DefaultRemoteManifestURL
+}
+
+func manifestOverridePath() string {
+	configDir, err := os.UserConfigDir()
+	if err != nil || configDir == "" {
+		configDir = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+	return filepath.Join(configDir, "stm", "manifest.json")
+}
+
+type Component struct {
+	Version     string `json:"version"`
+	Arch        string `json:"arch"`
+	Upstream    string `json:"upstream,omitempty"`
+	PrimaryURL  string `json:"primary_url,omitempty"`
+	FallbackURL string `json:"fallback_url,omitempty"`
+	SoURL       string `json:"so_url,omitempty"`
+	CliURL      string `json:"cli_url,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+}
+
+type Manifest struct {
+	SchemaVersion    string               `json:"schema_version"`
+	Name             string               `json:"name"`
+	UpdatedAt        string               `json:"updated_at"`
+	LatestSTMVersion string               `json:"latest_stm_version,omitempty"`
+	Components       map[string]Component `json:"components"`
+}
+
+type State struct {
+	ActiveArch           string `json:"active_arch"`
+	InstalledAt          string `json:"installed_at"`
+	LastBackup           string `json:"last_backup"`
+	SteamAPIKey          string `json:"steam_api_key,omitempty"`
+	HubcapAPIKey         string `json:"hubcap_api_key,omitempty"`
+	LuaToolsToken        string `json:"luatools_token,omitempty"`
+	LuaToolsRefreshToken string `json:"luatools_refresh_token,omitempty"`
+	LuaToolsExpiresAt    int64  `json:"luatools_expires_at,omitempty"`
+}
+
+// GetSteamAPIKey resolves the Steam Web API key from environment, state.json,
+// or existing SLS-AH .config/SLSsteam/.env configuration.
+func GetSteamAPIKey() string {
+	if k := os.Getenv("STEAM_API_KEY"); k != "" {
+		return strings.TrimSpace(k)
+	}
+	state, err := LoadState()
+	if err == nil && state.SteamAPIKey != "" {
+		return strings.TrimSpace(state.SteamAPIKey)
+	}
+	configDir, err := os.UserConfigDir()
+	if err != nil || configDir == "" {
+		configDir = filepath.Join(os.Getenv("HOME"), ".config")
+	}
+	if data, err := os.ReadFile(filepath.Join(configDir, "SLSsteam", ".env")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "STEAM_API_KEY=") {
+				return strings.Trim(strings.TrimPrefix(line, "STEAM_API_KEY="), "\"' ")
+			}
+		}
+	}
+	return ""
+}
+
+// SetSteamAPIKey persists the Steam Web API key to state.json.
+func SetSteamAPIKey(apiKey string) error {
+	apiKey = strings.TrimSpace(apiKey)
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.SteamAPIKey = apiKey
+	return SaveState(state)
+}
+
+// GetHubcapKey resolves the Hubcap API key from environment or state.json.
+func GetHubcapKey() string {
+	if k := os.Getenv("HUBCAP_API_KEY"); k != "" {
+		return strings.TrimSpace(k)
+	}
+	state, err := LoadState()
+	if err == nil && state.HubcapAPIKey != "" {
+		return strings.TrimSpace(state.HubcapAPIKey)
+	}
+	return ""
+}
+
+// RedactSecrets removes configured API keys from user-facing error text.
+func RedactSecrets(value string) string {
+	for _, secret := range []string{GetSteamAPIKey(), GetHubcapKey()} {
+		secret = strings.TrimSpace(secret)
+		if len(secret) < 8 {
+			continue
+		}
+		value = strings.ReplaceAll(value, secret, "<redacted>")
+	}
+	return value
+}
+
+// SetHubcapKey persists the Hubcap API key to state.json.
+func SetHubcapKey(apiKey string) error {
+	apiKey = strings.TrimSpace(apiKey)
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.HubcapAPIKey = apiKey
+	return SaveState(state)
+}
+
+// GetLuaToolsSession returns the stored lua.tools access token and refresh session.
+func GetLuaToolsSession() (string, string, int64) {
+	state, err := LoadState()
+	if err != nil {
+		return "", "", 0
+	}
+	return strings.TrimSpace(state.LuaToolsToken),
+		strings.TrimSpace(state.LuaToolsRefreshToken),
+		state.LuaToolsExpiresAt
+}
+
+// SetLuaToolsSession persists a refreshed lua.tools session to state.json.
+func SetLuaToolsSession(token, refresh string, expiresAt int64) error {
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.LuaToolsToken = strings.TrimSpace(token)
+	state.LuaToolsRefreshToken = strings.TrimSpace(refresh)
+	state.LuaToolsExpiresAt = expiresAt
+	return SaveState(state)
+}
+
+func LoadEmbeddedManifest() (*Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(DefaultManifestBytes, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func LoadManifest() (*Manifest, error) {
+	if data, err := os.ReadFile(manifestOverridePath()); err == nil {
+		var m Manifest
+		if err := json.Unmarshal(data, &m); err == nil {
+			return &m, nil
+		}
+	}
+
+	return LoadEmbeddedManifest()
+}
+
+func isAceSLSComponent(c Component) bool {
+	blob := strings.ToLower(c.Upstream + " " + c.PrimaryURL + " " + c.FallbackURL)
+	if strings.Contains(blob, "moon") || strings.Contains(blob, "lumen") || strings.Contains(blob, "luatools") {
+		return false
+	}
+	return strings.Contains(blob, "acesls")
+}
+
+func parseVersionParts(version string) []int {
+	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	parts := strings.Split(version, ".")
+	values := make([]int, len(parts))
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			n = 0
+		}
+		values[i] = n
+	}
+	return values
+}
+
+func versionLess(a, b string) bool {
+	left, right := parseVersionParts(a), parseVersionParts(b)
+	count := len(left)
+	if len(right) > count {
+		count = len(right)
+	}
+	for i := 0; i < count; i++ {
+		var av, bv int
+		if i < len(left) {
+			av = left[i]
+		}
+		if i < len(right) {
+			bv = right[i]
+		}
+		if av != bv {
+			return av < bv
+		}
+	}
+	return false
+}
+
+func enforceAceSLSComponent(remote, embedded *Manifest) {
+	if remote == nil || embedded == nil || remote.Components == nil {
+		return
+	}
+	embeddedSLS, ok := embedded.Components["slsteam_64"]
+	if !ok {
+		return
+	}
+	remoteSLS, ok := remote.Components["slsteam_64"]
+	if !ok || !isAceSLSComponent(remoteSLS) || versionLess(remoteSLS.Version, embeddedSLS.Version) {
+		remote.Components["slsteam_64"] = embeddedSLS
+	}
+}
+
+// FetchLatestManifest fetches the manifest from the configured host, falling
+// back to the embedded manifest when offline, malformed, or when a remote
+// component would replace AceSLS with an obsolete hook.
+func FetchLatestManifest() *Manifest {
+	embedded, _ := LoadManifest()
+	if _, err := os.Stat(manifestOverridePath()); err == nil {
+		return embedded
+	}
+
+	url := GetRemoteManifestURL()
+	if url == "" {
+		return embedded
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return embedded
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return embedded
+	}
+
+	var remote Manifest
+	if err := json.NewDecoder(resp.Body).Decode(&remote); err != nil || len(remote.Components) == 0 {
+		return embedded
+	}
+	enforceAceSLSComponent(&remote, embedded)
+	return &remote
+}
+
+func GetSTMDir() string {
+	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
+		return filepath.Join(dataHome, "stm")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.Getenv("HOME")
+	}
+	return filepath.Join(home, ".local/share/stm")
+}
+
+func GetSnapshotDir() string {
+	return filepath.Join(GetSTMDir(), "snapshots")
+}
+
+func GetStateFilePath() string {
+	return filepath.Join(GetSTMDir(), "state.json")
+}
+
+func LoadState() (*State, error) {
+	path := GetStateFilePath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return &State{ActiveArch: "unmanaged"}, nil
+	}
+	var s State
+	if err := json.Unmarshal(data, &s); err != nil {
+		return &State{ActiveArch: "unmanaged"}, nil
+	}
+	return &s, nil
+}
+
+func SaveState(s *State) error {
+	dir := GetSTMDir()
+	_ = os.MkdirAll(dir, 0755)
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(GetStateFilePath(), data, 0644)
+}

@@ -1,0 +1,185 @@
+package metadata
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+// GameInfo represents metadata for a Steam game or application.
+type GameInfo struct {
+	AppID            int      `json:"appid"`
+	Name             string   `json:"name"`
+	Type             string   `json:"type"`
+	ShortDescription string   `json:"short_description"`
+	HeaderImage      string   `json:"header_image"`
+	ReleaseDate      string   `json:"release_date"`
+	Developers       []string `json:"developers"`
+	Publishers       []string `json:"publishers"`
+	DLCAppIDs        []int    `json:"dlc_appids"`
+}
+
+// SearchItem represents a brief search hit from the Steam Store search API.
+type SearchItem struct {
+	AppID int    `json:"id"`
+	Name  string `json:"name"`
+	Price string `json:"price,omitempty"`
+}
+
+var (
+	dialer = &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
+	transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// Prefer tcp4 when system IPv6 route is unreachable
+			conn, err := dialer.DialContext(ctx, "tcp4", addr)
+			if err == nil {
+				return conn, nil
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        100,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+
+	httpClient = &http.Client{
+		Transport: transport,
+		Timeout:   15 * time.Second,
+	}
+)
+
+// SetHTTPClient overrides the HTTP client for testing.
+func SetHTTPClient(client *http.Client) {
+	httpClient = client
+}
+
+// SearchStore queries the Steam store search API for games matching the query.
+func SearchStore(query string) ([]SearchItem, error) {
+	if query == "" {
+		return nil, nil
+	}
+
+	endpoint := fmt.Sprintf("https://store.steampowered.com/api/storesearch/?term=%s&l=english&cc=US", url.QueryEscape(query))
+	resp, err := httpClient.Get(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("search request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("steam search returned status: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading search response: %w", err)
+	}
+
+	var searchResp struct {
+		Total int `json:"total"`
+		Items []struct {
+			ID    int    `json:"id"`
+			Name  string `json:"name"`
+			Price *struct {
+				FinalFormatted string `json:"final_formatted"`
+			} `json:"price"`
+		} `json:"items"`
+	}
+
+	if err := json.Unmarshal(body, &searchResp); err != nil {
+		return nil, fmt.Errorf("failed parsing search JSON: %w", err)
+	}
+
+	var results []SearchItem
+	for _, item := range searchResp.Items {
+		priceStr := ""
+		if item.Price != nil {
+			priceStr = item.Price.FinalFormatted
+		}
+		results = append(results, SearchItem{
+			AppID: item.ID,
+			Name:  item.Name,
+			Price: priceStr,
+		})
+	}
+
+	return results, nil
+}
+
+// FetchAppDetails queries Steam's appdetails API for full metadata and DLC lists.
+func FetchAppDetails(appID int) (*GameInfo, error) {
+	if appID <= 0 {
+		return nil, fmt.Errorf("invalid app ID: %d", appID)
+	}
+
+	endpoint := fmt.Sprintf("https://store.steampowered.com/api/appdetails?appids=%d&l=english", appID)
+	resp, err := httpClient.Get(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("app details request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("steam appdetails returned status: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading appdetails response: %w", err)
+	}
+
+	appIDKey := strconv.Itoa(appID)
+	var rawMap map[string]struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Type             string   `json:"type"`
+			Name             string   `json:"name"`
+			SteamAppID       int      `json:"steam_appid"`
+			ShortDescription string   `json:"short_description"`
+			HeaderImage      string   `json:"header_image"`
+			Developers       []string `json:"developers"`
+			Publishers       []string `json:"publishers"`
+			DLC              []int    `json:"dlc"`
+			ReleaseDate      struct {
+				Date string `json:"date"`
+			} `json:"release_date"`
+		} `json:"data"`
+	}
+
+	if err := json.Unmarshal(body, &rawMap); err != nil {
+		return nil, fmt.Errorf("failed parsing appdetails JSON: %w", err)
+	}
+
+	entry, ok := rawMap[appIDKey]
+	if !ok || !entry.Success {
+		if name := ResolveAppNameFromAppInfo(appID); name != "" {
+			return &GameInfo{AppID: appID, Name: name, Type: "app"}, nil
+		}
+		return nil, fmt.Errorf("app details not found or unreleased for app %d", appID)
+	}
+
+	info := &GameInfo{
+		AppID:            entry.Data.SteamAppID,
+		Name:             entry.Data.Name,
+		Type:             entry.Data.Type,
+		ShortDescription: entry.Data.ShortDescription,
+		HeaderImage:      entry.Data.HeaderImage,
+		ReleaseDate:      entry.Data.ReleaseDate.Date,
+		Developers:       entry.Data.Developers,
+		Publishers:       entry.Data.Publishers,
+		DLCAppIDs:        entry.Data.DLC,
+	}
+
+	return info, nil
+}

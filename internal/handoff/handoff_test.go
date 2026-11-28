@@ -1,0 +1,641 @@
+package handoff
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"stm/internal/appstate"
+	"stm/internal/assurance"
+	"stm/internal/install"
+	"stm/internal/metadata"
+	"stm/internal/slsapi"
+)
+
+func stubNativeInstallDeps(t *testing.T) {
+	t.Helper()
+	oldDeploy := deployNativePlugins
+	oldLuaTools := fetchLuaToolsManifest
+	oldMRC := fetchMRC
+	t.Cleanup(func() {
+		deployNativePlugins = oldDeploy
+		fetchLuaToolsManifest = oldLuaTools
+		fetchMRC = oldMRC
+	})
+	deployNativePlugins = func() ([]string, error) {
+		return []string{"spacebunny.lua", "styx.lua", "lobster.lua", "lettuce.lua"}, nil
+	}
+	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+		return nil, fmt.Errorf("lua.tools disabled in test")
+	}
+	fetchMRC = func(manifestID string) (string, error) {
+		return "", fmt.Errorf("MRC lookup disabled in test")
+	}
+}
+
+func disableDepotSources(t *testing.T) {
+	t.Helper()
+	oldHubcap := fetchHubcapPackage
+	t.Cleanup(func() { fetchHubcapPackage = oldHubcap })
+
+	fetchHubcapPackage = func(appID int, apiKey string) (*metadata.HubcapPackage, error) {
+		return nil, fmt.Errorf("hubcap disabled in test")
+	}
+}
+
+func TestPerformHandoffAndRemove(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "")
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+
+	fetchMRC = func(manifestID string) (string, error) {
+		if manifestID != "9876543210987654321" {
+			t.Errorf("unexpected manifest ID %q", manifestID)
+		}
+		return "1234567890123456789", nil
+	}
+
+	opts := HandoffOptions{
+		AppID:        620,
+		AppName:      "Portal 2",
+		DLCAppIDs:    []int{621, 622},
+		DepotKeys:    map[int]string{621: strings.Repeat("a", 64)},
+		ManifestIDs:  map[int]string{621: "9876543210987654321"},
+		LibraryIndex: 0,
+		AutoInstall:  false,
+		ConfigPath:   cfgPath,
+	}
+
+	res, err := PerformHandoff(opts)
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.AppID != 620 || !res.ConfigSaved || res.DLCsAdded != 2 || res.KeysAdded != 1 || res.ManifestsAdded != 1 || res.MRCsResolved != 1 {
+		t.Fatalf("unexpected handoff result: %+v", res)
+	}
+	if res.PipeSent {
+		t.Fatalf("PipeSent must be false when no pipe command was sent")
+	}
+
+	apps, err := ListUnlockedApps(cfgPath)
+	if err != nil {
+		t.Fatalf("ListUnlockedApps failed: %v", err)
+	}
+	if !containsAppID(apps, 620) || !containsAppID(apps, 621) || !containsAppID(apps, 622) {
+		t.Fatalf("expected apps 620, 621 and 622 in unlocked list: %v", apps)
+	}
+	unlocked, err := appstate.UnlockedApps()
+	if err != nil {
+		t.Fatalf("UnlockedApps failed: %v", err)
+	}
+	if !containsAppID(unlocked, 620) || !containsAppID(unlocked, 621) || !containsAppID(unlocked, 622) {
+		t.Fatalf("expected apps 620, 621 and 622 in STM unlocked list: %v", unlocked)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	appIDs := mgr.GetAppIDs("AppIds")
+	for _, id := range []int{620, 621, 622} {
+		if !containsAppID(appIDs, id) {
+			t.Fatalf("handoff must mirror %d into AppIds, got %v", id, appIDs)
+		}
+	}
+	if got, ok := mgr.GetMapEntry("DecryptionKeys", "621"); !ok || got != strings.Repeat("a", 64) {
+		t.Fatalf("expected DecryptionKeys[621] in config, got %q (ok=%v):\n%s", got, ok, string(content))
+	}
+	if !containsAppID(mgr.GetAppIDs("AdditionalDepots"), 621) {
+		t.Fatalf("expected depot 621 in AdditionalDepots:\n%s", string(content))
+	}
+	if got, ok := mgr.GetMapEntry("ManifestIds", "621"); !ok || got != "9876543210987654321" {
+		t.Fatalf("expected ManifestIds[621] in config, got %q (ok=%v):\n%s", got, ok, string(content))
+	}
+	if got, ok := mgr.GetMapEntry("MRCIds", "9876543210987654321"); !ok || got != "1234567890123456789" {
+		t.Fatalf("expected MRCIds entry in config, got %q (ok=%v):\n%s", got, ok, string(content))
+	}
+	if value, ok := mgr.GetScalar("Plugins"); !ok || !strings.EqualFold(value, "yes") {
+		t.Fatalf("expected Plugins: yes in config:\n%s", string(content))
+	}
+	if !strings.Contains(string(content), "- 620") {
+		t.Fatalf("expected list-style AdditionalApps entry for 620:\n%s", string(content))
+	}
+
+	ks, err := metadata.LoadKeyStore()
+	if err != nil {
+		t.Fatalf("LoadKeyStore failed: %v", err)
+	}
+	if got, ok := ks.GetDepotKey(621); !ok || got != strings.Repeat("a", 64) {
+		t.Fatalf("depot key was not stored in key store: %q (ok=%v)", got, ok)
+	}
+	if got, ok := ks.GetManifestID(621); !ok || got != "9876543210987654321" {
+		t.Fatalf("manifest ID was not stored in key store: %q (ok=%v)", got, ok)
+	}
+	if name, ok := ks.GetAppName(620); !ok || name != "Portal 2" {
+		t.Fatalf("app name was not cached: %q (ok=%v)", name, ok)
+	}
+
+	if err := RemoveApp(620, cfgPath); err != nil {
+		t.Fatalf("RemoveApp failed: %v", err)
+	}
+	appsAfter, err := ListUnlockedApps(cfgPath)
+	if err != nil {
+		t.Fatalf("ListUnlockedApps failed after remove: %v", err)
+	}
+	if containsAppID(appsAfter, 620) {
+		t.Fatalf("expected app 620 to be removed, but still found in %v", appsAfter)
+	}
+	unlockedAfter, err := appstate.UnlockedApps()
+	if err != nil {
+		t.Fatalf("UnlockedApps failed after remove: %v", err)
+	}
+	if containsAppID(unlockedAfter, 620) {
+		t.Fatalf("expected app 620 to be removed from STM unlocked list, got %v", unlockedAfter)
+	}
+	contentAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := install.ParseSLSConfig(string(contentAfter)).GetAppIDs("AppIds"); containsAppID(ids, 620) {
+		t.Fatalf("expected app 620 to be removed from AppIds, got %v", ids)
+	}
+}
+
+func TestPerformHandoffResolvesHubcapMetadataAndSeedsManifests(t *testing.T) {
+	stubNativeInstallDeps(t)
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "hubcap-token")
+
+	steamRoot := filepath.Join(tmpHome, ".local/share/Steam")
+	cacheDir := filepath.Join(steamRoot, "depotcache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEAM_DIR", steamRoot)
+
+	oldHubcap := fetchHubcapPackage
+	t.Cleanup(func() { fetchHubcapPackage = oldHubcap })
+
+	keyA := strings.Repeat("a", 64)
+	keyB := strings.Repeat("b", 64)
+	hubcapCalls := 0
+
+	fetchHubcapPackage = func(appID int, apiKey string) (*metadata.HubcapPackage, error) {
+		if apiKey != "hubcap-token" {
+			t.Errorf("unexpected Hubcap key %q", apiKey)
+		}
+		hubcapCalls++
+		if appID != 620 {
+			t.Fatalf("unexpected Hubcap AppID %d", appID)
+		}
+		pkg := &metadata.HubcapPackage{
+			AppID:         620,
+			DepotKeys:     map[int]string{621: keyA, 622: keyB},
+			ManifestIDs:   map[int]string{621: "111", 622: "222"},
+			ManifestFiles: map[int][]byte{621: []byte("manifest-111"), 622: []byte("manifest-222")},
+		}
+		return pkg, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:      620,
+		AppName:    "Portal 2",
+		DLCAppIDs:  []int{621, 622},
+		ConfigPath: cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.KeysAdded != 2 || res.ManifestsAdded != 2 || res.ManifestsSeeded != 2 {
+		t.Fatalf("unexpected depot metadata counts: %+v", res)
+	}
+	if hubcapCalls != 1 {
+		t.Fatalf("expected one Hubcap query, got %d", hubcapCalls)
+	}
+	if !strings.Contains(res.HubcapStatus, "applied 2 depot key(s)") {
+		t.Fatalf("unexpected Hubcap status %q", res.HubcapStatus)
+	}
+
+	ks, err := metadata.LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for depotID, want := range map[int]string{621: keyA, 622: keyB} {
+		got, ok := ks.GetDepotKey(depotID)
+		if !ok || got != want {
+			t.Fatalf("unexpected key for depot %d: %q (ok=%v)", depotID, got, ok)
+		}
+	}
+	for depotID, want := range map[int]string{621: "111", 622: "222"} {
+		got, ok := ks.GetManifestID(depotID)
+		if !ok || got != want {
+			t.Fatalf("unexpected manifest for depot %d: %q (ok=%v)", depotID, got, ok)
+		}
+	}
+	for _, name := range []string{"621_111.manifest", "622_222.manifest"} {
+		if _, err := os.Stat(filepath.Join(cacheDir, name)); err != nil {
+			t.Fatalf("expected pre-seeded manifest %s: %v", name, err)
+		}
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	registered := mgr.GetAppIDs("AdditionalApps")
+	if len(registered) != 3 || !containsAppID(registered, 620) || !containsAppID(registered, 621) || !containsAppID(registered, 622) {
+		t.Fatalf("unexpected AdditionalApps entries %v:\n%s", registered, string(content))
+	}
+	if len(mgr.GetMapEntries("AppTokens")) != 0 {
+		t.Fatalf("handoff must not write app tokens to config:\n%s", string(content))
+	}
+}
+
+func TestPerformHandoffReportsLuaToolsFailure(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+
+	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+		return nil, fmt.Errorf("lua.tools returned status 429")
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{AppID: 620, AppName: "Test Game", ConfigPath: cfgPath})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if !strings.Contains(res.MetadataWarning, "status 429") {
+		t.Fatalf("expected lua.tools warning, got %q", res.MetadataWarning)
+	}
+}
+
+func TestPerformHandoffAppliesLuaToolsMetadata(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() { fetchLuaToolsManifest = oldLuaTools })
+	key := strings.Repeat("c", 64)
+	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+		return &metadata.LuaToolsManifest{
+			AppID:       appID,
+			AppKey:      key,
+			DepotKeys:   map[int]string{appID: key, 621: key},
+			ManifestIDs: map[int]string{621: "333"},
+			AppTokens:   map[int]string{appID: "123456789"},
+			ExtraAppIDs: []int{999},
+		}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{AppID: 620, AppName: "Test Game", ConfigPath: cfgPath})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.KeysAdded != 2 || res.ManifestsAdded != 1 {
+		t.Fatalf("unexpected metadata counts: %+v", res)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	if got, ok := mgr.GetMapEntry("DecryptionKeys", "620"); !ok || got != key {
+		t.Fatalf("missing root app key in config: %q (ok=%v)", got, ok)
+	}
+	if !containsAppID(mgr.GetAppIDs("AdditionalDepots"), 621) {
+		t.Fatalf("missing depot 621 in AdditionalDepots:\n%s", string(content))
+	}
+	if got, ok := mgr.GetMapEntry("ManifestIds", "621"); !ok || got != "333" {
+		t.Fatalf("missing manifest 333 in config: %q (ok=%v)", got, ok)
+	}
+	if got, ok := mgr.GetMapEntry("AppTokens", "620"); !ok || got != "123456789" {
+		t.Fatalf("missing app token in config: %q (ok=%v)", got, ok)
+	}
+	if !containsAppID(mgr.GetAppIDs("AdditionalApps"), 999) {
+		t.Fatalf("missing LuaTools extra app 999 in AdditionalApps:\n%s", string(content))
+	}
+}
+
+func TestWaitForNativeInstall(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("STEAM_DIR", tmpHome)
+	steamApps := filepath.Join(tmpHome, "steamapps")
+	if err := os.MkdirAll(filepath.Join(tmpHome, "logs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(steamApps, 0755); err != nil {
+		t.Fatal(err)
+	}
+	acfPath := filepath.Join(steamApps, "appmanifest_620.acf")
+
+	writeACF := func(stateFlags, sizeOnDisk, bytesToDownload string) {
+		t.Helper()
+		content := fmt.Sprintf(`"AppState"
+{
+	"appid"		"620"
+	"StateFlags"		"%s"
+	"SizeOnDisk"		"%s"
+	"BytesToDownload"		"%s"
+}`, stateFlags, sizeOnDisk, bytesToDownload)
+		if err := os.WriteFile(acfPath, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeACF("4", "0", "0")
+	status, err := WaitForNativeInstall(620, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "zero-depot") {
+		t.Fatalf("expected zero-depot failure, got status=%+v err=%v", status, err)
+	}
+
+	writeACF("6", "0", "1048576")
+	status, err = WaitForNativeInstall(620, time.Second)
+	if err != nil || !status.Started || status.Complete {
+		t.Fatalf("expected started download, got status=%+v err=%v", status, err)
+	}
+
+	writeACF("4", "1048576", "1048576")
+	status, err = WaitForNativeInstall(620, time.Second)
+	if err != nil || !status.Started || !status.Complete {
+		t.Fatalf("expected completed install, got status=%+v err=%v", status, err)
+	}
+
+	_ = os.Remove(acfPath)
+	logPath := filepath.Join(tmpHome, "logs", "content_log.txt")
+	result := make(chan error, 1)
+	go func() {
+		_, err := WaitForNativeInstall(620, 4*time.Second)
+		result <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := os.WriteFile(logPath, []byte("AppID 620 update canceled : No subscription\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "No subscription") {
+			t.Fatalf("expected subscription failure, got err=%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("WaitForNativeInstall did not return")
+	}
+}
+
+func TestScanInstallFailureLogsDetectsManifestFailures(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("STEAM_DIR", tmpHome)
+	logsDir := filepath.Join(tmpHome, "logs")
+	if err := os.MkdirAll(logsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	content := "AppID 620 update canceled : Failed downloading 1 manifests (Connection timeout)\n"
+	if err := os.WriteFile(filepath.Join(logsDir, "content_log.txt"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	offsets := map[string]int64{slsLogPath(): 0, contentLogPath(): 0}
+	err := scanInstallFailureLogs(620, offsets, true)
+	if err == nil || !strings.Contains(err.Error(), "Failed downloading") {
+		t.Fatalf("expected manifest failure, got %v", err)
+	}
+}
+
+func containsAppID(ids []int, want int) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCleanZeroDepotACF(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	steamApps := filepath.Join(tmpHome, ".local", "share", "Steam", "steamapps")
+	if err := os.MkdirAll(steamApps, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	corruptACF := `"AppState"
+{
+	"appid"		"1091500"
+	"name"		"Cyberpunk 2077"
+	"StateFlags"		"4"
+	"SizeOnDisk"		"0"
+	"InstalledDepots"
+	{
+	}
+}`
+	acfPath := filepath.Join(steamApps, "appmanifest_1091500.acf")
+	if err := os.WriteFile(acfPath, []byte(corruptACF), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dlDir := filepath.Join(steamApps, "downloading", strconv.Itoa(1091500))
+	_ = os.MkdirAll(dlDir, 0755)
+
+	cleaned := CleanZeroDepotACF(1091500)
+	if !cleaned {
+		t.Errorf("expected CleanZeroDepotACF to report cleaned")
+	}
+	if _, err := os.Stat(acfPath); !os.IsNotExist(err) {
+		t.Errorf("expected corrupt ACF to be deleted")
+	}
+	if _, err := os.Stat(dlDir); !os.IsNotExist(err) {
+		t.Errorf("expected empty downloading dir to be removed")
+	}
+
+	legitACF := `"AppState"
+{
+	"appid"		"570940"
+	"name"		"Dark Souls"
+	"StateFlags"		"4"
+	"SizeOnDisk"		"7366427395"
+	"InstalledDepots"
+	{
+		"570941"
+		{
+			"manifest"	"2900566705832487094"
+			"size"		"7316141051"
+		}
+	}
+}`
+	legitPath := filepath.Join(steamApps, "appmanifest_570940.acf")
+	if err := os.WriteFile(legitPath, []byte(legitACF), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cleaned = CleanZeroDepotACF(570940)
+	if cleaned {
+		t.Errorf("expected CleanZeroDepotACF to NOT clean legitimate installed ACF")
+	}
+	if _, err := os.Stat(legitPath); err != nil {
+		t.Errorf("legitimate ACF should NOT be deleted: %v", err)
+	}
+}
+
+func TestPerformHandoffBlocksInstallWhenAssuranceFails(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+
+	pipePath := filepath.Join(tmpHome, "SLSsteam.API")
+	if err := syscall.Mkfifo(pipePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	slsapi.SetCustomPipePath(pipePath)
+	t.Cleanup(func() { slsapi.SetCustomPipePath("") })
+
+	origCheckSaves := checkSaves
+	origEnsureAchievements := ensureAchievements
+	t.Cleanup(func() {
+		checkSaves = origCheckSaves
+		ensureAchievements = origEnsureAchievements
+	})
+	checkSaves = func() assurance.SaveStatus {
+		return assurance.SaveStatus{Status: assurance.Status{Ready: false, Issues: []string{"cloud saves unavailable"}}}
+	}
+	ensureAchievements = func(int, []int) assurance.AchievementStatus {
+		return assurance.AchievementStatus{
+			Status:  assurance.Status{Ready: true},
+			Skipped: map[int]string{621: "no Steam achievement schema"},
+		}
+	}
+
+	cfgPath := filepath.Join(tmpHome, "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:       620,
+		AppName:     "Portal 2",
+		AutoInstall: true,
+		ConfigPath:  cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.SavesReady || res.PipeSent {
+		t.Fatalf("install must be blocked when saves are unhealthy: %+v", res)
+	}
+	if len(res.AssuranceIssues) == 0 {
+		t.Fatal("expected assurance issues in handoff result")
+	}
+	if res.AchievementSkips[621] != "no Steam achievement schema" {
+		t.Fatalf("expected achievement skips in handoff result, got %+v", res.AchievementSkips)
+	}
+}
+
+func TestInstallStatus(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("STEAM_DIR", tmpHome)
+
+	steamApps := filepath.Join(tmpHome, "steamapps")
+	if err := os.MkdirAll(steamApps, 0755); err != nil {
+		t.Fatal(err)
+	}
+	acf := `"AppState"
+{
+	"appid"		"620"
+	"StateFlags"		"6"
+	"SizeOnDisk"		"0"
+	"BytesToDownload"		"1048576"
+}`
+	if err := os.WriteFile(filepath.Join(steamApps, "appmanifest_620.acf"), []byte(acf), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := InstallStatus(620)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Started || status.Complete || status.Detail != "downloading" || status.BytesToDownload != 1048576 {
+		t.Fatalf("unexpected install status: %+v", status)
+	}
+}
+
+func TestScanInstallFailureLogsCorrelatesDepots(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("STEAM_DIR", tmpHome)
+
+	steamApps := filepath.Join(tmpHome, "steamapps")
+	if err := os.MkdirAll(steamApps, 0755); err != nil {
+		t.Fatal(err)
+	}
+	acf := `"AppState"
+{
+	"appid"		"620"
+	"InstalledDepots"
+	{
+		"621"
+		{
+			"manifest"	"333"
+		}
+	}
+}`
+	if err := os.WriteFile(filepath.Join(steamApps, "appmanifest_620.acf"), []byte(acf), 0644); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(tmpHome, "logs", "content_log.txt")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	logLine := "depot/621/manifest/333/5 - manifest request received 401 (Unauthorized) HTTP response\n"
+	if err := os.WriteFile(logPath, []byte(logLine), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := scanInstallFailureLogs(620, map[string]int64{logPath: 0}, true); err == nil {
+		t.Fatal("expected correlated 401 to fail install")
+	}
+	if err := scanInstallFailureLogs(620, map[string]int64{logPath: 0}, false); err != nil {
+		t.Fatalf("one-shot status must not treat stale correlated 401 as failure: %v", err)
+	}
+
+	unrelated := "depot/999/manifest/888/5 - manifest request received 401 (Unauthorized) HTTP response\n"
+	if err := os.WriteFile(logPath, []byte(unrelated), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := scanInstallFailureLogs(620, map[string]int64{logPath: 0}, true); err != nil {
+		t.Fatalf("unrelated 401 must not fail install: %v", err)
+	}
+}

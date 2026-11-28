@@ -1,0 +1,274 @@
+package assurance
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"stm/internal/cheevo"
+	"stm/internal/cloud"
+	"stm/internal/steam"
+)
+
+func stubAssurance(t *testing.T) {
+	t.Helper()
+
+	origCloudStatus := getCloudStatus
+	origCloudConfig := getCloudConfig
+	origSteamRunning := steam.IsSteamRunning
+	origSLSInjected := steam.IsSLSsteamInjectedInRunningSteam
+	origCloudInjected := steam.IsCloudRedirectInjectedInRunningSteam
+	origFindSteamDir := findSteamDir
+	origDetectArch := detectSteamArch
+	origDetectClass := detectElfClass
+	origFindAccounts := findSteamAccountIDs
+	origGenerate := generateForApp
+	origAPIKey := getSteamAPIKey
+	origFindInstalled := findInstalledAppIDs
+	origLoadSkips := loadAchievementSkips
+
+	t.Cleanup(func() {
+		getCloudStatus = origCloudStatus
+		getCloudConfig = origCloudConfig
+		steam.IsSteamRunning = origSteamRunning
+		steam.IsSLSsteamInjectedInRunningSteam = origSLSInjected
+		steam.IsCloudRedirectInjectedInRunningSteam = origCloudInjected
+		findSteamDir = origFindSteamDir
+		detectSteamArch = origDetectArch
+		detectElfClass = origDetectClass
+		findSteamAccountIDs = origFindAccounts
+		generateForApp = origGenerate
+		getSteamAPIKey = origAPIKey
+		findInstalledAppIDs = origFindInstalled
+		loadAchievementSkips = origLoadSkips
+	})
+}
+
+func TestCheckSavesReady(t *testing.T) {
+	stubAssurance(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	cfgDir := filepath.Join(home, ".config/SLSsteam")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("API: yes\nDisableCloud: no\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cloudCfgDir := filepath.Join(home, ".config/CloudRedirect")
+	if err := os.MkdirAll(cloudCfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cloudCfg := `{"provider":"gdrive","stats_sync_enabled":true,"sync_achievements":true,"sync_playtime":true}`
+	if err := os.WriteFile(filepath.Join(cloudCfgDir, "config.json"), []byte(cloudCfg), 0644); err != nil {
+		t.Fatal(err)
+	}
+	hookDir := filepath.Join(home, ".local/share/CloudRedirect")
+	if err := os.MkdirAll(hookDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hookDir, "cloud_redirect.so"), []byte("hook"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	getCloudConfig = cloud.GetCloudConfig
+	getCloudStatus = func() (*cloud.CloudStatus, error) {
+		return &cloud.CloudStatus{
+			Provider:      "gdrive",
+			Authenticated: true,
+			AccountID:     "123",
+			CLIInstalled:  true,
+			Apps:          []cloud.CloudApp{{AppID: 620, AccountID: "123"}},
+		}, nil
+	}
+	findSteamDir = func() (string, error) { return filepath.Join(home, ".local/share/Steam"), nil }
+	detectSteamArch = func(string) string { return "x86_64" }
+	detectElfClass = func(string) (int, error) { return 64, nil }
+	steam.IsSteamRunning = func() bool { return false }
+
+	status := CheckSaves()
+	if !status.Ready {
+		t.Fatalf("expected saves ready, got issues: %v", status.Issues)
+	}
+	if status.AccountID != "123" {
+		t.Fatalf("unexpected account ID %q", status.AccountID)
+	}
+}
+
+func TestCheckSavesReportsCriticalIssues(t *testing.T) {
+	stubAssurance(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	cfgDir := filepath.Join(home, ".config/SLSsteam")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("DisableCloud: yes\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	getCloudConfig = func() (*cloud.CloudConfig, error) {
+		return &cloud.CloudConfig{
+			Provider:         "gdrive",
+			StatsSyncEnabled: false,
+			SyncAchievements: false,
+			SyncPlaytime:     false,
+		}, nil
+	}
+	getCloudStatus = func() (*cloud.CloudStatus, error) {
+		return &cloud.CloudStatus{Authenticated: false, CLIInstalled: false}, nil
+	}
+	findSteamDir = func() (string, error) { return "", errors.New("no steam") }
+	steam.IsSteamRunning = func() bool { return false }
+
+	status := CheckSaves()
+	if status.Ready {
+		t.Fatal("expected saves to be unavailable")
+	}
+	joined := strings.Join(status.Issues, "\n")
+	for _, want := range []string{"DisableCloud: yes", "not authenticated", "not installed", "sync must all be enabled", "hook is not installed"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected issue containing %q, got: %s", want, joined)
+		}
+	}
+}
+
+func TestEnsureAchievementsGeneratesMissingSchemas(t *testing.T) {
+	stubAssurance(t)
+	steamDir := t.TempDir()
+	t.Setenv("STEAM_API_KEY", "")
+
+	findSteamDir = func() (string, error) { return steamDir, nil }
+	findSteamAccountIDs = func(string) ([]uint32, error) { return []uint32{42}, nil }
+	getSteamAPIKey = func() string { return "test-key" }
+
+	generateForApp = func(_ *http.Client, sdir, apiKey string, appID int, language string, force bool) (*cheevo.GenerationResult, error) {
+		statsDir := filepath.Join(sdir, "appcache", "stats")
+		if err := os.MkdirAll(statsDir, 0755); err != nil {
+			return nil, err
+		}
+		schema := filepath.Join(statsDir, "UserGameStatsSchema_"+strconv.Itoa(appID)+".bin")
+		stub := filepath.Join(statsDir, "UserGameStats_42_"+strconv.Itoa(appID)+".bin")
+		if err := os.WriteFile(schema, []byte("schema"), 0644); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(stub, []byte("stub"), 0644); err != nil {
+			return nil, err
+		}
+		return &cheevo.GenerationResult{AppID: appID, AchievementCount: 3, SchemaWritten: true}, nil
+	}
+
+	before := CheckAchievements(620, []int{621})
+	if before.Ready {
+		t.Fatal("expected missing schemas before generation")
+	}
+
+	after := EnsureAchievements(620, []int{621})
+	if !after.Ready {
+		t.Fatalf("expected achievements ready after generation, got issues: %v", after.Issues)
+	}
+	if !after.SchemaPresent[620] || !after.SchemaPresent[621] {
+		t.Fatalf("unexpected schema status: %+v", after.SchemaPresent)
+	}
+}
+
+func TestEnsureAchievementsRequiresAPIKey(t *testing.T) {
+	stubAssurance(t)
+	steamDir := t.TempDir()
+	findSteamDir = func() (string, error) { return steamDir, nil }
+	findSteamAccountIDs = func(string) ([]uint32, error) { return []uint32{0}, nil }
+	getSteamAPIKey = func() string { return "" }
+
+	status := EnsureAchievements(620, nil)
+	if status.Ready {
+		t.Fatal("expected achievements not ready without API key")
+	}
+	joined := strings.Join(status.Issues, "\n")
+	if !strings.Contains(joined, "Steam Web API key") {
+		t.Fatalf("expected API key issue, got: %s", joined)
+	}
+}
+
+func TestCheckAchievementsHonorsPersistedSkips(t *testing.T) {
+	stubAssurance(t)
+	steamDir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+
+	findSteamDir = func() (string, error) { return steamDir, nil }
+	findSteamAccountIDs = func(string) ([]uint32, error) { return []uint32{42}, nil }
+	getSteamAPIKey = func() string { return "test-key" }
+	loadAchievementSkips = func(appID int) map[int]string {
+		if appID == 620 {
+			return map[int]string{621: "no Steam achievement schema"}
+		}
+		return nil
+	}
+
+	statsDir := filepath.Join(steamDir, "appcache", "stats")
+	if err := os.MkdirAll(statsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"UserGameStatsSchema_620.bin",
+		"UserGameStats_42_620.bin",
+	} {
+		if err := os.WriteFile(filepath.Join(statsDir, name), []byte("data"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	status := CheckAchievements(620, []int{621})
+	if !status.Ready {
+		t.Fatalf("expected skipped DLC to satisfy achievement gate, got issues: %v", status.Issues)
+	}
+	if !status.SchemaPresent[620] {
+		t.Fatalf("expected base schema to be present: %+v", status.SchemaPresent)
+	}
+	joined := strings.Join(status.Warnings, "\n")
+	if !strings.Contains(joined, "app 621 skipped") {
+		t.Fatalf("expected skip warning, got %q", joined)
+	}
+}
+
+func TestEnsureAchievementsKeepsReadyAppsOutOfSkipList(t *testing.T) {
+	stubAssurance(t)
+	steamDir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+
+	findSteamDir = func() (string, error) { return steamDir, nil }
+	findSteamAccountIDs = func(string) ([]uint32, error) { return []uint32{42}, nil }
+	getSteamAPIKey = func() string { return "test-key" }
+	generateForApp = func(*http.Client, string, string, int, string, bool) (*cheevo.GenerationResult, error) {
+		t.Fatal("ready app should not trigger schema generation")
+		return nil, nil
+	}
+
+	statsDir := filepath.Join(steamDir, "appcache", "stats")
+	if err := os.MkdirAll(statsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"UserGameStatsSchema_620.bin",
+		"UserGameStats_42_620.bin",
+	} {
+		if err := os.WriteFile(filepath.Join(statsDir, name), []byte("data"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	status := EnsureAchievements(620, nil)
+	if !status.Ready {
+		t.Fatalf("expected ready achievement status, got issues: %v", status.Issues)
+	}
+	if len(status.Skipped) != 0 {
+		t.Fatalf("ready app must not be marked skipped: %+v", status.Skipped)
+	}
+}

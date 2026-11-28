@@ -1,0 +1,306 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"stm/internal/config"
+	"stm/internal/handoff"
+)
+
+func captureOutput(f func()) string {
+	r, w, _ := os.Pipe()
+	oldStdout := os.Stdout
+	os.Stdout = w
+
+	f()
+
+	_ = w.Close()
+	os.Stdout = oldStdout
+
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	return buf.String()
+}
+
+func TestPrintHelp(t *testing.T) {
+	out := captureOutput(printHelp)
+	expectedTokens := []string{
+		"Steam Tool",
+		"Manager",
+		"doctor",
+		"verify",
+		"jobs",
+		"plan",
+		"post",
+		"fix",
+		"install",
+		"status",
+		"snapshot",
+		"rollback",
+		"launch",
+		"purge",
+		"cheevo",
+		"cloud",
+		"drm",
+		"launch-hook",
+	}
+
+	for _, token := range expectedTokens {
+		if !strings.Contains(out, token) {
+			t.Errorf("printHelp output missing token: %s", token)
+		}
+	}
+
+	lower := strings.ToLower(out)
+	for _, token := range []string{"proton", "lumen", "luatools", "cef", "slsteam-moon", "login", "channel", "bleeding"} {
+		if strings.Contains(lower, token) {
+			t.Errorf("printHelp output must not contain %s", token)
+		}
+	}
+}
+
+func TestPrintVersion(t *testing.T) {
+	out := captureOutput(printVersion)
+	if !strings.Contains(out, Version) {
+		t.Errorf("printVersion output missing version %s", Version)
+	}
+	if !strings.Contains(out, "Curated Manifest") {
+		t.Error("printVersion output missing manifest metadata")
+	}
+}
+
+func TestShowStatus(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	out := captureOutput(showStatus)
+	if !strings.Contains(out, "Steam Tool Manager Status") {
+		t.Error("showStatus missing title")
+	}
+	if !strings.Contains(out, "Status") {
+		t.Error("showStatus missing Status line")
+	}
+	if strings.Contains(strings.ToLower(out), "cef") {
+		t.Error("showStatus must not contain CEF wording")
+	}
+}
+
+func TestCheevoSetKey(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("STEAM_API_KEY", "")
+
+	if key := config.GetSteamAPIKey(); key != "" {
+		t.Errorf("expected empty API key, got %q", key)
+	}
+
+	out := captureOutput(func() {
+		runCheevoCommand([]string{"set-key", "0123456789abcdef0123456789abcdef"})
+	})
+	if !strings.Contains(out, "saved successfully") {
+		t.Errorf("expected success message, got: %s", out)
+	}
+
+	if key := config.GetSteamAPIKey(); key != "0123456789abcdef0123456789abcdef" {
+		t.Errorf("expected key to be saved, got %q", key)
+	}
+}
+
+func TestReportAndCompletionCommands(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	reportFile := filepath.Join(tempHome, "test-rep.txt")
+	out := captureOutput(func() {
+		runReportCommand([]string{"--output", reportFile})
+	})
+	if !strings.Contains(out, "Report saved successfully") {
+		t.Errorf("expected report saved message, got: %s", out)
+	}
+	if _, err := os.Stat(reportFile); err != nil {
+		t.Errorf("expected report file at %s: %v", reportFile, err)
+	}
+
+	bashComp := captureOutput(func() {
+		runCompletionCommand([]string{"bash"})
+	})
+	if !strings.Contains(bashComp, "_stm_completions()") {
+		t.Errorf("expected bash completion function, got: %s", bashComp)
+	}
+
+	zshComp := captureOutput(func() {
+		runCompletionCommand([]string{"zsh"})
+	})
+	if !strings.Contains(zshComp, "#compdef stm") {
+		t.Errorf("expected zsh completion header, got: %s", zshComp)
+	}
+
+	fishComp := captureOutput(func() {
+		runCompletionCommand([]string{"fish"})
+	})
+	if !strings.Contains(fishComp, "complete -c stm") {
+		t.Errorf("expected fish completion command, got: %s", fishComp)
+	}
+
+	for name, script := range map[string]string{"bash": bashComp, "zsh": zshComp, "fish": fishComp} {
+		lower := strings.ToLower(script)
+		for _, token := range []string{"lumen", "luatools.lua", "cef", "slsteam-moon", "login"} {
+			if strings.Contains(lower, token) {
+				t.Errorf("%s completion must not contain %s", name, token)
+			}
+		}
+	}
+}
+
+func TestConfigCommands(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+	t.Setenv("STEAM_API_KEY", "")
+
+	out := captureOutput(func() {
+		runConfigCommand([]string{"get"})
+	})
+	if !strings.Contains(out, "Hubcap API Key") || !strings.Contains(out, "Steam Web API Key") {
+		t.Fatalf("expected config get to display Hubcap and Steam API key rows, got:\n%s", out)
+	}
+	lower := strings.ToLower(out)
+	for _, token := range []string{"luatools.lua", "lua_tools_auth", "cef", "lumen", "slsteam-moon", "stm login"} {
+		if strings.Contains(lower, token) {
+			t.Errorf("config output must not contain %s", token)
+		}
+	}
+
+	outSet := captureOutput(func() {
+		runConfigCommand([]string{"set", "hubcap_key", "hubcap_secret_12345"})
+	})
+	if !strings.Contains(outSet, "Hubcap API Key saved successfully") {
+		t.Fatalf("expected hubcap key saved confirmation, got:\n%s", outSet)
+	}
+	if config.GetHubcapKey() != "hubcap_secret_12345" {
+		t.Fatalf("expected hubcap key to be saved, got: %s", config.GetHubcapKey())
+	}
+
+	outSteam := captureOutput(func() {
+		runConfigCommand([]string{"set", "steam_api_key", "steam_secret_12345"})
+	})
+	if !strings.Contains(outSteam, "Steam Web API Key saved successfully") {
+		t.Fatalf("expected Steam API key saved confirmation, got:\n%s", outSteam)
+	}
+	if config.GetSteamAPIKey() != "steam_secret_12345" {
+		t.Fatalf("expected Steam API key to be saved, got: %s", config.GetSteamAPIKey())
+	}
+
+	outUnset := captureOutput(func() {
+		runConfigCommand([]string{"unset", "hubcap_key"})
+	})
+	if !strings.Contains(outUnset, "Hubcap API Key removed") {
+		t.Fatalf("expected hubcap key removed confirmation, got:\n%s", outUnset)
+	}
+	if config.GetHubcapKey() != "" {
+		t.Fatalf("expected hubcap key to be cleared, got: %s", config.GetHubcapKey())
+	}
+
+	outUnsetSteam := captureOutput(func() {
+		runConfigCommand([]string{"unset", "steam_api_key"})
+	})
+	if !strings.Contains(outUnsetSteam, "Steam Web API Key removed") {
+		t.Fatalf("expected Steam API key removed confirmation, got:\n%s", outUnsetSteam)
+	}
+	if config.GetSteamAPIKey() != "" {
+		t.Fatalf("expected Steam API key to be cleared, got: %s", config.GetSteamAPIKey())
+	}
+}
+
+func TestParseCloudSyncArgs(t *testing.T) {
+	appIDs, account, syncAll, wantHelp, err := parseCloudSyncArgs([]string{"--account", "--all"})
+	if err == nil {
+		t.Error("--account must not consume --all as an account ID")
+	}
+	if wantHelp || syncAll || account != "" || len(appIDs) != 0 {
+		t.Errorf("unexpected parse result: appIDs=%v account=%q syncAll=%v wantHelp=%v", appIDs, account, syncAll, wantHelp)
+	}
+
+	if _, _, _, _, err := parseCloudSyncArgs([]string{"--account="}); err == nil {
+		t.Error("empty --account value must be rejected")
+	}
+	if _, _, _, _, err := parseCloudSyncArgs([]string{"not-an-appid"}); err == nil {
+		t.Error("invalid AppID must be rejected")
+	}
+	if _, _, _, _, err := parseCloudSyncArgs([]string{"not-an-appid", "--help"}); err == nil {
+		t.Error("--help must not mask an invalid AppID")
+	}
+
+	appIDs, account, syncAll, wantHelp, err = parseCloudSyncArgs([]string{"--help", "--all", "--account", "123", "42"})
+	if err != nil {
+		t.Fatalf("valid flags rejected: %v", err)
+	}
+	if !wantHelp || !syncAll || account != "123" || len(appIDs) != 1 || appIDs[0] != 42 {
+		t.Errorf("unexpected parse result: appIDs=%v account=%q syncAll=%v wantHelp=%v", appIDs, account, syncAll, wantHelp)
+	}
+
+	appIDs, account, syncAll, wantHelp, err = parseCloudSyncArgs(nil)
+	if err != nil || wantHelp || syncAll || account != "" || len(appIDs) != 0 {
+		t.Errorf("bare sync must not default to sync-all: appIDs=%v account=%q syncAll=%v wantHelp=%v err=%v", appIDs, account, syncAll, wantHelp, err)
+	}
+}
+
+func TestParseAppIDArg(t *testing.T) {
+	if id, ok := parseAppIDArg([]string{"1091500"}); !ok || id != 1091500 {
+		t.Fatalf("unexpected parse result: id=%d ok=%v", id, ok)
+	}
+	if _, ok := parseAppIDArg([]string{"nope"}); ok {
+		t.Fatal("expected non-numeric app id to be rejected")
+	}
+	if _, ok := parseAppIDArg(nil); ok {
+		t.Fatal("expected missing app id to be rejected")
+	}
+}
+
+func TestInstallStateFromStatus(t *testing.T) {
+	state, installed := installStateFromStatus(&handoff.NativeInstallStatus{
+		Started:         true,
+		Detail:          "downloading",
+		BytesToDownload: 1024,
+		SizeOnDisk:      512,
+	}, nil)
+	if installed || state.State != "downloading" || state.BytesToDownload != 1024 {
+		t.Fatalf("unexpected download state: %+v", state)
+	}
+
+	state, installed = installStateFromStatus(&handoff.NativeInstallStatus{Complete: true, Detail: "installed"}, nil)
+	if !installed || state.State != "installed" {
+		t.Fatalf("unexpected completed state: %+v", state)
+	}
+
+	state, _ = installStateFromStatus(nil, io.EOF)
+	if state.State != "failed" || !strings.Contains(state.Detail, "EOF") {
+		t.Fatalf("unexpected failed state: %+v", state)
+	}
+}
+
+func TestFormatAndTruncateText(t *testing.T) {
+	if got := formatBytes(1536); got != "1.5 KB" {
+		t.Fatalf("unexpected byte format: %q", got)
+	}
+	if got := truncateText("Cyberpunk 2077", 8); got != "Cyberpu…" {
+		t.Fatalf("unexpected truncation: %q", got)
+	}
+}

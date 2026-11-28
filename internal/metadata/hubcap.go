@@ -1,0 +1,190 @@
+package metadata
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// HubcapBaseURL is the official HubcapDB API endpoint.
+var HubcapBaseURL = "https://hubcapmanifest.com/api/v1"
+
+type hubcapStatusResponse struct {
+	Status             string `json:"status"`
+	ManifestFileExists bool   `json:"manifest_file_exists"`
+}
+
+// HubcapPackage contains depot metadata extracted from a Hubcap manifest archive.
+type HubcapPackage struct {
+	AppID         int
+	DepotKeys     map[int]string
+	ManifestIDs   map[int]string
+	ManifestFiles map[int][]byte
+}
+
+var hubcapManifestFileRe = regexp.MustCompile(`^(\d+)_(\d+)\.manifest$`)
+
+func newHubcapPackage(appID int) *HubcapPackage {
+	return &HubcapPackage{
+		AppID:         appID,
+		DepotKeys:     make(map[int]string),
+		ManifestIDs:   make(map[int]string),
+		ManifestFiles: make(map[int][]byte),
+	}
+}
+
+// FetchHubcapPackage loads depot keys, manifest IDs, and manifest files from HubcapDB.
+func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
+	key := strings.TrimSpace(apiKey)
+	if appID <= 0 {
+		return nil, fmt.Errorf("invalid app ID: %d", appID)
+	}
+	if key == "" {
+		return nil, fmt.Errorf("missing Hubcap API key")
+	}
+
+	statusURL := fmt.Sprintf("%s/status/%d", HubcapBaseURL, appID)
+	resp, err := hubcapGet(statusURL, key)
+	if err != nil {
+		return nil, err
+	}
+	body, err := readHubcapBody(resp, 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("invalid or unauthorized Hubcap API key")
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("game %d not found on Hubcap", appID)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("hubcap status returned HTTP %d", resp.StatusCode)
+	}
+
+	var status hubcapStatusResponse
+	if err := json.Unmarshal(body, &status); err != nil {
+		return nil, fmt.Errorf("failed parsing Hubcap status: %w", err)
+	}
+	if !status.ManifestFileExists {
+		return newHubcapPackage(appID), nil
+	}
+
+	manifestURL := fmt.Sprintf("%s/manifest/%d", HubcapBaseURL, appID)
+	resp, err = hubcapGet(manifestURL, key)
+	if err != nil {
+		return nil, err
+	}
+	archive, err := readHubcapBody(resp, 64<<20)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("invalid or unauthorized Hubcap API key")
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("no Hubcap manifest for app %d", appID)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("Hubcap API daily limit reached")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Hubcap manifest download returned HTTP %d", resp.StatusCode)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return nil, fmt.Errorf("failed reading Hubcap manifest archive: %w", err)
+	}
+	return parseHubcapArchive(appID, zr)
+}
+
+func hubcapGet(endpoint, key string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("User-Agent", "stm/3.0.0 (Linux; x86_64)")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("hubcap request failed: %s", strings.ReplaceAll(err.Error(), key, "<redacted>"))
+	}
+	return resp, nil
+}
+
+func readHubcapBody(resp *http.Response, limit int64) ([]byte, error) {
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return nil, fmt.Errorf("failed reading Hubcap response: %w", err)
+	}
+	return data, nil
+}
+
+func parseHubcapArchive(appID int, zr *zip.Reader) (*HubcapPackage, error) {
+	pkg := newHubcapPackage(appID)
+
+	var luaFile *zip.File
+	preferredName := strconv.Itoa(appID) + ".lua"
+	for _, entry := range zr.File {
+		name := path.Base(entry.Name)
+		if strings.EqualFold(name, preferredName) {
+			luaFile = entry
+			break
+		}
+		if luaFile == nil && strings.HasSuffix(strings.ToLower(name), ".lua") {
+			luaFile = entry
+		}
+	}
+	if luaFile == nil {
+		return nil, fmt.Errorf("Hubcap archive contains no Lua metadata")
+	}
+
+	luaData, err := readZipEntry(luaFile, 4<<20)
+	if err != nil {
+		return nil, err
+	}
+	parsed := parseLuaToolsManifest(appID, string(luaData))
+	pkg.DepotKeys = parsed.DepotKeys
+	pkg.ManifestIDs = parsed.ManifestIDs
+
+	for _, entry := range zr.File {
+		match := hubcapManifestFileRe.FindStringSubmatch(path.Base(entry.Name))
+		if len(match) != 3 {
+			continue
+		}
+		depotID, err := strconv.Atoi(match[1])
+		if err != nil || pkg.ManifestIDs[depotID] != match[2] {
+			continue
+		}
+		data, err := readZipEntry(entry, 16<<20)
+		if err != nil {
+			return nil, err
+		}
+		pkg.ManifestFiles[depotID] = data
+	}
+
+	return pkg, nil
+}
+
+func readZipEntry(entry *zip.File, limit int64) ([]byte, error) {
+	rc, err := entry.Open()
+	if err != nil {
+		return nil, fmt.Errorf("failed opening %s: %w", entry.Name, err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, limit))
+	if err != nil {
+		return nil, fmt.Errorf("failed reading %s: %w", entry.Name, err)
+	}
+	return data, nil
+}

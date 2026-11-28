@@ -1,0 +1,1911 @@
+package tui
+
+import (
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"stm/internal/appstate"
+	"stm/internal/assurance"
+	"stm/internal/cheevo"
+	"stm/internal/cloud"
+	"stm/internal/config"
+	"stm/internal/drm"
+	"stm/internal/handoff"
+	"stm/internal/install"
+	"stm/internal/metadata"
+	"stm/internal/postinstall"
+	"stm/internal/slsapi"
+	"stm/internal/steam"
+)
+
+const (
+	defaultSeparatorWidth    = 72
+	settingsInputPlaceholder = "Paste API key..."
+)
+
+type tabIndex int
+
+type librarySortMode int
+
+const (
+	sortByAppID librarySortMode = iota
+	sortByName
+	sortByStatus
+)
+
+const (
+	tabLibrary tabIndex = iota
+	tabSearch
+	tabStatus
+	tabSettings
+	tabCloud
+)
+
+type model struct {
+	activeTab tabIndex
+	version   string
+	width     int
+	height    int
+	spinner   spinner.Model
+	loading   bool
+	statusMsg string
+
+	libraryViewport viewport.Model
+	searchViewport  viewport.Model
+	cloudViewport   viewport.Model
+	detailsViewport viewport.Model
+
+	// Library View
+	installedApps   []int
+	installedNames  map[int]string
+	appStates       map[int]appstate.Record
+	librarySort     librarySortMode
+	selectedLibIdx  int
+	libScrollOffset int
+	libSearchInput  textinput.Model
+
+	// Search View
+	searchInput    textinput.Model
+	searchResults  []metadata.SearchItem
+	selectedSrcIdx int
+	activeDetails  *metadata.GameInfo
+	selectedDLCs   map[int]bool
+	inDetailsView  bool
+
+	// System Status
+	systemStatus slsapi.SystemStatus
+
+	cloudStatus      *cloud.CloudStatus
+	selectedCloudIdx int
+
+	// Settings & Key Cache
+	hubcapKey     string
+	steamAPIKey   string
+	cachedKeys    int
+	settingsInput textinput.Model
+	inputtingKey  string
+}
+
+// Msg types
+type searchDoneMsg struct {
+	items []metadata.SearchItem
+	err   error
+}
+
+type detailsDoneMsg struct {
+	info *metadata.GameInfo
+	err  error
+}
+
+type handoffDoneMsg struct {
+	res *handoff.HandoffResult
+	err error
+}
+
+type namesResolvedMsg map[int]string
+
+type refreshDoneMsg struct {
+	apps        []int
+	names       map[int]string
+	states      map[int]appstate.Record
+	status      slsapi.SystemStatus
+	hubcapKey   string
+	steamAPIKey string
+	cachedKeys  int
+	full        bool
+	err         error
+}
+
+type cloudStatusDoneMsg struct {
+	status *cloud.CloudStatus
+	err    error
+}
+
+type cloudSyncDoneMsg struct {
+	results []*cloud.SyncResult
+	err     error
+}
+
+type achievementSchemasDoneMsg struct {
+	written int
+	err     error
+}
+
+type appVerifyDoneMsg struct {
+	record       appstate.Record
+	saves        assurance.SaveStatus
+	achievements assurance.AchievementStatus
+	err          error
+}
+
+type appRepairDoneMsg struct {
+	record appstate.Record
+	result *handoff.HandoffResult
+	err    error
+}
+
+type appPostDoneMsg struct {
+	appID  int
+	result *postinstall.Result
+	err    error
+}
+
+type drmUnpackDoneMsg struct {
+	appID int
+	count int
+	err   error
+}
+
+func initialModel() model {
+	s := spinner.New()
+	s.Spinner = spinner.Dot
+	s.Style = lipgloss.NewStyle().Foreground(ColorNeonCyan)
+
+	ti := textinput.New()
+	ti.Prompt = "❯ "
+	ti.PromptStyle = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true)
+	ti.TextStyle = lipgloss.NewStyle().Foreground(ColorText)
+	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorOverlay)
+	ti.Placeholder = "Search Steam game title or paste AppID..."
+	ti.CharLimit = 100
+	ti.Width = 44
+
+	si := textinput.New()
+	si.Prompt = "❯ "
+	si.PromptStyle = lipgloss.NewStyle().Foreground(ColorNeonViolet).Bold(true)
+	si.TextStyle = lipgloss.NewStyle().Foreground(ColorText)
+	si.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorOverlay)
+	si.Placeholder = settingsInputPlaceholder
+	si.CharLimit = 128
+	si.Width = 55
+
+	li := textinput.New()
+	li.Prompt = "🔍 "
+	li.PromptStyle = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true)
+	li.TextStyle = lipgloss.NewStyle().Foreground(ColorText)
+	li.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorOverlay)
+	li.Placeholder = "Type to search / filter library... (Esc to clear)"
+	li.CharLimit = 80
+	li.Width = 46
+
+	cachedKeys := 0
+	if ks, err := metadata.LoadKeyStore(); err == nil {
+		cachedKeys = len(ks.DepotKeys)
+	}
+
+	m := model{
+		activeTab:       tabLibrary,
+		version:         "dev",
+		spinner:         s,
+		searchInput:     ti,
+		settingsInput:   si,
+		libSearchInput:  li,
+		installedNames:  make(map[int]string),
+		appStates:       make(map[int]appstate.Record),
+		librarySort:     sortByAppID,
+		selectedDLCs:    make(map[int]bool),
+		systemStatus:    slsapi.GetSystemStatus(),
+		hubcapKey:       config.GetHubcapKey(),
+		steamAPIKey:     config.GetSteamAPIKey(),
+		cachedKeys:      cachedKeys,
+		libraryViewport: viewport.New(0, 13),
+		searchViewport:  viewport.New(0, 20),
+		cloudViewport:   viewport.New(0, 20),
+		detailsViewport: viewport.New(0, 24),
+	}
+	m.syncViewports()
+	return m
+}
+
+func (m model) sortedLibraryApps() []int {
+	apps := append([]int(nil), m.installedApps...)
+	switch m.librarySort {
+	case sortByName:
+		sort.SliceStable(apps, func(i, j int) bool {
+			left := m.installedNames[apps[i]]
+			right := m.installedNames[apps[j]]
+			if left == "" {
+				left = fmt.Sprintf("Steam App %d", apps[i])
+			}
+			if right == "" {
+				right = fmt.Sprintf("Steam App %d", apps[j])
+			}
+			if strings.EqualFold(left, right) {
+				return apps[i] < apps[j]
+			}
+			return strings.ToLower(left) < strings.ToLower(right)
+		})
+	case sortByStatus:
+		sort.SliceStable(apps, func(i, j int) bool {
+			leftRank, rightRank := libraryStatusRank(m.appStates[apps[i]]), libraryStatusRank(m.appStates[apps[j]])
+			if leftRank == rightRank {
+				return apps[i] < apps[j]
+			}
+			return leftRank < rightRank
+		})
+	default:
+		sort.Ints(apps)
+	}
+	return apps
+}
+
+func libraryStatusRank(record appstate.Record) int {
+	if record.Installed || record.Download.State == "installed" {
+		return 0
+	}
+	switch record.Download.State {
+	case "downloading":
+		return 1
+	case "queued":
+		return 2
+	case "failed":
+		return 4
+	}
+	return 3
+}
+
+func (m model) filteredLibraryApps() []int {
+	query := strings.ToLower(strings.TrimSpace(m.libSearchInput.Value()))
+	apps := m.sortedLibraryApps()
+	if query == "" {
+		return apps
+	}
+	var res []int
+	for _, appID := range apps {
+		idStr := strconv.Itoa(appID)
+		name := strings.ToLower(m.installedNames[appID])
+		if strings.Contains(idStr, query) || strings.Contains(name, query) {
+			res = append(res, appID)
+		}
+	}
+	return res
+}
+
+func (m model) listHeight() int {
+	if m.height > 26 {
+		return 12
+	}
+	return 10
+}
+
+func (m model) contentWidth(fallback int) int {
+	if m.width <= 4 {
+		return fallback
+	}
+	return max(20, m.width-4)
+}
+
+func truncateRunes(value string, maxRunes int) string {
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func maskSecret(value string) string {
+	runes := []rune(value)
+	if len(runes) <= 8 {
+		return value
+	}
+	return string(runes[:4]) + "..." + string(runes[len(runes)-4:])
+}
+
+func systemStatusSet(st slsapi.SystemStatus) bool {
+	return st.SteamRunning || st.SLSsteamInjected || st.PipeAvailable || st.FileWatcherHealthy ||
+		len(st.SteamPIDs) > 0 || st.ConfigDir != "" || st.LogPath != ""
+}
+
+func exitDetails(m *model) {
+	m.inDetailsView = false
+	m.activeDetails = nil
+}
+
+func clearSettingsInput(m *model) {
+	m.inputtingKey = ""
+	m.settingsInput.SetValue("")
+	m.settingsInput.Blur()
+	m.settingsInput.EchoMode = textinput.EchoNormal
+	m.settingsInput.Placeholder = settingsInputPlaceholder
+}
+
+func switchTab(m *model, tab tabIndex) {
+	exitDetails(m)
+	clearSettingsInput(m)
+	m.libSearchInput.Blur()
+	m.activeTab = tab
+	if tab == tabSearch {
+		m.searchInput.Focus()
+	} else {
+		m.searchInput.Blur()
+	}
+}
+
+func beginLoading(m *model) tea.Cmd {
+	m.loading = true
+	return m.spinner.Tick
+}
+
+func stateBadge(label string, ready bool, known bool) string {
+	switch {
+	case !known:
+		return StyleBadgeInactive.Render(label + "?")
+	case ready:
+		return StyleBadgeSuccess.Render(label + "✓")
+	default:
+		return StyleBadgeDanger.Render(label + "!")
+	}
+}
+
+func (m model) libraryBadges(appID int) string {
+	record, ok := m.appStates[appID]
+	if !ok {
+		return lipgloss.JoinHorizontal(lipgloss.Top,
+			stateBadge("S", false, false), " ", stateBadge("A", false, false), " ", stateBadge("D", false, false))
+	}
+
+	downloadBadge := stateBadge("D", false, false)
+	switch record.Download.State {
+	case "installed", "downloading":
+		downloadBadge = stateBadge("D", true, true)
+	case "queued":
+		downloadBadge = StyleBadgeWarning.Render("D…")
+	case "failed":
+		downloadBadge = StyleBadgeDanger.Render("D!")
+	}
+
+	return lipgloss.JoinHorizontal(lipgloss.Top,
+		stateBadge("S", record.Saves.Ready, true), " ",
+		stateBadge("A", record.Achievements.Ready, true), " ",
+		downloadBadge)
+}
+
+func (m model) actionApp() (int, string, []int, bool) {
+	if m.inDetailsView && m.activeDetails != nil {
+		return m.activeDetails.AppID, m.activeDetails.Name, append([]int(nil), m.activeDetails.DLCAppIDs...), true
+	}
+	if m.activeTab != tabLibrary || m.libSearchInput.Focused() {
+		return 0, "", nil, false
+	}
+	apps := m.filteredLibraryApps()
+	if m.selectedLibIdx < 0 || m.selectedLibIdx >= len(apps) {
+		return 0, "", nil, false
+	}
+	appID := apps[m.selectedLibIdx]
+	name := m.installedNames[appID]
+	if name == "" {
+		name = fmt.Sprintf("Steam App %d", appID)
+	}
+	record := m.appStates[appID]
+	dlcIDs := make([]int, 0, len(record.Achievements.CheckedAppIDs))
+	for _, id := range record.Achievements.CheckedAppIDs {
+		if id != appID {
+			dlcIDs = append(dlcIDs, id)
+		}
+	}
+	return appID, name, dlcIDs, true
+}
+
+func appstateFromStatus(status *handoff.NativeInstallStatus, err error) (appstate.DownloadState, bool) {
+	state := appstate.DownloadState{
+		State:       "unknown",
+		LastChecked: time.Now().Format(time.RFC3339),
+	}
+	if status == nil {
+		if err != nil {
+			state.State = "failed"
+			state.Detail = err.Error()
+		}
+		return state, false
+	}
+	state.BytesToDownload = status.BytesToDownload
+	state.SizeOnDisk = status.SizeOnDisk
+	state.Detail = status.Detail
+	switch {
+	case status.Complete:
+		state.State = "installed"
+	case status.Started:
+		state.State = "downloading"
+	default:
+		state.State = "queued"
+	}
+	if err != nil {
+		state.State = "failed"
+		state.Detail = err.Error()
+	}
+	return state, status.Complete && err == nil
+}
+
+func makeAppRecord(appID int, name string, dlcIDs []int, skips ...map[int]string) (appstate.Record, assurance.SaveStatus, assurance.AchievementStatus) {
+	installStatus, installErr := handoff.InstallStatus(appID)
+	download, installed := appstateFromStatus(installStatus, installErr)
+	saves := assurance.CheckSaves()
+	achievements := assurance.CheckAchievements(appID, dlcIDs)
+	if len(skips) > 0 {
+		achievements = assurance.CheckAchievementsWithSkips(appID, dlcIDs, skips[0])
+	}
+	if name == "" {
+		name = metadata.ResolveAppName(appID)
+	}
+	if name == "" {
+		name = fmt.Sprintf("App %d", appID)
+	}
+	checked := time.Now().Format(time.RFC3339)
+	record := appstate.Record{
+		AppID:     appID,
+		Name:      name,
+		Installed: installed,
+		Download:  download,
+		Saves: appstate.SaveState{
+			Ready:       saves.Ready,
+			Provider:    saves.Provider,
+			AccountID:   saves.AccountID,
+			Issues:      saves.Issues,
+			Warnings:    saves.Warnings,
+			LastChecked: checked,
+		},
+		Achievements: appstate.AchievementState{
+			Ready:         achievements.Ready,
+			CheckedAppIDs: achievements.CheckedAppIDs,
+			SchemaPresent: achievements.SchemaPresent,
+			Skipped:       achievements.Skipped,
+			Issues:        achievements.Issues,
+			LastChecked:   checked,
+		},
+	}
+	return record, saves, achievements
+}
+
+func (m *model) syncSelectedCloudCmd() (tea.Cmd, bool) {
+	if m.cloudStatus == nil {
+		return nil, false
+	}
+	if len(m.cloudStatus.Apps) == 0 {
+		return syncAllCloudCmd(m.cloudStatus.AccountID), true
+	}
+	if m.selectedCloudIdx < 0 || m.selectedCloudIdx >= len(m.cloudStatus.Apps) {
+		m.selectedCloudIdx = 0
+	}
+	app := m.cloudStatus.Apps[m.selectedCloudIdx]
+	return syncCloudAppCmd(app.AppID, m.cloudStatus.AccountID), true
+}
+
+func (m *model) syncViewports() {
+	width := 0
+	if m.width > 8 {
+		width = m.width - 8
+	}
+
+	listHeight := m.listHeight()
+	m.libraryViewport.Width = width
+	m.libraryViewport.Height = listHeight + 3
+	m.libraryViewport.SetContent(m.libraryListContent())
+
+	contentHeight := 20
+	if m.height > 0 {
+		contentHeight = max(10, m.height-12)
+	}
+	m.searchViewport.Width = width
+	m.searchViewport.Height = contentHeight
+	m.searchViewport.SetContent(m.searchListContent())
+
+	m.cloudViewport.Width = width
+	m.cloudViewport.Height = contentHeight
+	m.cloudViewport.SetContent(m.cloudListContent())
+
+	m.detailsViewport.Width = width
+	m.detailsViewport.Height = max(24, m.height-8)
+	m.detailsViewport.SetContent(m.detailsContent())
+}
+
+func (m model) Init() tea.Cmd {
+	return refreshLibraryCmd()
+}
+
+func managedLibraryApps() ([]int, error) {
+	unlocked, err := appstate.UnlockedApps()
+	if err != nil {
+		return nil, err
+	}
+	registered, err := handoff.ListUnlockedApps()
+	if err != nil {
+		return unlocked, nil
+	}
+
+	registeredSet := make(map[int]bool, len(registered))
+	for _, appID := range registered {
+		registeredSet[appID] = true
+	}
+	result := make([]int, 0, len(unlocked))
+	for _, appID := range unlocked {
+		if registeredSet[appID] {
+			result = append(result, appID)
+		}
+	}
+	return result, nil
+}
+
+func refreshLibraryCmd() tea.Cmd {
+	return func() tea.Msg {
+		apps, err := managedLibraryApps()
+		status := slsapi.GetSystemStatus()
+		keys := 0
+		if ks, err := metadata.LoadKeyStore(); err == nil {
+			keys = len(ks.DepotKeys)
+		}
+		names := make(map[int]string)
+		for _, appID := range apps {
+			if n := metadata.ResolveAppName(appID); n != "" {
+				names[appID] = n
+			}
+		}
+		states := make(map[int]appstate.Record)
+		if store, loadErr := appstate.Load(); loadErr == nil {
+			for _, record := range store.Apps {
+				states[record.AppID] = record
+				if names[record.AppID] == "" && record.Name != "" {
+					names[record.AppID] = record.Name
+				}
+			}
+		}
+		return refreshDoneMsg{
+			apps:        apps,
+			names:       names,
+			states:      states,
+			status:      status,
+			hubcapKey:   config.GetHubcapKey(),
+			steamAPIKey: config.GetSteamAPIKey(),
+			cachedKeys:  keys,
+			full:        true,
+			err:         err,
+		}
+	}
+}
+
+func generateAchievementSchemasCmd(apiKey string) tea.Cmd {
+	return func() tea.Msg {
+		steamDir, err := steam.FindSteamDir()
+		if err != nil || steamDir == "" {
+			return achievementSchemasDoneMsg{err: fmt.Errorf("could not locate Steam installation directory")}
+		}
+		results, err := cheevo.GenerateForAllInstalled(nil, steamDir, apiKey, "english", false)
+		if err != nil {
+			return achievementSchemasDoneMsg{err: err}
+		}
+		written := 0
+		for _, res := range results {
+			if res.SchemaWritten {
+				written++
+			}
+		}
+		return achievementSchemasDoneMsg{written: written}
+	}
+}
+
+func generateAppAchievementSchemaCmd(appID int, apiKey string) tea.Cmd {
+	return func() tea.Msg {
+		if apiKey == "" {
+			apiKey = config.GetSteamAPIKey()
+		}
+		if apiKey == "" {
+			return achievementSchemasDoneMsg{err: fmt.Errorf("Steam Web API key not set (press [w] in Settings to configure)")}
+		}
+		steamDir, err := steam.FindSteamDir()
+		if err != nil || steamDir == "" {
+			return achievementSchemasDoneMsg{err: fmt.Errorf("could not locate Steam installation directory")}
+		}
+		res, err := cheevo.GenerateForApp(nil, steamDir, apiKey, appID, "english", true)
+		if err != nil {
+			return achievementSchemasDoneMsg{err: err}
+		}
+		written := 0
+		if res.SchemaWritten || res.StatsWrittenCount > 0 {
+			written = 1
+		}
+		return achievementSchemasDoneMsg{written: written}
+	}
+}
+
+func verifyAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
+	return func() tea.Msg {
+		record, saves, achievements := makeAppRecord(appID, name, dlcIDs)
+		if err := appstate.Upsert(record); err != nil {
+			return appVerifyDoneMsg{record: record, saves: saves, achievements: achievements, err: err}
+		}
+		return appVerifyDoneMsg{record: record, saves: saves, achievements: achievements}
+	}
+}
+
+func repairAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
+	return func() tea.Msg {
+		cloudErr := install.EnsureCloudRedirectConfig()
+		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
+			AppID:     appID,
+			AppName:   name,
+			DLCAppIDs: dlcIDs,
+		})
+		if err == nil && cloudErr != nil {
+			err = cloudErr
+		}
+		if err != nil {
+			return appRepairDoneMsg{result: res, err: err}
+		}
+		record, _, _ := makeAppRecord(appID, name, dlcIDs, res.AchievementSkips)
+		persistErr := appstate.Upsert(record)
+		return appRepairDoneMsg{record: record, result: res, err: persistErr}
+	}
+}
+
+func postInstallAppCmd(appID int) tea.Cmd {
+	return func() tea.Msg {
+		result, err := postinstall.Run(postinstall.Options{
+			AppID:            appID,
+			UnpackDRM:        true,
+			RefreshShortcuts: true,
+		})
+		return appPostDoneMsg{appID: appID, result: result, err: err}
+	}
+}
+
+func drmUnpackCmd(appID int) tea.Cmd {
+	return func() tea.Msg {
+		results, err := drm.Unpack(strconv.Itoa(appID))
+		if err != nil {
+			return drmUnpackDoneMsg{appID: appID, err: err}
+		}
+		return drmUnpackDoneMsg{appID: appID, count: len(results)}
+	}
+}
+
+func validSteamAPIKey(key string) bool {
+	if len(key) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(key)
+	return err == nil
+}
+
+func refreshCloudCmd() tea.Cmd {
+	return func() tea.Msg {
+		status, err := cloud.GetCloudStatus()
+		return cloudStatusDoneMsg{status: status, err: err}
+	}
+}
+
+func syncCloudAppCmd(appID int, accountID string) tea.Cmd {
+	return func() tea.Msg {
+		res, err := cloud.SyncRemoteApp(appID, accountID)
+		return cloudSyncDoneMsg{results: []*cloud.SyncResult{res}, err: err}
+	}
+}
+
+func syncAllCloudCmd(accountID string) tea.Cmd {
+	return func() tea.Msg {
+		results, err := cloud.SyncAllRemoteApps(accountID)
+		return cloudSyncDoneMsg{results: results, err: err}
+	}
+}
+
+func resolveMissingNamesCmd(appIDs []int) tea.Cmd {
+	return func() tea.Msg {
+		resolved := make(map[int]string)
+		ks, _ := metadata.LoadKeyStore()
+		for _, id := range appIDs {
+			name := ""
+			if info, err := metadata.FetchAppDetails(id); err == nil && info.Name != "" {
+				name = info.Name
+			}
+			if name == "" {
+				name = metadata.ResolveAppName(id)
+			}
+			if name != "" {
+				resolved[id] = name
+				if ks != nil {
+					ks.SetAppName(id, name)
+				}
+			}
+		}
+		if ks != nil {
+			_ = ks.Save()
+		}
+		return namesResolvedMsg(resolved)
+	}
+}
+
+func searchStoreCmd(query string) tea.Cmd {
+	if appID, err := strconv.Atoi(strings.TrimSpace(query)); err == nil && appID > 0 {
+		return func() tea.Msg {
+			info, err := metadata.FetchAppDetails(appID)
+			return detailsDoneMsg{info: info, err: err}
+		}
+	}
+	return func() tea.Msg {
+		items, err := metadata.SearchStore(query)
+		return searchDoneMsg{items: items, err: err}
+	}
+}
+
+func fetchDetailsCmd(appID int) tea.Cmd {
+	return func() tea.Msg {
+		info, err := metadata.FetchAppDetails(appID)
+		return detailsDoneMsg{info: info, err: err}
+	}
+}
+
+func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, autoInstall ...bool) tea.Cmd {
+	install := false
+	if len(autoInstall) > 0 {
+		install = autoInstall[0]
+	}
+	if info == nil {
+		return func() tea.Msg {
+			return handoffDoneMsg{err: fmt.Errorf("no game selected for handoff")}
+		}
+	}
+
+	dlcList := make([]int, 0, len(selectedDLCs))
+	for dlcID, selected := range selectedDLCs {
+		if selected {
+			dlcList = append(dlcList, dlcID)
+		}
+	}
+	sort.Ints(dlcList)
+
+	return func() tea.Msg {
+		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
+			AppID:        info.AppID,
+			AppName:      info.Name,
+			DLCAppIDs:    dlcList,
+			LibraryIndex: 0,
+			AutoInstall:  install,
+		})
+		return handoffDoneMsg{res: res, err: err}
+	}
+}
+
+func removeAppCmd(appID int) tea.Cmd {
+	return func() tea.Msg {
+		err := handoff.RemoveApp(appID)
+		apps, listErr := managedLibraryApps()
+		if err == nil {
+			err = listErr
+		}
+		status := slsapi.GetSystemStatus()
+		return refreshDoneMsg{apps: apps, status: status, err: err}
+	}
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+
+	case spinner.TickMsg:
+		if m.loading {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			cmds = append(cmds, cmd)
+		}
+
+	case refreshDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Library refresh failed: %v", msg.err)
+		} else {
+			m.installedApps = msg.apps
+			if m.installedNames == nil {
+				m.installedNames = make(map[int]string)
+			}
+			for k, v := range msg.names {
+				m.installedNames[k] = v
+			}
+			if msg.states != nil {
+				m.appStates = msg.states
+			} else if m.appStates == nil {
+				m.appStates = make(map[int]appstate.Record)
+			}
+		}
+		if msg.full || msg.hubcapKey != "" {
+			m.hubcapKey = msg.hubcapKey
+		}
+		if msg.full || msg.steamAPIKey != "" {
+			m.steamAPIKey = msg.steamAPIKey
+		}
+		if msg.full || msg.cachedKeys > 0 {
+			m.cachedKeys = msg.cachedKeys
+		}
+		if msg.full || systemStatusSet(msg.status) {
+			m.systemStatus = msg.status
+		}
+		if m.selectedLibIdx >= len(m.installedApps) {
+			m.selectedLibIdx = max(0, len(m.installedApps)-1)
+		}
+		var missing []int
+		for _, appID := range m.installedApps {
+			if m.installedNames[appID] == "" {
+				missing = append(missing, appID)
+			}
+		}
+		if len(missing) > 0 {
+			cmds = append(cmds, resolveMissingNamesCmd(missing))
+		}
+
+	case achievementSchemasDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Achievement schema generation failed: %s", config.RedactSecrets(msg.err.Error()))
+		} else if msg.written > 0 {
+			m.statusMsg = fmt.Sprintf("✓ Generated %d achievement schema(s)", msg.written)
+		} else {
+			m.statusMsg = "No achievement schemas were generated"
+		}
+
+	case appVerifyDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Verify failed: %v", msg.err)
+			break
+		}
+		if m.appStates == nil {
+			m.appStates = make(map[int]appstate.Record)
+		}
+		m.appStates[msg.record.AppID] = msg.record
+		if msg.record.Name != "" {
+			m.installedNames[msg.record.AppID] = msg.record.Name
+		}
+		issues := append(append([]string(nil), msg.saves.Issues...), msg.achievements.Issues...)
+		if len(issues) > 0 {
+			m.statusMsg = fmt.Sprintf("Verified AppID %d: %s", msg.record.AppID, issues[0])
+		} else {
+			m.statusMsg = fmt.Sprintf("✓ Verified AppID %d: saves and achievements ready", msg.record.AppID)
+		}
+
+	case appRepairDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Repair failed: %v", msg.err)
+			break
+		}
+		if m.appStates == nil {
+			m.appStates = make(map[int]appstate.Record)
+		}
+		m.appStates[msg.record.AppID] = msg.record
+		if msg.record.Name != "" {
+			m.installedNames[msg.record.AppID] = msg.record.Name
+		}
+		issues := []string{}
+		if msg.result != nil {
+			issues = append(issues, msg.result.AssuranceIssues...)
+		}
+		issues = append(issues, msg.record.Saves.Issues...)
+		issues = append(issues, msg.record.Achievements.Issues...)
+		if len(issues) > 0 {
+			m.statusMsg = fmt.Sprintf("Repaired AppID %d: %s", msg.record.AppID, issues[0])
+		} else {
+			m.statusMsg = fmt.Sprintf("✓ Repaired AppID %d: saves and achievements ready", msg.record.AppID)
+		}
+		cmds = append(cmds, refreshLibraryCmd())
+
+	case appPostDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Post-install tasks failed: %v", msg.err)
+			break
+		}
+		if msg.result != nil && len(msg.result.Tasks) > 0 {
+			m.statusMsg = fmt.Sprintf("✓ %s", strings.Join(msg.result.Tasks, "; "))
+		} else {
+			m.statusMsg = fmt.Sprintf("✓ Post-install tasks completed for AppID %d", msg.appID)
+		}
+
+	case drmUnpackDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("DRM unpack failed: %v", msg.err)
+		} else if msg.count > 0 {
+			m.statusMsg = fmt.Sprintf("✓ Unpacked %d SteamStub executable(s) for AppID %d", msg.count, msg.appID)
+		} else {
+			m.statusMsg = "No SteamStub-packed executables found"
+		}
+
+	case cloudStatusDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Cloud error: %v", msg.err)
+			break
+		}
+		m.cloudStatus = msg.status
+		if m.cloudStatus == nil || m.selectedCloudIdx < 0 || m.selectedCloudIdx >= len(m.cloudStatus.Apps) {
+			m.selectedCloudIdx = 0
+		}
+		if m.cloudStatus != nil && len(m.cloudStatus.Apps) == 0 {
+			m.statusMsg = "No cloud save entries found"
+		}
+
+	case cloudSyncDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Cloud sync error: %v", msg.err)
+			break
+		}
+		synced := 0
+		failed := 0
+		for _, res := range msg.results {
+			if res == nil {
+				continue
+			}
+			if res.Success {
+				synced++
+			} else {
+				failed++
+			}
+		}
+		if failed > 0 {
+			m.statusMsg = fmt.Sprintf("Cloud sync finished: %d succeeded, %d failed", synced, failed)
+		} else if synced > 0 {
+			m.statusMsg = fmt.Sprintf("✓ Synced %d cloud save app(s)", synced)
+		} else {
+			m.statusMsg = "No cloud saves were synced"
+		}
+		cmds = append(cmds, refreshCloudCmd())
+
+	case namesResolvedMsg:
+		m.loading = false
+		if m.installedNames == nil {
+			m.installedNames = make(map[int]string)
+		}
+		for k, v := range msg {
+			m.installedNames[k] = v
+		}
+
+	case searchDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Search error: %v", msg.err)
+		} else {
+			m.searchResults = msg.items
+			m.selectedSrcIdx = 0
+			if len(m.searchResults) == 0 {
+				m.statusMsg = "No matching games found"
+			}
+		}
+
+	case detailsDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Error fetching details: %v", msg.err)
+			exitDetails(&m)
+			break
+		}
+		if msg.info == nil {
+			m.statusMsg = "Error fetching details: no details returned"
+			exitDetails(&m)
+			break
+		}
+		m.activeDetails = msg.info
+		m.inDetailsView = true
+		m.selectedDLCs = make(map[int]bool)
+		for _, dlcID := range msg.info.DLCAppIDs {
+			m.selectedDLCs[dlcID] = true
+		}
+
+	case handoffDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Error: %v", msg.err)
+			break
+		}
+		if msg.res == nil {
+			m.statusMsg = "Error: no handoff result returned"
+			break
+		}
+		if m.activeDetails != nil {
+			if m.installedNames == nil {
+				m.installedNames = make(map[int]string)
+			}
+			m.installedNames[m.activeDetails.AppID] = m.activeDetails.Name
+			if ks, err := metadata.LoadKeyStore(); err == nil {
+				ks.SetAppName(m.activeDetails.AppID, m.activeDetails.Name)
+				_ = ks.Save()
+			}
+		}
+		action := "Added to Steam Library"
+		if msg.res.AutoInstall && msg.res.PipeSent {
+			action = "Queued for native download in Steam"
+		} else if msg.res.AutoInstall {
+			action = "Added to Steam Library (native download not signaled)"
+		}
+		m.statusMsg = fmt.Sprintf("✓ %s (%d): %s!", msg.res.AppName, msg.res.AppID, action)
+		if msg.res.KeysAdded > 0 || msg.res.ManifestsAdded > 0 || msg.res.ManifestsSeeded > 0 {
+			m.statusMsg = fmt.Sprintf(
+				"✓ %s (%d): %s (%d key(s), %d manifest ID(s), %d manifest(s) pre-seeded)",
+				msg.res.AppName, msg.res.AppID, action, msg.res.KeysAdded, msg.res.ManifestsAdded, msg.res.ManifestsSeeded,
+			)
+		}
+		cmds = append(cmds, refreshLibraryCmd())
+		exitDetails(&m)
+		clearSettingsInput(&m)
+		m.activeTab = tabLibrary
+
+	case tea.KeyMsg:
+		if m.activeTab == tabSettings && m.inputtingKey != "" {
+			switch msg.String() {
+			case "ctrl+c":
+				return m, tea.Quit
+			case "esc":
+				clearSettingsInput(&m)
+				return m, nil
+			case "enter":
+				val := strings.TrimSpace(m.settingsInput.Value())
+				var cmd tea.Cmd
+				switch m.inputtingKey {
+				case "hubcap":
+					if val != "" {
+						_ = config.SetHubcapKey(val)
+						m.hubcapKey = val
+						m.statusMsg = "✓ Hubcap API Key saved successfully!"
+					}
+				case "steamapi":
+					if !validSteamAPIKey(val) {
+						m.statusMsg = "Steam Web API key must be 32 hexadecimal characters"
+						return m, nil
+					}
+					if err := config.SetSteamAPIKey(val); err != nil {
+						m.statusMsg = fmt.Sprintf("Failed to save Steam Web API key: %v", err)
+						return m, nil
+					}
+					m.steamAPIKey = val
+					m.statusMsg = "✓ Steam Web API key saved; generating achievement schemas..."
+					cmd = generateAchievementSchemasCmd(val)
+				}
+				clearSettingsInput(&m)
+				return m, cmd
+			case "tab", "shift+tab":
+				clearSettingsInput(&m)
+			default:
+				var cmd tea.Cmd
+				m.settingsInput, cmd = m.settingsInput.Update(msg)
+				return m, cmd
+			}
+		}
+
+		if m.activeTab == tabLibrary && m.libSearchInput.Focused() && !m.inDetailsView {
+			switch msg.String() {
+			case "ctrl+c":
+				return m, tea.Quit
+			case "esc":
+				m.libSearchInput.Blur()
+				m.libSearchInput.Reset()
+				m.selectedLibIdx = 0
+				m.libScrollOffset = 0
+				return m, nil
+			case "enter", "down":
+				m.libSearchInput.Blur()
+				return m, nil
+			case "tab", "shift+tab":
+				m.libSearchInput.Blur()
+			default:
+				var cmd tea.Cmd
+				m.libSearchInput, cmd = m.libSearchInput.Update(msg)
+				apps := m.filteredLibraryApps()
+				if m.selectedLibIdx >= len(apps) {
+					if len(apps) > 0 {
+						m.selectedLibIdx = len(apps) - 1
+					} else {
+						m.selectedLibIdx = 0
+					}
+				}
+				m.libScrollOffset = 0
+				return m, cmd
+			}
+		}
+
+		switch msg.String() {
+		case "ctrl+c":
+			if m.inDetailsView {
+				exitDetails(&m)
+				return m, nil
+			}
+			return m, tea.Quit
+
+		case "q":
+			if m.searchInput.Focused() || m.libSearchInput.Focused() || m.settingsInput.Focused() {
+				break
+			}
+			if m.inDetailsView {
+				exitDetails(&m)
+				return m, nil
+			}
+			return m, tea.Quit
+
+		case "tab":
+			next := m.activeTab + 1
+			if next > tabCloud {
+				next = tabLibrary
+			}
+			switchTab(&m, next)
+			if next == tabCloud {
+				cmds = append(cmds, refreshCloudCmd())
+			}
+			return m, tea.Batch(cmds...)
+
+		case "shift+tab":
+			next := m.activeTab - 1
+			if next < tabLibrary {
+				next = tabCloud
+			}
+			switchTab(&m, next)
+			if next == tabCloud {
+				cmds = append(cmds, refreshCloudCmd())
+			}
+			return m, tea.Batch(cmds...)
+
+		case "1":
+			if !m.searchInput.Focused() && !m.libSearchInput.Focused() {
+				switchTab(&m, tabLibrary)
+				return m, nil
+			}
+
+		case "2":
+			if !m.searchInput.Focused() && !m.libSearchInput.Focused() {
+				switchTab(&m, tabSearch)
+				return m, nil
+			}
+
+		case "3":
+			if !m.searchInput.Focused() && !m.libSearchInput.Focused() {
+				switchTab(&m, tabStatus)
+				return m, nil
+			}
+
+		case "4":
+			if !m.searchInput.Focused() && !m.libSearchInput.Focused() {
+				switchTab(&m, tabSettings)
+				return m, nil
+			}
+
+		case "5":
+			if !m.searchInput.Focused() && !m.libSearchInput.Focused() {
+				switchTab(&m, tabCloud)
+				return m, tea.Batch(refreshCloudCmd())
+			}
+
+		case "h":
+			if m.activeTab == tabSettings && !m.searchInput.Focused() {
+				m.inputtingKey = "hubcap"
+				m.settingsInput.SetValue("")
+				m.settingsInput.EchoMode = textinput.EchoNormal
+				m.settingsInput.Placeholder = "Paste Hubcap API key..."
+				m.settingsInput.Focus()
+				return m, nil
+			}
+
+		case "w":
+			if m.activeTab == tabSettings && !m.searchInput.Focused() {
+				m.inputtingKey = "steamapi"
+				m.settingsInput.SetValue("")
+				m.settingsInput.EchoMode = textinput.EchoPassword
+				m.settingsInput.Placeholder = "Paste Steam Web API key (32 hex chars)..."
+				m.settingsInput.Focus()
+				return m, nil
+			}
+
+		case "r":
+			if !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
+				cmds = append(cmds, beginLoading(&m))
+				if m.activeTab == tabCloud {
+					cmds = append(cmds, refreshCloudCmd())
+				} else {
+					cmds = append(cmds, refreshLibraryCmd())
+				}
+			}
+
+		case "o":
+			if m.activeTab == tabLibrary && !m.inDetailsView && !m.libSearchInput.Focused() {
+				m.librarySort = (m.librarySort + 1) % 3
+				switch m.librarySort {
+				case sortByName:
+					m.statusMsg = "Library sorted by title"
+				case sortByStatus:
+					m.statusMsg = "Library sorted by install state"
+				default:
+					m.statusMsg = "Library sorted by AppID"
+				}
+				m.selectedLibIdx = 0
+				m.libScrollOffset = 0
+			}
+
+		case "v":
+			if appID, name, dlcIDs, ok := m.actionApp(); ok {
+				cmds = append(cmds, beginLoading(&m), verifyAppCmd(appID, name, dlcIDs))
+			}
+
+		case "R":
+			if appID, name, dlcIDs, ok := m.actionApp(); ok {
+				cmds = append(cmds, beginLoading(&m), repairAppCmd(appID, name, dlcIDs))
+			}
+
+		case "p":
+			if appID, _, _, ok := m.actionApp(); ok {
+				cmds = append(cmds, beginLoading(&m), postInstallAppCmd(appID))
+			}
+
+		case "up", "k":
+			if m.searchInput.Focused() {
+				break
+			}
+			if m.activeTab == tabLibrary {
+				if m.selectedLibIdx > 0 {
+					m.selectedLibIdx--
+				}
+				if m.selectedLibIdx < m.libScrollOffset {
+					m.libScrollOffset = m.selectedLibIdx
+				}
+			} else if m.activeTab == tabSearch && !m.inDetailsView && len(m.searchResults) > 0 {
+				if m.selectedSrcIdx > 0 {
+					m.selectedSrcIdx--
+				}
+			} else if m.activeTab == tabCloud && m.cloudStatus != nil && len(m.cloudStatus.Apps) > 0 {
+				if m.selectedCloudIdx > 0 {
+					m.selectedCloudIdx--
+				}
+			}
+
+		case "down", "j":
+			if m.searchInput.Focused() {
+				break
+			}
+			if m.activeTab == tabLibrary {
+				apps := m.filteredLibraryApps()
+				if m.selectedLibIdx < len(apps)-1 {
+					m.selectedLibIdx++
+				}
+				maxVisible := m.listHeight()
+				if m.selectedLibIdx >= m.libScrollOffset+maxVisible {
+					m.libScrollOffset = m.selectedLibIdx - maxVisible + 1
+				}
+			} else if m.activeTab == tabSearch && !m.inDetailsView && len(m.searchResults) > 0 {
+				if m.selectedSrcIdx < len(m.searchResults)-1 {
+					m.selectedSrcIdx++
+				}
+			} else if m.activeTab == tabCloud && m.cloudStatus != nil && len(m.cloudStatus.Apps) > 0 {
+				if m.selectedCloudIdx < len(m.cloudStatus.Apps)-1 {
+					m.selectedCloudIdx++
+				}
+			}
+
+		case "/":
+			if m.activeTab == tabLibrary && !m.inDetailsView {
+				m.libSearchInput.Focus()
+				return m, textinput.Blink
+			}
+
+		case "enter":
+			switch m.activeTab {
+			case tabLibrary:
+				if m.inDetailsView {
+					if m.activeDetails != nil {
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, true))
+					}
+				} else if m.libSearchInput.Focused() {
+					m.libSearchInput.Blur()
+				} else {
+					apps := m.filteredLibraryApps()
+					if len(apps) > 0 && m.selectedLibIdx >= 0 && m.selectedLibIdx < len(apps) {
+						cmds = append(cmds, beginLoading(&m), fetchDetailsCmd(apps[m.selectedLibIdx]))
+					}
+				}
+			case tabSearch:
+				if m.inDetailsView {
+					if m.activeDetails != nil {
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, true))
+					}
+				} else if m.searchInput.Focused() {
+					query := strings.TrimSpace(m.searchInput.Value())
+					if query != "" {
+						m.searchInput.Blur()
+						cmds = append(cmds, beginLoading(&m), searchStoreCmd(query))
+					}
+				} else if m.selectedSrcIdx >= 0 && m.selectedSrcIdx < len(m.searchResults) {
+					cmds = append(cmds, beginLoading(&m), fetchDetailsCmd(m.searchResults[m.selectedSrcIdx].AppID))
+				}
+			case tabCloud:
+				if !m.inDetailsView {
+					if cmd, ok := m.syncSelectedCloudCmd(); ok {
+						cmds = append(cmds, beginLoading(&m), cmd)
+					}
+				}
+			}
+
+		case "i":
+			if m.inDetailsView && m.activeDetails != nil {
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, true))
+			}
+
+		case "s":
+			if m.activeTab == tabCloud && !m.inDetailsView {
+				if cmd, ok := m.syncSelectedCloudCmd(); ok {
+					cmds = append(cmds, beginLoading(&m), cmd)
+				}
+			}
+
+		case "a":
+			if m.inDetailsView && m.activeDetails != nil {
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, false))
+			}
+
+		case "g":
+			if m.inDetailsView && m.activeDetails != nil {
+				cmds = append(cmds, beginLoading(&m), generateAppAchievementSchemaCmd(m.activeDetails.AppID, m.steamAPIKey))
+			} else if m.activeTab == tabLibrary && !m.libSearchInput.Focused() {
+				apps := m.filteredLibraryApps()
+				if len(apps) > 0 && m.selectedLibIdx >= 0 && m.selectedLibIdx < len(apps) {
+					cmds = append(cmds, beginLoading(&m), generateAppAchievementSchemaCmd(apps[m.selectedLibIdx], m.steamAPIKey))
+				}
+			}
+
+		case "u":
+			if m.inDetailsView && m.activeDetails != nil {
+				cmds = append(cmds, beginLoading(&m), drmUnpackCmd(m.activeDetails.AppID))
+			} else if m.activeTab == tabLibrary && !m.libSearchInput.Focused() {
+				apps := m.filteredLibraryApps()
+				if len(apps) > 0 && m.selectedLibIdx >= 0 && m.selectedLibIdx < len(apps) {
+					cmds = append(cmds, beginLoading(&m), drmUnpackCmd(apps[m.selectedLibIdx]))
+				}
+			}
+
+		case "d", "delete":
+			if m.activeTab == tabLibrary && !m.libSearchInput.Focused() {
+				apps := m.filteredLibraryApps()
+				if len(apps) > 0 && m.selectedLibIdx >= 0 && m.selectedLibIdx < len(apps) {
+					appID := apps[m.selectedLibIdx]
+					m.statusMsg = fmt.Sprintf("✓ Removed AppID %d from SLSsteam", appID)
+					cmds = append(cmds, beginLoading(&m), removeAppCmd(appID))
+				}
+			}
+
+		case " ":
+			if m.inDetailsView && m.activeDetails != nil && len(m.activeDetails.DLCAppIDs) > 0 {
+				allSelected := true
+				for _, dlcID := range m.activeDetails.DLCAppIDs {
+					if !m.selectedDLCs[dlcID] {
+						allSelected = false
+						break
+					}
+				}
+				selected := make(map[int]bool, len(m.activeDetails.DLCAppIDs))
+				for _, dlcID := range m.activeDetails.DLCAppIDs {
+					selected[dlcID] = !allSelected
+				}
+				m.selectedDLCs = selected
+			}
+
+		case "esc":
+			if m.inDetailsView {
+				exitDetails(&m)
+			} else if m.libSearchInput.Focused() || m.libSearchInput.Value() != "" {
+				m.libSearchInput.Blur()
+				m.libSearchInput.Reset()
+				m.selectedLibIdx = 0
+				m.libScrollOffset = 0
+			} else if m.searchInput.Focused() {
+				m.searchInput.Blur()
+			}
+		}
+
+		if m.activeTab == tabSearch && m.searchInput.Focused() && !m.inDetailsView {
+			var cmd tea.Cmd
+			m.searchInput, cmd = m.searchInput.Update(msg)
+			cmds = append(cmds, cmd)
+		}
+	}
+
+	m.syncViewports()
+	return m, tea.Batch(cmds...)
+}
+
+func (m model) renderBanner() string {
+	version := m.version
+	if version == "" {
+		version = "dev"
+	}
+
+	banner := strings.Join([]string{
+		"   ╭──────────────────────────────────────────────╮",
+		"   │   ███████╗████████╗███╗   ███╗               │",
+		"   │   ██╔════╝╚══██╔══╝████╗ ████║   Steam Tool  │",
+		"   │   ███████╗   ██║   ██╔████╔██║   Manager     │",
+		fmt.Sprintf("   │   ╚════██║   ██║   ██║╚██╔╝██║   v%-11s│", version),
+		"   │   ███████║   ██║   ██║ ╚═╝ ██║               │",
+		"   │   ╚══════╝   ╚═╝   ╚═╝     ╚═╝               │",
+		"   ╰──────────────────────────────────────────────╯",
+	}, "\n")
+
+	return lipgloss.NewStyle().Foreground(ColorNeonCyan).Render(banner) + "\n\n"
+}
+
+func statusStyle(text string) lipgloss.Style {
+	lower := strings.ToLower(text)
+	switch {
+	case strings.HasPrefix(text, "✓"):
+		return StyleBadgeSuccess
+	case strings.Contains(lower, "error"), strings.Contains(lower, "failed"), strings.Contains(lower, "must be"):
+		return StyleBadgeDanger
+	default:
+		return StyleBadgeWarning
+	}
+}
+
+func (m model) renderStatusMessage(text string) string {
+	return statusStyle(text).Render(text)
+}
+
+func (m model) View() string {
+	m.syncViewports()
+	var b strings.Builder
+
+	b.WriteString(m.renderBanner())
+
+	tabLib := StyleTabInactive.Render("1: Library")
+	tabSrc := StyleTabInactive.Render("2: Search / Add")
+	tabSts := StyleTabInactive.Render("3: System Status")
+	tabSet := StyleTabInactive.Render("4: Settings")
+	tabCloudLabel := StyleTabInactive.Render("5: Cloud Saves")
+
+	switch m.activeTab {
+	case tabLibrary:
+		tabLib = StyleTabActive.Render("1: Library")
+	case tabSearch:
+		tabSrc = StyleTabActive.Render("2: Search / Add")
+	case tabStatus:
+		tabSts = StyleTabActive.Render("3: System Status")
+	case tabSettings:
+		tabSet = StyleTabActive.Render("4: Settings")
+	case tabCloud:
+		tabCloudLabel = StyleTabActive.Render("5: Cloud Saves")
+	}
+
+	tabs := lipgloss.JoinHorizontal(lipgloss.Top, tabLib, "  ", tabSrc, "  ", tabSts, "  ", tabSet, "  ", tabCloudLabel)
+	b.WriteString(tabs + "\n")
+	b.WriteString(StyleHeader.Render(strings.Repeat("━", m.contentWidth(defaultSeparatorWidth))) + "\n")
+
+	switch m.activeTab {
+	case tabLibrary:
+		b.WriteString(m.renderLibraryView())
+	case tabSearch:
+		b.WriteString(m.renderSearchView())
+	case tabStatus:
+		b.WriteString(m.renderStatusView())
+	case tabSettings:
+		b.WriteString(m.renderSettingsView())
+	case tabCloud:
+		b.WriteString(m.renderCloudView())
+	}
+
+	if m.loading {
+		b.WriteString(fmt.Sprintf("\n%s Loading...\n", m.spinner.View()))
+	} else if m.statusMsg != "" {
+		b.WriteString("\n" + m.renderStatusMessage(m.statusMsg) + "\n")
+	} else {
+		b.WriteString("\n\n")
+	}
+
+	b.WriteString(m.renderFooter())
+
+	return b.String()
+}
+
+func (m model) librarySelectionWindow() (selIdx, scrollOffset int) {
+	filtered := m.filteredLibraryApps()
+	maxVisible := m.listHeight()
+
+	selIdx = m.selectedLibIdx
+	if selIdx >= len(filtered) {
+		if len(filtered) > 0 {
+			selIdx = len(filtered) - 1
+		} else {
+			selIdx = 0
+		}
+	}
+
+	scrollOffset = m.libScrollOffset
+	if selIdx < scrollOffset {
+		scrollOffset = selIdx
+	}
+	if selIdx >= scrollOffset+maxVisible {
+		scrollOffset = selIdx - maxVisible + 1
+	}
+	if scrollOffset < 0 {
+		scrollOffset = 0
+	}
+	if len(filtered) > 0 && scrollOffset >= len(filtered) {
+		scrollOffset = max(0, len(filtered)-maxVisible)
+	}
+	return selIdx, scrollOffset
+}
+
+func (m model) libraryListContent() string {
+	var b strings.Builder
+	filtered := m.filteredLibraryApps()
+	maxVisible := m.listHeight()
+	selIdx, scrollOffset := m.librarySelectionWindow()
+
+	if len(filtered) == 0 {
+		if len(m.installedApps) == 0 {
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No games currently registered in SLSsteam.") + "\n")
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorNeonCyan).Render("Press [2] to search and add games to your library!") + "\n")
+		} else {
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No games match your search query.") + "\n")
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorNeonCyan).Render("Press [Esc] to clear the filter.") + "\n")
+		}
+		for i := 0; i < maxVisible; i++ {
+			b.WriteString(" \n")
+		}
+		return b.String()
+	}
+
+	end := scrollOffset + maxVisible
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+
+	if scrollOffset > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▲ %d more above", scrollOffset)) + "\n")
+	} else {
+		b.WriteString(" \n")
+	}
+
+	for i := scrollOffset; i < end; i++ {
+		appID := filtered[i]
+		prefix := "  "
+		style := StyleNormalRow
+		if i == selIdx {
+			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
+			style = StyleSelectedRow
+		}
+		name := m.installedNames[appID]
+		if name == "" {
+			name = fmt.Sprintf("Steam App %d", appID)
+		}
+		name = truncateRunes(name, 30)
+		badges := m.libraryBadges(appID)
+		b.WriteString(style.Render(fmt.Sprintf("%s%-10d %-32s %s", prefix, appID, name, badges)) + "\n")
+	}
+
+	for i := end - scrollOffset; i < maxVisible; i++ {
+		b.WriteString(" \n")
+	}
+
+	remaining := len(filtered) - end
+	if remaining > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▼ %d more below", remaining)) + "\n")
+	} else {
+		b.WriteString(" \n")
+	}
+	return b.String()
+}
+
+func (m model) renderLibraryView() string {
+	if m.inDetailsView && m.activeDetails != nil {
+		return m.renderDetailsPane()
+	}
+
+	var b strings.Builder
+	filtered := m.filteredLibraryApps()
+	total := len(m.installedApps)
+
+	countStr := fmt.Sprintf("%d games", total)
+	if len(filtered) != total {
+		countStr = fmt.Sprintf("%d matched / %d total", len(filtered), total)
+	}
+	title := fmt.Sprintf("✦ Unlocked Games (%s)", countStr)
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(title) + "\n\n")
+	b.WriteString("  " + m.libSearchInput.View() + "\n\n")
+
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorBorderGlow).
+		Padding(0, 1).
+		Width(68)
+
+	b.WriteString(boxStyle.Render(m.libraryViewport.View()) + "\n\n")
+	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Press [u] to unpack SteamStub DRM on the selected game.") + "\n")
+	return b.String()
+}
+
+func (m model) searchListContent() string {
+	if len(m.searchResults) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	sepWidth := 65
+	if m.width > 0 {
+		sepWidth = max(20, min(65, m.width-8))
+	}
+	b.WriteString(fmt.Sprintf("  %-8s %-45s %s\n",
+		lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("AppID"),
+		lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("Title"),
+		lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("Price"),
+	))
+	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", sepWidth)) + "\n")
+
+	for i, item := range m.searchResults {
+		prefix := "  "
+		style := StyleNormalRow
+		if i == m.selectedSrcIdx {
+			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
+			style = StyleSelectedRow
+		}
+		row := fmt.Sprintf("%s%-8d %-45s %s", prefix, item.AppID, truncateRunes(item.Name, 42), item.Price)
+		b.WriteString(style.Render(row) + "\n")
+	}
+	return b.String()
+}
+
+func (m model) renderSearchView() string {
+	if m.inDetailsView && m.activeDetails != nil {
+		return m.renderDetailsPane()
+	}
+
+	var b strings.Builder
+	b.WriteString("  " + m.searchInput.View() + "\n\n")
+	b.WriteString(m.searchViewport.View())
+	return b.String()
+}
+
+func (m model) detailsContent() string {
+	info := m.activeDetails
+	if info == nil {
+		return ""
+	}
+
+	var b strings.Builder
+	title := lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("✦ " + info.Name)
+	appInfo := fmt.Sprintf("AppID: %d  │  Type: %s  │  Release: %s", info.AppID, info.Type, info.ReleaseDate)
+
+	b.WriteString(title + "\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(appInfo) + "\n")
+	b.WriteString("  " + m.libraryBadges(info.AppID) + "\n\n")
+
+	if info.ShortDescription != "" {
+		b.WriteString(lipgloss.NewStyle().Italic(true).Foreground(ColorText).Render(truncateRunes(info.ShortDescription, 160)) + "\n\n")
+	}
+
+	if len(info.DLCAppIDs) > 0 {
+		selectedCount := 0
+		for _, dlcID := range info.DLCAppIDs {
+			if m.selectedDLCs[dlcID] {
+				selectedCount++
+			}
+		}
+		b.WriteString(fmt.Sprintf("DLCs (%d/%d selected) [Space to toggle all]:\n", selectedCount, len(info.DLCAppIDs)))
+		for _, dlcID := range info.DLCAppIDs {
+			box := lipgloss.NewStyle().Foreground(ColorOverlay).Render("[ ]")
+			if m.selectedDLCs[dlcID] {
+				box = lipgloss.NewStyle().Foreground(ColorNeonGreen).Bold(true).Render("[✓]")
+			}
+			b.WriteString(fmt.Sprintf("  %s AppID %d\n", box, dlcID))
+		}
+		b.WriteString("\n")
+	}
+
+	btnInstall := StyleBadgeSuccess.Render(" [i / Enter] Install in Steam ")
+	btnUnlock := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#052238")).Background(ColorNeonCyan).Padding(0, 1).Render(" [a] Unlock in Library Only ")
+	btnDRM := StyleBadgeWarning.Render(" [u] Unpack SteamStub DRM ")
+	btnCheevo := StyleBadgeWarning.Render(" [g] Generate Achievements ")
+	btnBack := StyleTabInactive.Render(" [Esc] Back ")
+
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, btnInstall, "  ", btnUnlock, "  ", btnDRM, "  ", btnCheevo, "  ", btnBack) + "\n")
+	return b.String()
+}
+
+func (m model) renderDetailsPane() string {
+	if m.activeDetails == nil {
+		return ""
+	}
+	return m.detailsViewport.View()
+}
+
+func (m model) cloudListContent() string {
+	if m.cloudStatus == nil {
+		return ""
+	}
+
+	var b strings.Builder
+	st := m.cloudStatus
+	authBadge := StyleBadgeDanger.Render("NOT AUTHENTICATED")
+	if st.Authenticated {
+		authBadge = StyleBadgeSuccess.Render("AUTHENTICATED")
+	}
+	cliBadge := StyleBadgeDanger.Render("NOT INSTALLED")
+	if st.CLIInstalled {
+		cliBadge = StyleBadgeSuccess.Render("INSTALLED")
+	}
+
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Provider:"), st.Provider))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Authentication:"), authBadge))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("CloudRedirect CLI:"), cliBadge))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Storage Root:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.StorageRoot)))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Account ID:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.AccountID)))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Checked:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.LastChecked)))
+
+	if len(st.Apps) == 0 {
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No cloud save entries found for the current provider.") + "\n")
+		return b.String()
+	}
+
+	b.WriteString(fmt.Sprintf("  %s (%d total):\n\n", lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("✦ Cloud Apps"), len(st.Apps)))
+	for i, app := range st.Apps {
+		prefix := "  "
+		style := StyleNormalRow
+		if i == m.selectedCloudIdx {
+			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
+			style = StyleSelectedRow
+		}
+		b.WriteString(style.Render(fmt.Sprintf("%s%-10d %s", prefix, app.AppID, app.Name)) + "\n")
+	}
+	return b.String()
+}
+
+func (m model) renderCloudView() string {
+	var b strings.Builder
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Cloud Saves (CloudRedirect)") + "\n\n")
+
+	if m.cloudStatus == nil {
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Press [r] to load cloud save status.") + "\n")
+		return b.String()
+	}
+	b.WriteString(m.cloudViewport.View())
+	return b.String()
+}
+
+func (m model) renderStatusView() string {
+	var b strings.Builder
+	st := m.systemStatus
+
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Diagnostics & System Health") + "\n\n")
+
+	steamBadge := StyleBadgeDanger.Render("STOPPED")
+	if st.SteamRunning {
+		steamBadge = StyleBadgeSuccess.Render(fmt.Sprintf("RUNNING (PID %v)", st.SteamPIDs))
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Steam Client:"), steamBadge))
+
+	slsBadge := StyleBadgeDanger.Render("NOT LOADED")
+	if st.SLSsteamInjected {
+		slsBadge = StyleBadgeSuccess.Render("ACTIVE (LD_AUDIT 64-bit)")
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("SLSsteam Hook:"), slsBadge))
+
+	pipeBadge := StyleBadgeInactive.Render("CLOSED (Steam not running)")
+	if st.PipeAvailable {
+		pipeBadge = StyleBadgeSuccess.Render(fmt.Sprintf("LISTENING (%s)", slsapi.GetPipePath()))
+	} else if st.SteamRunning {
+		pipeBadge = StyleBadgeWarning.Render("CLOSED (Restart Steam to activate)")
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("IPC API Pipe:"), pipeBadge))
+
+	fwBadge := StyleBadgeSuccess.Render("HEALTHY")
+	if !st.FileWatcherHealthy {
+		fwBadge = StyleBadgeDanger.Render("CRASHED (Restart Steam)")
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("FileWatcher Thread:"), fwBadge))
+
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("SLS Config Directory:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.ConfigDir)))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("SLSsteam Log File:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.LogPath)))
+
+	return b.String()
+}
+
+func (m model) renderSettingsView() string {
+	var b strings.Builder
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("⚙ API Integrations & Local Cache") + "\n\n")
+
+	steamAPIStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
+	if m.steamAPIKey != "" {
+		steamAPIStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.steamAPIKey) + ")")
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Steam Web API Key:"), steamAPIStatus))
+
+	hubcapStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
+	if m.hubcapKey != "" {
+		hubcapStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.hubcapKey) + ")")
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Hubcap Manifest API:"), hubcapStatus))
+
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
+
+	if m.inputtingKey == "steamapi" {
+		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter Steam Web API Key:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Get a free key at https://steamcommunity.com/dev/apikey") + "\n\n")
+		b.WriteString("  " + m.settingsInput.View() + "\n\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Save and generate schemas   [Esc] Cancel") + "\n")
+		return b.String()
+	}
+
+	if m.inputtingKey == "hubcap" {
+		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter Hubcap API Key:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Get your key from https://hubcapmanifest.com/api-keys") + "\n\n")
+		b.WriteString("  " + m.settingsInput.View() + "\n\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Save key   [Esc] Cancel") + "\n")
+		return b.String()
+	}
+
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("  Actions & Quick Setup:") + "\n")
+	b.WriteString("  • Press [w] to set Steam Web API key (achievement schemas).\n")
+	b.WriteString("  • Press [h] to set Hubcap API key (from hubcapmanifest.com).\n")
+	b.WriteString("  • Or use terminal: 'stm cheevo set-key <KEY>'\n")
+	b.WriteString("                     'stm config set hubcap_key <KEY>'\n")
+
+	return b.String()
+}
+
+func (m model) renderFooter() string {
+	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [d] Remove   [q] Quit"
+	if m.inDetailsView {
+		keys = "[i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [u] DRM   [Space] DLCs   [Esc] Back   [q] Quit"
+	} else if m.activeTab == tabLibrary {
+		if m.libSearchInput.Focused() {
+			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"
+		} else {
+			keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [/] Filter   [o] Sort   [Enter] Details   [v] Verify   [R] Repair   [p] Post   [g] Achievements   [u] Unpack DRM   [d] Remove   [q] Quit"
+		}
+	} else if m.activeTab == tabCloud {
+		keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter/s] Sync   [r] Refresh   [q] Quit"
+	} else if m.activeTab == tabSettings {
+		if m.inputtingKey != "" {
+			keys = "[Enter] Save   [Esc] Cancel"
+		} else {
+			keys = "[Tab] Switch Tabs   [w] Set Steam API Key   [h] Set Hubcap Key   [r] Refresh   [q] Quit"
+		}
+	}
+	return StyleHelp.Render(keys)
+}
+
+// RunTUI launches the interactive terminal interface.
+func RunTUI(version string) error {
+	m := initialModel()
+	if version != "" {
+		m.version = version
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	_, err := p.Run()
+	return err
+}

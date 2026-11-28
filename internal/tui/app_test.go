@@ -1,0 +1,900 @@
+package tui
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"stm/internal/appstate"
+	"stm/internal/assurance"
+	"stm/internal/cloud"
+	"stm/internal/config"
+	"stm/internal/handoff"
+	"stm/internal/install"
+	"stm/internal/metadata"
+	"stm/internal/slsapi"
+)
+
+func setupTUITestEnv(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, ".local/share"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "runtime"))
+	t.Setenv("STEAM_API_KEY", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+	return tmp
+}
+
+func TestManagedLibraryAppsShowsOnlyUnlockedAndRegisteredApps(t *testing.T) {
+	setupTUITestEnv(t)
+
+	cfgPath, err := handoff.ResolveConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	for _, appID := range []int{4348910, 999, 10} {
+		mgr.AddAppID("AdditionalApps", appID)
+	}
+	mgr.SyncUnlockedAppIDs()
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := appstate.MarkUnlocked(4348910, 5113870, 999); err != nil {
+		t.Fatal(err)
+	}
+
+	apps, err := managedLibraryApps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{999, 4348910}
+	if len(apps) != len(want) {
+		t.Fatalf("managedLibraryApps() = %v, want %v", apps, want)
+	}
+	for i := range want {
+		if apps[i] != want[i] {
+			t.Fatalf("managedLibraryApps() = %v, want %v", apps, want)
+		}
+	}
+}
+
+func runeKey(r rune) tea.KeyMsg {
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
+}
+
+func TestTUIInitialStateAndTabs(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	if m.activeTab != tabLibrary {
+		t.Fatalf("expected initial tab to be tabLibrary, got %v", m.activeTab)
+	}
+
+	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	modelAfterTab := newM.(model)
+	if modelAfterTab.activeTab != tabSearch {
+		t.Fatalf("expected tabSearch after Tab, got %v", modelAfterTab.activeTab)
+	}
+
+	newM2, _ := modelAfterTab.Update(tea.KeyMsg{Type: tea.KeyTab})
+	modelAfterTab2 := newM2.(model)
+	if modelAfterTab2.activeTab != tabStatus {
+		t.Fatalf("expected tabStatus after second Tab, got %v", modelAfterTab2.activeTab)
+	}
+
+	newM3, _ := modelAfterTab2.Update(tea.KeyMsg{Type: tea.KeyTab})
+	modelAfterTab3 := newM3.(model)
+	if modelAfterTab3.activeTab != tabSettings {
+		t.Fatalf("expected tabSettings after third Tab, got %v", modelAfterTab3.activeTab)
+	}
+
+	newM4, _ := modelAfterTab3.Update(tea.KeyMsg{Type: tea.KeyTab})
+	modelAfterTab4 := newM4.(model)
+	if modelAfterTab4.activeTab != tabCloud {
+		t.Fatalf("expected tabCloud after fourth Tab, got %v", modelAfterTab4.activeTab)
+	}
+
+	newM5, _ := modelAfterTab4.Update(tea.KeyMsg{Type: tea.KeyTab})
+	modelAfterTab5 := newM5.(model)
+	if modelAfterTab5.activeTab != tabLibrary {
+		t.Fatalf("expected tabLibrary after wrapping Tab, got %v", modelAfterTab5.activeTab)
+	}
+
+	newM6, _ := modelAfterTab5.Update(runeKey('4'))
+	modelAfterSettings := newM6.(model)
+	if modelAfterSettings.activeTab != tabSettings {
+		t.Fatalf("expected tabSettings after pressing 4, got %v", modelAfterSettings.activeTab)
+	}
+
+	view := modelAfterSettings.View()
+	if !strings.Contains(view, "Hubcap Manifest API") || !strings.Contains(view, "Steam Web API Key") {
+		t.Fatalf("expected settings view to contain integration status, got:\n%s", view)
+	}
+	if strings.Contains(view, "Lua") || strings.Contains(view, "Discord") {
+		t.Fatalf("settings view must not contain removed integrations, got:\n%s", view)
+	}
+
+	newM7, _ := modelAfterSettings.Update(runeKey('h'))
+	hubcapInput := newM7.(model)
+	if hubcapInput.inputtingKey != "hubcap" {
+		t.Fatalf("expected inputtingKey to be hubcap, got %s", hubcapInput.inputtingKey)
+	}
+
+	hubcapInput.settingsInput.SetValue("hubcap_test_key")
+	newM8, cmd := hubcapInput.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	hubcapSaved := newM8.(model)
+	if cmd != nil {
+		t.Fatalf("expected no command after saving Hubcap key")
+	}
+	if hubcapSaved.inputtingKey != "" {
+		t.Fatalf("expected inputtingKey to be cleared after enter, got %s", hubcapSaved.inputtingKey)
+	}
+	if got := config.GetHubcapKey(); got != "hubcap_test_key" {
+		t.Fatalf("expected Hubcap key to persist, got %q", got)
+	}
+	if !strings.Contains(hubcapSaved.View(), "ACTIVE (") {
+		t.Fatalf("expected Hubcap key to be shown as configured")
+	}
+}
+
+func TestTUISteamWebAPIKeyInput(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	if !strings.Contains(m.View(), "Steam Web API Key") {
+		t.Fatalf("expected settings view to show Steam Web API key status")
+	}
+
+	newM, _ := m.Update(runeKey('w'))
+	input := newM.(model)
+	if input.inputtingKey != "steamapi" {
+		t.Fatalf("expected inputtingKey to be steamapi, got %s", input.inputtingKey)
+	}
+	if input.settingsInput.EchoMode != textinput.EchoPassword {
+		t.Fatalf("expected Steam API key input to be masked")
+	}
+
+	invalid := input
+	invalid.settingsInput.SetValue("not-a-key")
+	newInvalid, cmd := invalid.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	invalidModel := newInvalid.(model)
+	if cmd != nil {
+		t.Fatalf("expected no schema command for invalid key")
+	}
+	if invalidModel.inputtingKey != "steamapi" {
+		t.Fatalf("expected invalid key input to stay active, got %s", invalidModel.inputtingKey)
+	}
+	if !strings.Contains(invalidModel.statusMsg, "32 hexadecimal characters") {
+		t.Fatalf("expected invalid key status, got %q", invalidModel.statusMsg)
+	}
+
+	valid := input
+	key := strings.Repeat("a", 32)
+	valid.settingsInput.SetValue(key)
+	newValid, cmd := valid.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	validModel := newValid.(model)
+	if cmd == nil {
+		t.Fatalf("expected schema generation command after saving key")
+	}
+	if validModel.steamAPIKey != key {
+		t.Fatalf("expected steamAPIKey to be set, got %s", validModel.steamAPIKey)
+	}
+	if validModel.inputtingKey != "" {
+		t.Fatalf("expected inputtingKey to be cleared after saving key, got %s", validModel.inputtingKey)
+	}
+	if validModel.settingsInput.EchoMode != textinput.EchoNormal {
+		t.Fatalf("expected settings input to return to normal echo")
+	}
+	if got := config.GetSteamAPIKey(); got != key {
+		t.Fatalf("expected saved key to persist, got %q", got)
+	}
+	if strings.Contains(validModel.View(), key) {
+		t.Fatalf("expected saved key to be masked in settings view")
+	}
+
+	newDone, _ := validModel.Update(achievementSchemasDoneMsg{written: 3})
+	done := newDone.(model)
+	if !strings.Contains(done.statusMsg, "Generated 3 achievement schema(s)") {
+		t.Fatalf("expected schema generation status, got %q", done.statusMsg)
+	}
+}
+
+func TestTUICloudStatusAndSyncMessages(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabCloud
+
+	newM, _ := m.Update(cloudStatusDoneMsg{
+		status: &cloud.CloudStatus{
+			Provider:      "gdrive",
+			Authenticated: true,
+			CLIInstalled:  true,
+			AccountID:     "999",
+			Apps: []cloud.CloudApp{
+				{AccountID: "999", AppID: 200900, Name: "Portal 2", Synced: true},
+			},
+		},
+	})
+	updated := newM.(model)
+
+	view := updated.View()
+	if !strings.Contains(view, "Cloud Saves (CloudRedirect)") || !strings.Contains(view, "Portal 2") {
+		t.Fatalf("expected cloud view to contain status and app, got:\n%s", view)
+	}
+
+	newM2, _ := updated.Update(cloudSyncDoneMsg{
+		results: []*cloud.SyncResult{
+			{Success: true, AppID: 200900, AppName: "Portal 2", Message: "Already up to date"},
+		},
+	})
+	synced := newM2.(model)
+	if !strings.Contains(synced.statusMsg, "Synced 1 cloud save app(s)") {
+		t.Fatalf("expected sync success status, got %q", synced.statusMsg)
+	}
+}
+
+func TestTUINumberTwoDoesNotEnterSearchText(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	newM, _ := m.Update(runeKey('2'))
+	updated := newM.(model)
+
+	if updated.activeTab != tabSearch {
+		t.Fatalf("expected tabSearch after pressing 2, got %v", updated.activeTab)
+	}
+	if !updated.searchInput.Focused() {
+		t.Fatalf("expected search input to be focused after pressing 2")
+	}
+	if updated.searchInput.Value() != "" {
+		t.Fatalf("expected search input to stay empty, got %q", updated.searchInput.Value())
+	}
+}
+
+func TestTUISearchDoneMsg(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+
+	msg := searchDoneMsg{
+		items: []metadata.SearchItem{
+			{AppID: 620, Name: "Portal 2", Price: "$9.99"},
+			{AppID: 440, Name: "Team Fortress 2", Price: "Free"},
+		},
+	}
+
+	newM, _ := m.Update(msg)
+	updated := newM.(model)
+	if len(updated.searchResults) != 2 {
+		t.Fatalf("expected 2 search results, got %d", len(updated.searchResults))
+	}
+
+	view := updated.View()
+	if !strings.Contains(view, "Portal 2") || !strings.Contains(view, "Team Fortress 2") {
+		t.Fatalf("expected view to contain search results, got:\n%s", view)
+	}
+}
+
+func TestTUIDetailsViewAndDLCToggle(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+
+	detailsMsg := detailsDoneMsg{
+		info: &metadata.GameInfo{
+			AppID:            620,
+			Name:             "Portal 2",
+			Type:             "game",
+			ShortDescription: "Mind-bending physics puzzle",
+			DLCAppIDs:        []int{621, 622},
+			ReleaseDate:      "Apr 18, 2011",
+		},
+	}
+
+	newM, _ := m.Update(detailsMsg)
+	updated := newM.(model)
+	if !updated.inDetailsView {
+		t.Fatalf("expected inDetailsView=true")
+	}
+	if !updated.selectedDLCs[621] || !updated.selectedDLCs[622] {
+		t.Fatalf("expected DLCs 621 and 622 to be selected by default")
+	}
+
+	newM2, _ := updated.Update(runeKey(' '))
+	toggled := newM2.(model)
+	if toggled.selectedDLCs[621] || toggled.selectedDLCs[622] {
+		t.Fatalf("expected DLCs to be toggled off after space")
+	}
+
+	view := toggled.View()
+	if !strings.Contains(view, "Portal 2") || !strings.Contains(view, "Install in Steam") {
+		t.Fatalf("expected details view to contain title and action buttons, got:\n%s", view)
+	}
+}
+
+func TestTUIDetailsDLCCountUsesListedIDs(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	details, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{
+		AppID:     620,
+		Name:      "Portal 2",
+		DLCAppIDs: []int{621, 622},
+	}})
+	m = details.(model)
+	m.selectedDLCs = map[int]bool{621: true, 999: true}
+
+	view := m.View()
+	if !strings.Contains(view, "DLCs (1/2 selected)") {
+		t.Fatalf("expected DLC count to include only listed DLCs, got:\n%s", view)
+	}
+}
+
+func TestTUINeonTitleAndLibraryNameResolution(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	view := m.View()
+	if strings.Contains(view, "NEON COMPANION") {
+		t.Fatalf("expected view NOT to contain 'NEON COMPANION', got:\n%s", view)
+	}
+	if strings.Contains(view, "⚡") {
+		t.Fatalf("expected view NOT to contain lightning emoji '⚡', got:\n%s", view)
+	}
+	if !strings.Contains(view, "Steam Tool") || !strings.Contains(view, "Manager") {
+		t.Fatalf("expected view to contain the STM banner, got:\n%s", view)
+	}
+
+	refreshMsg := refreshDoneMsg{
+		apps:  []int{517630},
+		names: map[int]string{517630: "Just Cause 4"},
+	}
+	newM, _ := m.Update(refreshMsg)
+	updated := newM.(model)
+
+	libView := updated.View()
+	if !strings.Contains(libView, "517630") || !strings.Contains(libView, "Just Cause 4") {
+		t.Fatalf("expected library view to render 'Just Cause 4', got:\n%s", libView)
+	}
+	if strings.Contains(libView, "Steam App 517630") {
+		t.Fatalf("expected library view NOT to have generic fallback when name is known")
+	}
+}
+
+func TestTUILibraryUnpackDRMKey(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	refreshed, _ := m.Update(refreshDoneMsg{apps: []int{480}, names: map[int]string{480: "Portal 2"}})
+	m = refreshed.(model)
+
+	next, cmd := m.Update(runeKey('u'))
+	updated := next.(model)
+	if !updated.loading {
+		t.Fatal("expected loading state after pressing u in library")
+	}
+	if cmd == nil {
+		t.Fatal("expected unpack command after pressing u in library")
+	}
+	if view := updated.View(); !strings.Contains(view, "[u] Unpack DRM") {
+		t.Fatalf("expected library view to advertise DRM unpack action, got:\n%s", view)
+	}
+}
+
+func TestTUIDetailsUnpackDRMKey(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	details, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 620, Name: "Portal 2"}})
+	m = details.(model)
+
+	next, cmd := m.Update(runeKey('u'))
+	updated := next.(model)
+	if !updated.loading || cmd == nil {
+		t.Fatal("expected unpack command from game details u key")
+	}
+	if view := updated.View(); !strings.Contains(view, "[u] Unpack SteamStub DRM") {
+		t.Fatalf("expected details view to advertise DRM unpack action, got:\n%s", view)
+	}
+}
+
+func TestTUIDetailsAndLibraryAchievementKey(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	details, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 620, Name: "Portal 2"}})
+	m = details.(model)
+
+	if view := m.View(); !strings.Contains(view, "[g] Generate Achievements") {
+		t.Fatalf("expected details view to have [g] Generate Achievements button, got:\n%s", view)
+	}
+
+	next, cmd := m.Update(runeKey('g'))
+	updated := next.(model)
+	if !updated.loading || cmd == nil {
+		t.Fatal("expected generateAppAchievementSchemaCmd from g key in details view")
+	}
+}
+
+func TestTUILibraryFixedViewportAndScrolling(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	var apps []int
+	names := make(map[int]string)
+	for i := 1; i <= 30; i++ {
+		appID := 1000 + i
+		apps = append(apps, appID)
+		names[appID] = "Test Game " + strings.Repeat("A", i)
+	}
+	refreshed, _ := m.Update(refreshDoneMsg{apps: apps, names: names})
+	m = refreshed.(model)
+
+	view := m.View()
+	if !strings.Contains(view, "▼") || !strings.Contains(view, "more below") {
+		t.Fatalf("expected down arrow indicator in fixed box view, got:\n%s", view)
+	}
+	if !strings.Contains(view, "1001") {
+		t.Fatalf("expected first item 1001 in visible window")
+	}
+	if strings.Contains(view, "1030") {
+		t.Fatalf("expected item 1030 NOT to be rendered in initial window")
+	}
+
+	for i := 0; i < 15; i++ {
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = next.(model)
+	}
+
+	if m.selectedLibIdx != 15 {
+		t.Fatalf("expected selectedLibIdx to be 15, got %d", m.selectedLibIdx)
+	}
+	if m.libScrollOffset == 0 {
+		t.Fatalf("expected scrollOffset to advance beyond 0, got %d", m.libScrollOffset)
+	}
+
+	viewScrolled := m.View()
+	if !strings.Contains(viewScrolled, "▲") || !strings.Contains(viewScrolled, "more above") {
+		t.Fatalf("expected up arrow indicator when scrolled, got:\n%s", viewScrolled)
+	}
+}
+
+func TestTUILibraryFilterSearch(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	apps := []int{200900, 570940, 1091500}
+	names := map[int]string{
+		200900:  "Cave Story+",
+		570940:  "DARK SOULS: REMASTERED",
+		1091500: "Cyberpunk 2077",
+	}
+	refreshed, _ := m.Update(refreshDoneMsg{apps: apps, names: names})
+	m = refreshed.(model)
+
+	nextSlash, _ := m.Update(runeKey('/'))
+	m = nextSlash.(model)
+	if !m.libSearchInput.Focused() {
+		t.Fatalf("expected libSearchInput to be focused after '/'")
+	}
+
+	for _, r := range "dark" {
+		nextChar, _ := m.Update(runeKey(r))
+		m = nextChar.(model)
+	}
+
+	filtered := m.filteredLibraryApps()
+	if len(filtered) != 1 || filtered[0] != 570940 {
+		t.Fatalf("expected 1 filtered app (570940), got %v", filtered)
+	}
+	view := m.View()
+	if !strings.Contains(view, "DARK SOULS") {
+		t.Fatalf("expected DARK SOULS in filtered view")
+	}
+	if strings.Contains(view, "Cyberpunk") {
+		t.Fatalf("expected Cyberpunk NOT to be visible in filtered view")
+	}
+
+	nextEsc, _ := m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	m = nextEsc.(model)
+	if m.libSearchInput.Focused() {
+		t.Fatalf("expected libSearchInput to be blurred after esc")
+	}
+	if len(m.filteredLibraryApps()) != 3 {
+		t.Fatalf("expected all 3 apps after clearing filter, got %d", len(m.filteredLibraryApps()))
+	}
+}
+
+func TestTUIHandoffStatusIncludesDepotMetadata(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	m.inDetailsView = true
+	m.activeDetails = &metadata.GameInfo{AppID: 620, Name: "Portal 2"}
+
+	next, _ := m.Update(handoffDoneMsg{res: &handoff.HandoffResult{
+		AppID:           620,
+		AppName:         "Portal 2",
+		KeysAdded:       3,
+		ManifestsAdded:  3,
+		ManifestsSeeded: 3,
+		ConfigSaved:     true,
+	}})
+	updated := next.(model)
+	for _, want := range []string{"3 key(s)", "3 manifest ID(s)", "3 manifest(s) pre-seeded"} {
+		if !strings.Contains(updated.statusMsg, want) {
+			t.Fatalf("expected status to contain %q, got %q", want, updated.statusMsg)
+		}
+	}
+}
+
+func TestTUIHandoffAutoInstallReportsPipeState(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{AppID: 620, Name: "Portal 2"}
+
+	notSent, _ := m.Update(handoffDoneMsg{res: &handoff.HandoffResult{
+		AppID: 620, AppName: "Portal 2", AutoInstall: true, PipeSent: false,
+	}})
+	notSentModel := notSent.(model)
+	if strings.Contains(notSentModel.statusMsg, "Queued for native download") {
+		t.Fatalf("must not claim a queued download when the pipe was not signaled: %q", notSentModel.statusMsg)
+	}
+	if !strings.Contains(notSentModel.statusMsg, "Added to Steam Library") {
+		t.Fatalf("expected handoff success status, got %q", notSentModel.statusMsg)
+	}
+
+	sent, _ := m.Update(handoffDoneMsg{res: &handoff.HandoffResult{
+		AppID: 620, AppName: "Portal 2", AutoInstall: true, PipeSent: true,
+	}})
+	sentModel := sent.(model)
+	if !strings.Contains(sentModel.statusMsg, "Queued for native download in Steam") {
+		t.Fatalf("expected queued download status when pipe was signaled, got %q", sentModel.statusMsg)
+	}
+}
+
+func TestTUIDetailsDoneMsgNilInfoDoesNotPanic(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	next, _ := m.Update(detailsDoneMsg{})
+	updated := next.(model)
+
+	if updated.inDetailsView || updated.activeDetails != nil {
+		t.Fatalf("expected details view to stay closed for nil info")
+	}
+	if !strings.Contains(updated.statusMsg, "no details returned") {
+		t.Fatalf("expected missing details status, got %q", updated.statusMsg)
+	}
+}
+
+func TestTUIHandoffDoneMsgNilResultDoesNotPanic(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.inDetailsView = true
+	m.activeDetails = &metadata.GameInfo{AppID: 620, Name: "Portal 2"}
+	m.loading = true
+
+	next, _ := m.Update(handoffDoneMsg{})
+	updated := next.(model)
+	if updated.loading {
+		t.Fatalf("expected loading to be cleared")
+	}
+	if !strings.Contains(updated.statusMsg, "no handoff result") {
+		t.Fatalf("expected missing result status, got %q", updated.statusMsg)
+	}
+}
+
+func TestTUISearchSelectionOutOfRangeDoesNotPanic(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	results, _ := m.Update(searchDoneMsg{items: []metadata.SearchItem{{AppID: 620, Name: "Portal 2"}}})
+	m = results.(model)
+	m.selectedSrcIdx = 10
+
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated := next.(model)
+	if cmd != nil {
+		t.Fatalf("expected no command for out-of-range search selection")
+	}
+	if updated.loading {
+		t.Fatalf("expected no loading state for out-of-range search selection")
+	}
+}
+
+func TestTUICloudSelectionOutOfRangeDoesNotPanic(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabCloud
+	status, _ := m.Update(cloudStatusDoneMsg{status: &cloud.CloudStatus{
+		AccountID: "999",
+		Apps:      []cloud.CloudApp{{AccountID: "999", AppID: 620, Name: "Portal 2"}},
+	}})
+	m = status.(model)
+	m.selectedCloudIdx = 10
+
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated := next.(model)
+	if cmd == nil {
+		t.Fatalf("expected a sync command after clamping the cloud selection")
+	}
+	if updated.selectedCloudIdx != 0 {
+		t.Fatalf("expected cloud selection to be clamped to 0, got %d", updated.selectedCloudIdx)
+	}
+}
+
+func TestTUISettingsInputFocusDoesNotLeakAcrossTabs(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	input, _ := m.Update(runeKey('h'))
+	m = input.(model)
+	for _, r := range "abc" {
+		typed, _ := m.Update(runeKey(r))
+		m = typed.(model)
+	}
+	if !m.settingsInput.Focused() || m.settingsInput.Value() != "abc" {
+		t.Fatalf("expected Hubcap input to be active before switching tabs")
+	}
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	updated := next.(model)
+	if updated.activeTab != tabCloud {
+		t.Fatalf("expected tabCloud after Tab, got %v", updated.activeTab)
+	}
+	if updated.inputtingKey != "" {
+		t.Fatalf("expected settings input mode to be cleared, got %q", updated.inputtingKey)
+	}
+	if updated.settingsInput.Focused() {
+		t.Fatalf("expected settings input to be blurred after leaving Settings")
+	}
+	if updated.settingsInput.Value() != "" {
+		t.Fatalf("expected settings input to be reset, got %q", updated.settingsInput.Value())
+	}
+	if strings.Contains(updated.View(), "Paste Hubcap API key") {
+		t.Fatalf("settings input prompt must not leak into another tab")
+	}
+}
+
+func TestTUIQDoesNotQuitWhileTypingInSearch(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	search, _ := m.Update(runeKey('2'))
+	m = search.(model)
+	if !m.searchInput.Focused() {
+		t.Fatalf("expected search input to be focused")
+	}
+
+	next, _ := m.Update(runeKey('q'))
+	updated := next.(model)
+	if updated.activeTab != tabSearch {
+		t.Fatalf("expected to stay on search tab while typing, got %v", updated.activeTab)
+	}
+	if updated.searchInput.Value() != "q" {
+		t.Fatalf("expected 'q' to be typed into search input, got %q", updated.searchInput.Value())
+	}
+}
+
+func TestTUIDetailsClearedOnQuitAndEscape(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	details, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 620, Name: "Portal 2"}})
+	m = details.(model)
+
+	quit, _ := m.Update(runeKey('q'))
+	afterQuit := quit.(model)
+	if afterQuit.inDetailsView || afterQuit.activeDetails != nil {
+		t.Fatalf("expected details state to be cleared after q")
+	}
+
+	detailsAgain, _ := afterQuit.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 620, Name: "Portal 2"}})
+	m = detailsAgain.(model)
+	escape, _ := m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	afterEscape := escape.(model)
+	if afterEscape.inDetailsView || afterEscape.activeDetails != nil {
+		t.Fatalf("expected details state to be cleared after Esc")
+	}
+}
+
+func TestTUIAchievementSchemasClearsLoading(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.loading = true
+	next, _ := m.Update(achievementSchemasDoneMsg{written: 1})
+	updated := next.(model)
+	if updated.loading {
+		t.Fatalf("expected loading to be cleared after schema generation")
+	}
+}
+
+func TestTUIRefreshDoneMsgPartialKeepsConfig(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.hubcapKey = "hubcap-value"
+	m.steamAPIKey = strings.Repeat("a", 32)
+	m.cachedKeys = 7
+	m.systemStatus.PipeAvailable = true
+
+	next, _ := m.Update(refreshDoneMsg{apps: []int{480}, names: map[int]string{480: "Portal 2"}})
+	updated := next.(model)
+	if updated.hubcapKey != "hubcap-value" || updated.steamAPIKey != strings.Repeat("a", 32) {
+		t.Fatalf("partial refresh clobbered configured keys: %q / %q", updated.hubcapKey, updated.steamAPIKey)
+	}
+	if updated.cachedKeys != 7 || !updated.systemStatus.PipeAvailable {
+		t.Fatalf("partial refresh clobbered cached state")
+	}
+	if updated.loading {
+		t.Fatalf("expected loading to be cleared after refresh")
+	}
+}
+
+func TestTUIStatusMessageStylesSuccess(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	message := "✓ Saved"
+	if got, want := m.renderStatusMessage(message), StyleBadgeSuccess.Render(message); got != want {
+		t.Fatalf("expected success badge, got %q", got)
+	}
+	if got, want := statusStyle(message).GetBackground(), StyleBadgeSuccess.GetBackground(); got != want {
+		t.Fatalf("success must use the success background, got %v want %v", got, want)
+	}
+	if got, unwanted := statusStyle(message).GetBackground(), StyleBadgeWarning.GetBackground(); got == unwanted {
+		t.Fatal("success must not use the warning background")
+	}
+}
+
+func TestTUISpinnerTickIgnoredWhenIdle(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	_, cmd := m.Update(spinner.TickMsg{})
+	if cmd != nil {
+		t.Fatalf("expected no follow-up spinner tick while idle")
+	}
+}
+
+func TestTUIPipePathDisplayedInStatus(t *testing.T) {
+	tmp := setupTUITestEnv(t)
+	pipePath := filepath.Join(tmp, "custom.SLSsteam.API")
+	slsapi.SetCustomPipePath(pipePath)
+	t.Cleanup(func() { slsapi.SetCustomPipePath("") })
+
+	m := initialModel()
+	m.activeTab = tabStatus
+	m.systemStatus.PipeAvailable = true
+
+	view := m.View()
+	if !strings.Contains(view, pipePath) {
+		t.Fatalf("expected status view to show configured pipe path %q, got:\n%s", pipePath, view)
+	}
+}
+
+func TestTUILibraryShowsSaveAchievementAndInstallBadges(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.installedApps = []int{620}
+	m.installedNames[620] = "Portal 2"
+	m.appStates[620] = appstate.Record{
+		AppID:     620,
+		Name:      "Portal 2",
+		Installed: true,
+		Download:  appstate.DownloadState{State: "installed"},
+		Saves:     appstate.SaveState{Ready: true},
+		Achievements: appstate.AchievementState{
+			Ready: true,
+		},
+	}
+
+	view := m.View()
+	for _, badge := range []string{"S✓", "A✓", "D✓"} {
+		if !strings.Contains(view, badge) {
+			t.Fatalf("expected library badge %q, got:\n%s", badge, view)
+		}
+	}
+}
+
+func TestTUILibrarySortModes(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.installedApps = []int{100, 200, 300}
+	m.installedNames = map[int]string{100: "Zulu", 200: "Alpha", 300: "Mike"}
+	m.appStates[300] = appstate.Record{
+		AppID:    300,
+		Download: appstate.DownloadState{State: "installed"},
+	}
+
+	if got := m.filteredLibraryApps()[0]; got != 100 {
+		t.Fatalf("expected AppID sort by default, got %d", got)
+	}
+	next, _ := m.Update(runeKey('o'))
+	m = next.(model)
+	if got := m.filteredLibraryApps()[0]; got != 200 {
+		t.Fatalf("expected title sort after first 'o', got %d", got)
+	}
+	next, _ = m.Update(runeKey('o'))
+	m = next.(model)
+	if got := m.filteredLibraryApps()[0]; got != 300 {
+		t.Fatalf("expected status sort after second 'o', got %d", got)
+	}
+}
+
+func TestTUIAppActionKeys(t *testing.T) {
+	setupTUITestEnv(t)
+
+	for _, key := range []rune{'v', 'R', 'p'} {
+		m := initialModel()
+		m.installedApps = []int{620}
+		m.installedNames[620] = "Portal 2"
+
+		next, cmd := m.Update(runeKey(key))
+		updated := next.(model)
+		if !updated.loading {
+			t.Fatalf("expected loading state after pressing %c", key)
+		}
+		if cmd == nil {
+			t.Fatalf("expected command after pressing %c", key)
+		}
+	}
+}
+
+func TestTUIAppVerifyDoneUpdatesState(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.loading = true
+	record := appstate.Record{
+		AppID:        620,
+		Name:         "Portal 2",
+		Installed:    true,
+		Download:     appstate.DownloadState{State: "installed"},
+		Saves:        appstate.SaveState{Ready: true},
+		Achievements: appstate.AchievementState{Ready: true},
+	}
+
+	next, _ := m.Update(appVerifyDoneMsg{
+		record:       record,
+		saves:        assurance.SaveStatus{Status: assurance.Status{Ready: true}},
+		achievements: assurance.AchievementStatus{Status: assurance.Status{Ready: true}},
+	})
+	updated := next.(model)
+	if updated.loading {
+		t.Fatal("expected loading to clear after verify")
+	}
+	if got, ok := updated.appStates[620]; !ok || !got.Saves.Ready || !got.Achievements.Ready {
+		t.Fatalf("expected verified state to be cached, got %+v (ok=%v)", got, ok)
+	}
+	if !strings.Contains(updated.statusMsg, "saves and achievements ready") {
+		t.Fatalf("unexpected verify status: %q", updated.statusMsg)
+	}
+}

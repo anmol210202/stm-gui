@@ -1,0 +1,23 @@
+{
+  "schema_version": "2.0",
+  "name": "stm-curated-manifest",
+  "updated_at": "2026-11-29",
+  "latest_stm_version": "v3.0.0",
+  "components": {
+    "slsteam_64": {
+      "version": "20261112130346",
+      "arch": "64",
+      "upstream": "AceSLS/SLSsteam (official 64-bit)",
+      "primary_url": "https://github.com/AceSLS/SLSsteam/releases/download/20261112130346/SLSsteam-Any-release.7z",
+      "fallback_url": "https://gitlab.com/stmproject/stm/-/raw/components/SLSsteam-Any-release.7z",
+      "sha256": "8df6c01793f09e5a857516b9f0c1e0beacfb996fb128d8eac6de6c58594afd36"
+    },
+    "cloudredirect_64": {
+      "version": "v2.6.x",
+      "arch": "64",
+      "upstream": "stmproject/cloudredirect (third-party)",
+      "so_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/master/x86_64/cloud_redirect.so",
+      "cli_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/master/x86_64/cloud_redirect_cli"
+    }
+  }
+}
