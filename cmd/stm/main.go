@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	Version = "3.0.3"
+	Version = "3.1.0"
 )
 
 func printHelp() {
