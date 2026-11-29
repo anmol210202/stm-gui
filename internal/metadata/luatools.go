@@ -45,7 +45,8 @@ var (
 	luatoolsKeyRe      = regexp.MustCompile(`(?i)^[a-f0-9]{64}$`)
 )
 
-type luaToolsSession struct {
+// LuaToolsSession is a Supabase session used for lua.tools metadata requests.
+type LuaToolsSession struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
@@ -281,12 +282,12 @@ func fetchCommunityManifest(appID int) ([]byte, error) {
 	return data, nil
 }
 
-func readLumenSession() (*luaToolsSession, error) {
+func readLumenSession() (*LuaToolsSession, error) {
 	data, err := os.ReadFile(luaToolsSessionPath())
 	if err != nil {
 		return nil, err
 	}
-	var session luaToolsSession
+	var session LuaToolsSession
 	if err := json.Unmarshal(data, &session); err != nil {
 		return nil, fmt.Errorf("parsing Lumen lua.tools session: %w", err)
 	}
@@ -296,7 +297,7 @@ func readLumenSession() (*luaToolsSession, error) {
 	return &session, nil
 }
 
-func refreshLuaToolsSession(refresh string) (*luaToolsSession, error) {
+func refreshLuaToolsSession(refresh string) (*LuaToolsSession, error) {
 	body, err := json.Marshal(map[string]string{"refresh_token": refresh})
 	if err != nil {
 		return nil, err
@@ -319,7 +320,7 @@ func refreshLuaToolsSession(refresh string) (*luaToolsSession, error) {
 		return nil, fmt.Errorf("lua.tools token refresh returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
 	}
 
-	var session luaToolsSession
+	var session LuaToolsSession
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&session); err != nil {
 		return nil, fmt.Errorf("parsing lua.tools token refresh response: %w", err)
 	}

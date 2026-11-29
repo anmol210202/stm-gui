@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -90,12 +93,16 @@ type model struct {
 	selectedCloudIdx int
 
 	// Settings & Key Cache
-	hubcapKey     string
-	steamAPIKey   string
-	luaToolsToken string
-	cachedKeys    int
-	settingsInput textinput.Model
-	inputtingKey  string
+	hubcapKey                string
+	steamAPIKey              string
+	luaToolsToken            string
+	luaToolsLogin            *metadata.LuaToolsOAuthLogin
+	luaToolsLoginCancel      context.CancelFunc
+	luaToolsLoginURL         string
+	luaToolsCodeLoginPending bool
+	cachedKeys               int
+	settingsInput            textinput.Model
+	inputtingKey             string
 }
 
 // Msg types
@@ -141,6 +148,17 @@ type cloudSyncDoneMsg struct {
 
 type achievementSchemasDoneMsg struct {
 	written int
+	err     error
+}
+
+type luaToolsBrowserLoginDoneMsg struct {
+	login   *metadata.LuaToolsOAuthLogin
+	session *metadata.LuaToolsSession
+	err     error
+}
+
+type luaToolsCodeLoginDoneMsg struct {
+	session *metadata.LuaToolsSession
 	err     error
 }
 
@@ -336,6 +354,87 @@ func luaToolsSessionValue() string {
 	return token
 }
 
+var openBrowserURL = func(rawURL string) error {
+	for _, candidate := range [][]string{
+		{"xdg-open", rawURL},
+		{"gio", "open", rawURL},
+		{"open", rawURL},
+	} {
+		if _, err := exec.LookPath(candidate[0]); err != nil {
+			continue
+		}
+		cmd := exec.Command(candidate[0], candidate[1:]...)
+		cmd.Stdout = io.Discard
+		cmd.Stderr = io.Discard
+		if err := cmd.Start(); err == nil {
+			go func() { _ = cmd.Wait() }()
+			return nil
+		}
+	}
+	return fmt.Errorf("no browser opener available")
+}
+
+func cancelLuaToolsLogin(m *model) {
+	if m.luaToolsLoginCancel != nil {
+		m.luaToolsLoginCancel()
+		m.luaToolsLoginCancel = nil
+	}
+	if m.luaToolsLogin != nil {
+		_ = m.luaToolsLogin.Close()
+	}
+	m.luaToolsLogin = nil
+	m.luaToolsLoginURL = ""
+	m.luaToolsCodeLoginPending = false
+}
+
+var startLuaToolsOAuthLogin = metadata.StartLuaToolsOAuthLogin
+
+func beginLuaToolsBrowserLogin(m *model) tea.Cmd {
+	cancelLuaToolsLogin(m)
+	login, err := startLuaToolsOAuthLogin()
+	if err != nil {
+		m.statusMsg = fmt.Sprintf("Could not start lua.tools Discord login: %v", err)
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	m.luaToolsLogin = login
+	m.luaToolsLoginCancel = cancel
+	m.luaToolsLoginURL = login.AuthorizeURL
+	if err := openBrowserURL(login.AuthorizeURL); err != nil {
+		m.statusMsg = "Discord login ready; open the URL shown below"
+	} else {
+		m.statusMsg = "Open Discord in your browser to finish lua.tools login"
+	}
+	return luaToolsBrowserLoginCmd(ctx, login)
+}
+
+func luaToolsBrowserLoginCmd(ctx context.Context, login *metadata.LuaToolsOAuthLogin) tea.Cmd {
+	return func() tea.Msg {
+		session, err := login.Wait(ctx)
+		if err != nil {
+			return luaToolsBrowserLoginDoneMsg{login: login, err: err}
+		}
+		if err := metadata.SaveLuaToolsSession(session); err != nil {
+			return luaToolsBrowserLoginDoneMsg{login: login, err: err}
+		}
+		return luaToolsBrowserLoginDoneMsg{login: login, session: session}
+	}
+}
+
+func luaToolsCodeLoginCmd(code string) tea.Cmd {
+	return func() tea.Msg {
+		session, err := metadata.SignInLuaToolsWithCode(code)
+		if err != nil {
+			return luaToolsCodeLoginDoneMsg{err: err}
+		}
+		if err := metadata.SaveLuaToolsSession(session); err != nil {
+			return luaToolsCodeLoginDoneMsg{err: err}
+		}
+		return luaToolsCodeLoginDoneMsg{session: session}
+	}
+}
+
 func systemStatusSet(st slsapi.SystemStatus) bool {
 	return st.SteamRunning || st.SLSsteamInjected || st.PipeAvailable || st.FileWatcherHealthy ||
 		len(st.SteamPIDs) > 0 || st.ConfigDir != "" || st.LogPath != ""
@@ -357,6 +456,7 @@ func clearSettingsInput(m *model) {
 func switchTab(m *model, tab tabIndex) {
 	exitDetails(m)
 	clearSettingsInput(m)
+	cancelLuaToolsLogin(m)
 	m.libSearchInput.Blur()
 	m.activeTab = tab
 	if tab == tabSearch {
@@ -1079,6 +1179,38 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		clearSettingsInput(&m)
 		m.activeTab = tabLibrary
 
+	case luaToolsBrowserLoginDoneMsg:
+		if msg.login != m.luaToolsLogin {
+			break
+		}
+		cancelLuaToolsLogin(&m)
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("lua.tools Discord login failed: %v", msg.err)
+			break
+		}
+		if msg.session == nil {
+			m.statusMsg = "lua.tools Discord login returned no session"
+			break
+		}
+		m.luaToolsToken = luaToolsSessionValue()
+		m.statusMsg = "✓ Logged in to lua.tools with Discord"
+
+	case luaToolsCodeLoginDoneMsg:
+		if !m.luaToolsCodeLoginPending {
+			break
+		}
+		m.luaToolsCodeLoginPending = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("lua.tools connect code failed: %v", msg.err)
+			break
+		}
+		if msg.session == nil {
+			m.statusMsg = "lua.tools connect code returned no session"
+			break
+		}
+		m.luaToolsToken = luaToolsSessionValue()
+		m.statusMsg = "✓ Connected lua.tools with Discord code"
+
 	case tea.KeyMsg:
 		if m.activeTab == tabSettings && m.inputtingKey != "" {
 			switch msg.String() {
@@ -1086,6 +1218,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			case "esc":
 				clearSettingsInput(&m)
+				cancelLuaToolsLogin(&m)
 				return m, nil
 			case "enter":
 				val := strings.TrimSpace(m.settingsInput.Value())
@@ -1109,7 +1242,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.steamAPIKey = val
 					m.statusMsg = "✓ Steam Web API key saved; generating achievement schemas..."
 					cmd = generateAchievementSchemasCmd(val)
-				case "luatools":
+				case "luatoolscode":
+					if len(val) != 6 {
+						m.statusMsg = "lua.tools connect code must be six characters"
+						return m, nil
+					}
+					m.luaToolsCodeLoginPending = true
+					m.statusMsg = "Redeeming lua.tools connect code..."
+					cmd = luaToolsCodeLoginCmd(val)
+				case "luatools_token":
 					if val != "" {
 						if err := config.SetLuaToolsSession(val, "", 0); err != nil {
 							m.statusMsg = fmt.Sprintf("Failed to save lua.tools access token: %v", err)
@@ -1243,7 +1384,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "l":
 			if m.activeTab == tabSettings && !m.searchInput.Focused() {
-				m.inputtingKey = "luatools"
+				return m, beginLuaToolsBrowserLogin(&m)
+			}
+
+		case "c":
+			if m.activeTab == tabSettings && !m.searchInput.Focused() {
+				cancelLuaToolsLogin(&m)
+				m.inputtingKey = "luatoolscode"
+				m.settingsInput.SetValue("")
+				m.settingsInput.EchoMode = textinput.EchoPassword
+				m.settingsInput.Placeholder = "Paste 6-character Discord login code..."
+				m.settingsInput.Focus()
+				return m, nil
+			}
+
+		case "t":
+			if m.activeTab == tabSettings && !m.searchInput.Focused() {
+				cancelLuaToolsLogin(&m)
+				m.inputtingKey = "luatools_token"
 				m.settingsInput.SetValue("")
 				m.settingsInput.EchoMode = textinput.EchoPassword
 				m.settingsInput.Placeholder = "Paste lua.tools access token..."
@@ -1452,6 +1610,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "esc":
+			cancelLuaToolsLogin(&m)
 			if m.inDetailsView {
 				exitDetails(&m)
 			} else if m.libSearchInput.Focused() || m.libSearchInput.Value() != "" {
@@ -1886,7 +2045,11 @@ func (m model) renderSettingsView() string {
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Hubcap Manifest API:"), hubcapStatus))
 
 	luaToolsStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
-	if m.luaToolsToken != "" {
+	if m.luaToolsLogin != nil {
+		luaToolsStatus = StyleBadgeWarning.Render("AWAITING DISCORD")
+	} else if m.luaToolsCodeLoginPending {
+		luaToolsStatus = StyleBadgeWarning.Render("CONNECTING")
+	} else if m.luaToolsToken != "" {
 		if m.luaToolsToken == luaToolsLumenSession {
 			luaToolsStatus = StyleBadgeSuccess.Render("ACTIVE (Lumen session)")
 		} else {
@@ -1896,6 +2059,13 @@ func (m model) renderSettingsView() string {
 	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("lua.tools Session:"), luaToolsStatus))
 
 	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
+
+	if m.luaToolsLogin != nil && m.luaToolsLoginURL != "" {
+		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Discord Login:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Approve in your browser, or open:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorText).Render(m.luaToolsLoginURL) + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Esc] Cancel login") + "\n\n")
+	}
 
 	if m.inputtingKey == "steamapi" {
 		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter Steam Web API Key:") + "\n")
@@ -1913,9 +2083,17 @@ func (m model) renderSettingsView() string {
 		return b.String()
 	}
 
-	if m.inputtingKey == "luatools" {
+	if m.inputtingKey == "luatoolscode" {
+		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter Discord Connect Code:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Use the 6-character code from the lua.tools Discord bot /login.") + "\n\n")
+		b.WriteString("  " + m.settingsInput.View() + "\n\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Connect   [Esc] Cancel") + "\n")
+		return b.String()
+	}
+
+	if m.inputtingKey == "luatools_token" {
 		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter lua.tools Access Token:") + "\n")
-		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Copy your access token from https://lua.tools") + "\n\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Advanced: paste an existing lua.tools access token.") + "\n\n")
 		b.WriteString("  " + m.settingsInput.View() + "\n\n")
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Save token   [Esc] Cancel") + "\n")
 		return b.String()
@@ -1924,7 +2102,9 @@ func (m model) renderSettingsView() string {
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("  Actions & Quick Setup:") + "\n")
 	b.WriteString("  • Press [w] to set Steam Web API key (achievement schemas).\n")
 	b.WriteString("  • Press [h] to set Hubcap API key (from hubcapmanifest.com).\n")
-	b.WriteString("  • Press [l] to set lua.tools access token (manifest metadata).\n")
+	b.WriteString("  • Press [l] for 1-click Discord browser login.\n")
+	b.WriteString("  • Press [c] to use a 6-character login code from the Discord bot /login.\n")
+	b.WriteString("  • Press [t] to paste an existing lua.tools access token.\n")
 	b.WriteString("  • Or use terminal: 'stm cheevo set-key <KEY>'\n")
 	b.WriteString("                     'stm config set hubcap_key <KEY>'\n")
 	b.WriteString("                     'stm config set luatools_token <TOKEN>'\n")
@@ -1948,7 +2128,7 @@ func (m model) renderFooter() string {
 		if m.inputtingKey != "" {
 			keys = "[Enter] Save   [Esc] Cancel"
 		} else {
-			keys = "[Tab] Switch Tabs   [w] Set Steam API Key   [h] Set Hubcap Key   [l] Set lua.tools Token   [r] Refresh   [q] Quit"
+			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   [r] Refresh   [q] Quit"
 		}
 	}
 	return StyleHelp.Render(keys)

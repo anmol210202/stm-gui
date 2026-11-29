@@ -119,8 +119,10 @@ func TestTUIInitialStateAndTabs(t *testing.T) {
 	if !strings.Contains(view, "Hubcap Manifest API") || !strings.Contains(view, "Steam Web API Key") {
 		t.Fatalf("expected settings view to contain integration status, got:\n%s", view)
 	}
-	if strings.Contains(view, "Lua") || strings.Contains(view, "Discord") {
-		t.Fatalf("settings view must not contain removed integrations, got:\n%s", view)
+	for _, token := range []string{"Lumen", "CEF", "slsteam-moon"} {
+		if strings.Contains(view, token) {
+			t.Fatalf("settings view must not contain removed integration %s, got:\n%s", token, view)
+		}
 	}
 
 	newM7, _ := modelAfterSettings.Update(runeKey('h'))
@@ -146,6 +148,75 @@ func TestTUIInitialStateAndTabs(t *testing.T) {
 	}
 }
 
+func TestTUILuaToolsDiscordLogin(t *testing.T) {
+	setupTUITestEnv(t)
+
+	originalOpen := openBrowserURL
+	var opened string
+	openBrowserURL = func(rawURL string) error {
+		opened = rawURL
+		return nil
+	}
+	t.Cleanup(func() { openBrowserURL = originalOpen })
+
+	originalStart := startLuaToolsOAuthLogin
+	const authorizeURL = "https://db.lua.tools/auth/v1/authorize?provider=discord&redirect_to=http%3A%2F%2Flocalhost%3A53789%2Fcallback&code_challenge=test&code_challenge_method=s256"
+	startLuaToolsOAuthLogin = func() (*metadata.LuaToolsOAuthLogin, error) {
+		return &metadata.LuaToolsOAuthLogin{AuthorizeURL: authorizeURL}, nil
+	}
+	t.Cleanup(func() { startLuaToolsOAuthLogin = originalStart })
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	view := m.View()
+	for _, token := range []string{
+		"[l] for 1-click Discord browser login",
+		"[c] to use a 6-character login code from the Discord bot /login",
+		"[t] to paste an existing lua.tools access token",
+	} {
+		if !strings.Contains(view, token) {
+			t.Fatalf("expected settings view to offer %q", token)
+		}
+	}
+
+	newM, cmd := m.Update(runeKey('l'))
+	loginModel := newM.(model)
+	t.Cleanup(func() { cancelLuaToolsLogin(&loginModel) })
+	if cmd == nil {
+		t.Fatalf("expected a command to wait for the Discord callback")
+	}
+	if loginModel.luaToolsLogin == nil {
+		t.Fatalf("expected a lua.tools Discord login to start")
+	}
+	if opened != authorizeURL {
+		t.Fatalf("expected Discord URL to be opened, got %q", opened)
+	}
+	if loginModel.luaToolsLoginURL != authorizeURL {
+		t.Fatalf("expected Discord URL to be displayed, got %q", loginModel.luaToolsLoginURL)
+	}
+	if !strings.Contains(opened, "provider=discord") || !strings.Contains(opened, "code_challenge_method=s256") {
+		t.Fatalf("expected Discord PKCE authorization URL, got %q", opened)
+	}
+	if !strings.Contains(loginModel.View(), "AWAITING DISCORD") {
+		t.Fatalf("expected settings view to show pending Discord login")
+	}
+}
+
+func TestTUILuaToolsConnectCodeInput(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	newM, _ := m.Update(runeKey('c'))
+	input := newM.(model)
+	if input.inputtingKey != "luatoolscode" {
+		t.Fatalf("expected inputtingKey to be luatoolscode, got %s", input.inputtingKey)
+	}
+	if input.settingsInput.EchoMode != textinput.EchoPassword {
+		t.Fatalf("expected lua.tools connect code input to be masked")
+	}
+}
+
 func TestTUILuaToolsTokenInput(t *testing.T) {
 	setupTUITestEnv(t)
 
@@ -154,14 +225,14 @@ func TestTUILuaToolsTokenInput(t *testing.T) {
 	if !strings.Contains(m.View(), "lua.tools Session") {
 		t.Fatalf("expected settings view to show lua.tools session status")
 	}
-	if !strings.Contains(m.View(), "[l] to set lua.tools access token") {
+	if !strings.Contains(m.View(), "[t] to paste an existing lua.tools access token") {
 		t.Fatalf("expected settings view to offer lua.tools token setup")
 	}
 
-	newM, _ := m.Update(runeKey('l'))
+	newM, _ := m.Update(runeKey('t'))
 	input := newM.(model)
-	if input.inputtingKey != "luatools" {
-		t.Fatalf("expected inputtingKey to be luatools, got %s", input.inputtingKey)
+	if input.inputtingKey != "luatools_token" {
+		t.Fatalf("expected inputtingKey to be luatools_token, got %s", input.inputtingKey)
 	}
 	if input.settingsInput.EchoMode != textinput.EchoPassword {
 		t.Fatalf("expected lua.tools token input to be masked")
