@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -39,13 +40,13 @@ func TestFetchMRCUsesFirstUsableProvider(t *testing.T) {
 		{url: "https://second.invalid/manifest/"},
 	}
 
-	calls := 0
+	var calls atomic.Int64
 	oldClient := mrcHTTPClient
 	t.Cleanup(func() { mrcHTTPClient = oldClient })
 	mrcHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		calls++
+		call := calls.Add(1)
 		body := "403"
-		if calls == 2 {
+		if call == 2 {
 			body = `{"content":"12949267179951991607"}`
 		}
 		return &http.Response{
@@ -60,8 +61,8 @@ func TestFetchMRCUsesFirstUsableProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchMRC failed: %v", err)
 	}
-	if code != "12949267179951991607" || calls != 2 {
-		t.Fatalf("unexpected code %q after %d calls", code, calls)
+	if code != "12949267179951991607" || calls.Load() != 2 {
+		t.Fatalf("unexpected code %q after %d calls", code, calls.Load())
 	}
 }
 

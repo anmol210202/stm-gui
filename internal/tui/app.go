@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -35,6 +36,11 @@ const (
 	defaultSeparatorWidth    = 72
 	settingsInputPlaceholder = "Paste API key..."
 	luaToolsLumenSession     = "available via Lumen session"
+)
+
+var (
+	refreshHubcapPackage    = metadata.FetchHubcapPackage
+	refreshLuaToolsManifest = metadata.FetchLuaToolsManifest
 )
 
 type tabIndex int
@@ -79,12 +85,15 @@ type model struct {
 	libSearchInput  textinput.Model
 
 	// Search View
-	searchInput    textinput.Model
-	searchResults  []metadata.SearchItem
-	selectedSrcIdx int
-	activeDetails  *metadata.GameInfo
-	selectedDLCs   map[int]bool
-	inDetailsView  bool
+	searchInput     textinput.Model
+	searchResults   []metadata.SearchItem
+	selectedSrcIdx  int
+	srcScrollOffset int
+	searchPending   bool
+	searchSeq       uint64
+	activeDetails   *metadata.GameInfo
+	selectedDLCs    map[int]bool
+	inDetailsView   bool
 
 	// System Status
 	systemStatus slsapi.SystemStatus
@@ -108,6 +117,8 @@ type model struct {
 // Msg types
 type searchDoneMsg struct {
 	items []metadata.SearchItem
+	query string
+	seq   uint64
 	err   error
 }
 
@@ -134,6 +145,17 @@ type refreshDoneMsg struct {
 	cachedKeys    int
 	full          bool
 	err           error
+}
+
+type cacheRefreshDoneMsg struct {
+	apps            int
+	hubcap          int
+	luaTools        int
+	failed          int
+	hubcapEnabled   bool
+	luaToolsEnabled bool
+	lastErr         error
+	err             error
 }
 
 type cloudStatusDoneMsg struct {
@@ -631,7 +653,7 @@ func (m *model) syncViewports() {
 		contentHeight = max(10, m.height-12)
 	}
 	m.searchViewport.Width = width
-	m.searchViewport.Height = contentHeight
+	m.searchViewport.Height = listHeight + 5
 	m.searchViewport.SetContent(m.searchListContent())
 
 	m.cloudViewport.Width = width
@@ -705,6 +727,76 @@ func refreshLibraryCmd() tea.Cmd {
 			full:          true,
 			err:           err,
 		}
+	}
+}
+
+func refreshMetadataCacheCmd(appIDs []int, hubcapKey string) tea.Cmd {
+	return func() tea.Msg {
+		ids := append(metadata.CachedManifestAppIDs(), appIDs...)
+		sort.Ints(ids)
+		unique := ids[:0]
+		for _, appID := range ids {
+			if len(unique) == 0 || unique[len(unique)-1] != appID {
+				unique = append(unique, appID)
+			}
+		}
+
+		if err := metadata.ClearManifestCaches(); err != nil {
+			return cacheRefreshDoneMsg{err: err}
+		}
+
+		result := cacheRefreshDoneMsg{apps: len(unique)}
+		hubcapKey = strings.TrimSpace(hubcapKey)
+		result.hubcapEnabled = hubcapKey != ""
+		result.luaToolsEnabled = metadata.LuaToolsSessionAvailable()
+		if len(unique) == 0 || (!result.hubcapEnabled && !result.luaToolsEnabled) {
+			return result
+		}
+
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		recordError := func(err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			result.failed++
+			if result.lastErr == nil {
+				result.lastErr = err
+			}
+		}
+
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for appID := range jobs {
+					if result.hubcapEnabled {
+						if _, err := refreshHubcapPackage(appID, hubcapKey); err != nil {
+							recordError(err)
+						} else {
+							mu.Lock()
+							result.hubcap++
+							mu.Unlock()
+						}
+					}
+					if result.luaToolsEnabled {
+						if _, err := refreshLuaToolsManifest(appID); err != nil {
+							recordError(err)
+						} else {
+							mu.Lock()
+							result.luaTools++
+							mu.Unlock()
+						}
+					}
+				}
+			}()
+		}
+		for _, appID := range unique {
+			jobs <- appID
+		}
+		close(jobs)
+		wg.Wait()
+		return result
 	}
 }
 
@@ -858,16 +950,27 @@ func resolveMissingNamesCmd(appIDs []int) tea.Cmd {
 	}
 }
 
-func searchStoreCmd(query string) tea.Cmd {
-	if appID, err := strconv.Atoi(strings.TrimSpace(query)); err == nil && appID > 0 {
+func searchStoreCmd(query string, seq uint64) tea.Cmd {
+	trimmed := strings.TrimSpace(query)
+	if appID, err := strconv.Atoi(trimmed); err == nil && appID > 0 {
 		return func() tea.Msg {
 			info, err := metadata.FetchAppDetails(appID)
-			return detailsDoneMsg{info: info, err: err}
+			if err != nil {
+				return searchDoneMsg{query: trimmed, seq: seq, err: err}
+			}
+			if info == nil {
+				return searchDoneMsg{query: trimmed, seq: seq, err: fmt.Errorf("no app details returned")}
+			}
+			return searchDoneMsg{
+				query: trimmed,
+				seq:   seq,
+				items: []metadata.SearchItem{{AppID: info.AppID, Name: info.Name}},
+			}
 		}
 	}
 	return func() tea.Msg {
-		items, err := metadata.SearchStore(query)
-		return searchDoneMsg{items: items, err: err}
+		items, err := metadata.SearchStore(trimmed)
+		return searchDoneMsg{items: items, query: trimmed, seq: seq, err: err}
 	}
 }
 
@@ -980,6 +1083,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if len(missing) > 0 {
 			cmds = append(cmds, resolveMissingNamesCmd(missing))
+		}
+
+	case cacheRefreshDoneMsg:
+		m.loading = false
+		switch {
+		case msg.err != nil:
+			m.statusMsg = fmt.Sprintf("Cache refresh failed: %v", msg.err)
+		case msg.apps == 0:
+			m.statusMsg = "✓ Metadata cache cleared; no cached apps to refresh"
+		case !msg.hubcapEnabled && !msg.luaToolsEnabled:
+			m.statusMsg = "✓ Metadata cache cleared; configure Hubcap or lua.tools to refetch"
+		case msg.hubcap == 0 && msg.luaTools == 0 && msg.failed > 0:
+			m.statusMsg = fmt.Sprintf("Cache refresh failed: %v", msg.lastErr)
+		default:
+			m.statusMsg = fmt.Sprintf("✓ Cache refreshed for %d apps (Hubcap %d, lua.tools %d)", msg.apps, msg.hubcap, msg.luaTools)
+			if msg.failed > 0 {
+				m.statusMsg += "; some sources unavailable"
+			}
 		}
 
 	case achievementSchemasDoneMsg:
@@ -1111,15 +1232,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case searchDoneMsg:
+		if msg.seq != m.searchSeq || !m.searchPending {
+			break
+		}
+		m.searchPending = false
 		m.loading = false
+		m.searchResults = nil
+		m.selectedSrcIdx = 0
+		m.srcScrollOffset = 0
 		if msg.err != nil {
 			m.statusMsg = fmt.Sprintf("Search error: %v", msg.err)
-		} else {
-			m.searchResults = msg.items
-			m.selectedSrcIdx = 0
-			if len(m.searchResults) == 0 {
-				m.statusMsg = "No matching games found"
-			}
+			break
+		}
+		m.searchResults = msg.items
+		if len(m.searchResults) == 0 {
+			m.statusMsg = "No matching games found"
 		}
 
 	case detailsDoneMsg:
@@ -1419,6 +1546,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+		case "C":
+			if m.activeTab == tabSettings && !m.loading && !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
+				m.statusMsg = "Refreshing Hubcap and lua.tools cache..."
+				cmds = append(cmds, beginLoading(&m), refreshMetadataCacheCmd(m.installedApps, m.hubcapKey))
+			}
+
 		case "r":
 			if !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
 				cmds = append(cmds, beginLoading(&m))
@@ -1474,6 +1607,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.selectedSrcIdx > 0 {
 					m.selectedSrcIdx--
 				}
+				if m.selectedSrcIdx < m.srcScrollOffset {
+					m.srcScrollOffset = m.selectedSrcIdx
+				}
 			} else if m.activeTab == tabCloud && m.cloudStatus != nil && len(m.cloudStatus.Apps) > 0 {
 				if m.selectedCloudIdx > 0 {
 					m.selectedCloudIdx--
@@ -1497,6 +1633,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.selectedSrcIdx < len(m.searchResults)-1 {
 					m.selectedSrcIdx++
 				}
+				maxVisible := m.listHeight()
+				if m.selectedSrcIdx >= m.srcScrollOffset+maxVisible {
+					m.srcScrollOffset = m.selectedSrcIdx - maxVisible + 1
+				}
 			} else if m.activeTab == tabCloud && m.cloudStatus != nil && len(m.cloudStatus.Apps) > 0 {
 				if m.selectedCloudIdx < len(m.cloudStatus.Apps)-1 {
 					m.selectedCloudIdx++
@@ -1510,6 +1650,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "enter":
+			if m.loading || m.searchPending {
+				break
+			}
 			switch m.activeTab {
 			case tabLibrary:
 				if m.inDetailsView {
@@ -1532,8 +1675,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if m.searchInput.Focused() {
 					query := strings.TrimSpace(m.searchInput.Value())
 					if query != "" {
+						m.searchSeq++
+						m.searchPending = true
+						m.searchResults = nil
+						m.selectedSrcIdx = 0
+						m.srcScrollOffset = 0
 						m.searchInput.Blur()
-						cmds = append(cmds, beginLoading(&m), searchStoreCmd(query))
+						cmds = append(cmds, beginLoading(&m), searchStoreCmd(query, m.searchSeq))
 					}
 				} else if m.selectedSrcIdx >= 0 && m.selectedSrcIdx < len(m.searchResults) {
 					cmds = append(cmds, beginLoading(&m), fetchDetailsCmd(m.searchResults[m.selectedSrcIdx].AppID))
@@ -1620,6 +1768,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.libScrollOffset = 0
 			} else if m.searchInput.Focused() {
 				m.searchInput.Blur()
+			} else if m.activeTab == tabSearch && !m.inDetailsView {
+				m.searchInput.Focus()
+				cmds = append(cmds, textinput.Blink)
 			}
 		}
 
@@ -1723,6 +1874,14 @@ func (m model) View() string {
 	b.WriteString(m.renderFooter())
 
 	return b.String()
+}
+
+func listBoxStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorBorderGlow).
+		Padding(0, 1).
+		Width(68)
 }
 
 func (m model) librarySelectionWindow() (selIdx, scrollOffset int) {
@@ -1832,23 +1991,51 @@ func (m model) renderLibraryView() string {
 	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(title) + "\n\n")
 	b.WriteString("  " + m.libSearchInput.View() + "\n\n")
 
-	boxStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ColorBorderGlow).
-		Padding(0, 1).
-		Width(68)
-
-	b.WriteString(boxStyle.Render(m.libraryViewport.View()) + "\n\n")
+	b.WriteString(listBoxStyle().Render(m.libraryViewport.View()) + "\n\n")
 	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Press [u] to unpack SteamStub DRM on the selected game.") + "\n")
 	return b.String()
 }
 
-func (m model) searchListContent() string {
-	if len(m.searchResults) == 0 {
-		return ""
+func (m model) searchSelectionWindow() (selIdx, scrollOffset int) {
+	maxVisible := m.listHeight()
+
+	selIdx = m.selectedSrcIdx
+	if selIdx >= len(m.searchResults) {
+		if len(m.searchResults) > 0 {
+			selIdx = len(m.searchResults) - 1
+		} else {
+			selIdx = 0
+		}
 	}
 
+	scrollOffset = m.srcScrollOffset
+	if selIdx < scrollOffset {
+		scrollOffset = selIdx
+	}
+	if selIdx >= scrollOffset+maxVisible {
+		scrollOffset = selIdx - maxVisible + 1
+	}
+	if scrollOffset < 0 {
+		scrollOffset = 0
+	}
+	if len(m.searchResults) > 0 && scrollOffset >= len(m.searchResults) {
+		scrollOffset = max(0, len(m.searchResults)-maxVisible)
+	}
+	return selIdx, scrollOffset
+}
+
+func (m model) searchListContent() string {
 	var b strings.Builder
+	maxVisible := m.listHeight()
+
+	if len(m.searchResults) == 0 {
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Type a game name or AppID, then press [Enter].") + "\n")
+		for i := 0; i < maxVisible+1; i++ {
+			b.WriteString(" \n")
+		}
+		return b.String()
+	}
+
 	sepWidth := 65
 	if m.width > 0 {
 		sepWidth = max(20, min(65, m.width-8))
@@ -1860,15 +2047,38 @@ func (m model) searchListContent() string {
 	))
 	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", sepWidth)) + "\n")
 
-	for i, item := range m.searchResults {
+	selIdx, scrollOffset := m.searchSelectionWindow()
+	end := scrollOffset + maxVisible
+	if end > len(m.searchResults) {
+		end = len(m.searchResults)
+	}
+	if scrollOffset > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▲ %d more above", scrollOffset)) + "\n")
+	} else {
+		b.WriteString(" \n")
+	}
+
+	for i := scrollOffset; i < end; i++ {
+		item := m.searchResults[i]
 		prefix := "  "
 		style := StyleNormalRow
-		if i == m.selectedSrcIdx {
+		if i == selIdx {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 			style = StyleSelectedRow
 		}
 		row := fmt.Sprintf("%s%-8d %-45s %s", prefix, item.AppID, truncateRunes(item.Name, 42), item.Price)
 		b.WriteString(style.Render(row) + "\n")
+	}
+
+	for i := end - scrollOffset; i < maxVisible; i++ {
+		b.WriteString(" \n")
+	}
+
+	remaining := len(m.searchResults) - end
+	if remaining > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▼ %d more below", remaining)) + "\n")
+	} else {
+		b.WriteString(" \n")
 	}
 	return b.String()
 }
@@ -1880,7 +2090,8 @@ func (m model) renderSearchView() string {
 
 	var b strings.Builder
 	b.WriteString("  " + m.searchInput.View() + "\n\n")
-	b.WriteString(m.searchViewport.View())
+	b.WriteString(listBoxStyle().Render(m.searchViewport.View()) + "\n\n")
+	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Enter: search / open selected result   ↑/↓: select   Esc: edit query") + "\n")
 	return b.String()
 }
 
@@ -2105,6 +2316,7 @@ func (m model) renderSettingsView() string {
 	b.WriteString("  • Press [l] for 1-click Discord browser login.\n")
 	b.WriteString("  • Press [c] to use a 6-character login code from the Discord bot /login.\n")
 	b.WriteString("  • Press [t] to paste an existing lua.tools access token.\n")
+	b.WriteString("  • Press [C] to clear and refetch cached Hubcap/lua.tools metadata.\n")
 	b.WriteString("  • Or use terminal: 'stm cheevo set-key <KEY>'\n")
 	b.WriteString("                     'stm config set hubcap_key <KEY>'\n")
 	b.WriteString("                     'stm config set luatools_token <TOKEN>'\n")
@@ -2128,7 +2340,7 @@ func (m model) renderFooter() string {
 		if m.inputtingKey != "" {
 			keys = "[Enter] Save   [Esc] Cancel"
 		} else {
-			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   [r] Refresh   [q] Quit"
+			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   [C] Refresh Cache   [r] Refresh   [q] Quit"
 		}
 	}
 	return StyleHelp.Render(keys)

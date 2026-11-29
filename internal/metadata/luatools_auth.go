@@ -15,10 +15,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"stm/internal/config"
 )
@@ -36,8 +36,19 @@ var (
 	luaToolsVerifyEndpoint     = "https://db.lua.tools/auth/v1/verify"
 
 	errLuaToolsCallbackIgnored = errors.New("lua.tools callback ignored")
-	luaToolsCodePattern        = regexp.MustCompile(`^[A-Z0-9]{6}$`)
 )
+
+type luaToolsHTTPError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *luaToolsHTTPError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
+	}
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
 
 // LuaToolsOAuthLogin tracks an in-progress Discord PKCE sign-in.
 type LuaToolsOAuthLogin struct {
@@ -138,8 +149,8 @@ func (l *LuaToolsOAuthLogin) Wait(ctx context.Context) (*LuaToolsSession, error)
 // Discord bot and exchanges it for a lua.tools session.
 func SignInLuaToolsWithCode(code string) (*LuaToolsSession, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
-	if !luaToolsCodePattern.MatchString(code) {
-		return nil, fmt.Errorf("login code must be six letters or digits")
+	if utf8.RuneCountInString(code) != 6 {
+		return nil, fmt.Errorf("login code must be six characters")
 	}
 
 	var redeemed struct {
@@ -147,10 +158,17 @@ func SignInLuaToolsWithCode(code string) (*LuaToolsSession, error) {
 	}
 	status, err := luaToolsPostJSON(luaToolsCodeRedeemEndpoint, map[string]string{"code": code}, "", &redeemed)
 	if err != nil {
+		detail := luaToolsErrorDetail(err)
 		switch status {
 		case http.StatusBadRequest, http.StatusNotFound:
+			if detail != "" {
+				return nil, fmt.Errorf("invalid lua.tools login code: %s", detail)
+			}
 			return nil, fmt.Errorf("invalid lua.tools login code")
 		case http.StatusGone:
+			if detail != "" {
+				return nil, fmt.Errorf("lua.tools login code expired or was already used: %s", detail)
+			}
 			return nil, fmt.Errorf("lua.tools login code expired or was already used")
 		default:
 			return nil, fmt.Errorf("redeeming lua.tools login code failed: %w", err)
@@ -287,7 +305,7 @@ func luaToolsPostJSON(endpoint string, payload any, apiKey string, out any) (int
 		return resp.StatusCode, fmt.Errorf("reading response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return resp.StatusCode, &luaToolsHTTPError{StatusCode: resp.StatusCode, Message: luaToolsErrorMessage(response)}
 	}
 	if out != nil && len(response) > 0 {
 		if err := json.Unmarshal(response, out); err != nil {
@@ -295,4 +313,35 @@ func luaToolsPostJSON(endpoint string, payload any, apiKey string, out any) (int
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+func luaToolsErrorDetail(err error) string {
+	var httpErr *luaToolsHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Message
+	}
+	return ""
+}
+
+func luaToolsErrorMessage(response []byte) string {
+	var fields map[string]any
+	if err := json.Unmarshal(response, &fields); err == nil {
+		for _, key := range []string{"msg", "message", "error_description", "error", "error_code"} {
+			if value, ok := fields[key].(string); ok {
+				if message := strings.TrimSpace(value); message != "" {
+					return truncateLuaToolsMessage(message)
+				}
+			}
+		}
+	}
+	return truncateLuaToolsMessage(strings.TrimSpace(string(response)))
+}
+
+func truncateLuaToolsMessage(message string) string {
+	const limit = 300
+	message = strings.Join(strings.Fields(message), " ")
+	if len(message) > limit {
+		return message[:limit] + "..."
+	}
+	return message
 }

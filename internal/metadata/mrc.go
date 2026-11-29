@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,25 +41,52 @@ func FetchMRC(manifestID string) (string, error) {
 		return "", fmt.Errorf("invalid manifest ID %q", manifestID)
 	}
 
-	failures := make([]string, 0, len(mrcEndpoints))
-	for _, endpoint := range mrcEndpoints {
-		body, err := fetchMRCEndpoint(endpoint, manifestID)
-		if err != nil {
-			failures = append(failures, err.Error())
-			continue
-		}
-		code := parseMRC(body)
-		if code != "" && code != manifestID {
-			return code, nil
-		}
-		failures = append(failures, "no usable code")
+	type mrcResult struct {
+		index int
+		code  string
+		err   error
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resultsCh := make(chan mrcResult, len(mrcEndpoints))
+	for index, endpoint := range mrcEndpoints {
+		go func(index int, endpoint mrcEndpoint) {
+			body, err := fetchMRCEndpoint(ctx, endpoint, manifestID)
+			code := ""
+			if err == nil {
+				code = parseMRC(body)
+				if code == manifestID {
+					code = ""
+				}
+			}
+			resultsCh <- mrcResult{index: index, code: code, err: err}
+		}(index, endpoint)
+	}
+
+	results := make([]mrcResult, len(mrcEndpoints))
+	for range mrcEndpoints {
+		result := <-resultsCh
+		results[result.index] = result
+		if result.code != "" {
+			cancel()
+			return result.code, nil
+		}
+	}
+
+	failures := make([]string, len(mrcEndpoints))
+	for index, result := range results {
+		if result.err != nil {
+			failures[index] = result.err.Error()
+		} else {
+			failures[index] = "no usable code"
+		}
+	}
 	return "", fmt.Errorf("MRC lookup failed for manifest %s: %s", manifestID, strings.Join(failures, "; "))
 }
 
-func fetchMRCEndpoint(endpoint mrcEndpoint, manifestID string) (string, error) {
-	req, err := http.NewRequest(http.MethodGet, endpoint.url+manifestID, nil)
+func fetchMRCEndpoint(ctx context.Context, endpoint mrcEndpoint, manifestID string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.url+manifestID, nil)
 	if err != nil {
 		return "", fmt.Errorf("build request: %w", err)
 	}

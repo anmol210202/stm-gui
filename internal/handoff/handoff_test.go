@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -560,6 +561,124 @@ func TestPerformHandoffBlocksInstallWhenAssuranceFails(t *testing.T) {
 	}
 	if res.AchievementSkips[621] != "no Steam achievement schema" {
 		t.Fatalf("expected achievement skips in handoff result, got %+v", res.AchievementSkips)
+	}
+}
+
+func TestResolveMRCIDsRunsLookupsConcurrently(t *testing.T) {
+	oldFetchMRC := fetchMRC
+	t.Cleanup(func() { fetchMRC = oldFetchMRC })
+
+	var calls atomic.Int64
+	release := make(chan struct{})
+	fetchMRC = func(manifestID string) (string, error) {
+		if calls.Add(1) == 2 {
+			close(release)
+		}
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+			t.Error("MRC lookups did not overlap")
+		}
+		return "1234567890" + manifestID[len(manifestID)-1:], nil
+	}
+
+	resolved := resolveMRCIDs(map[int]string{1: "manifest-a", 2: "manifest-b"}, nil)
+	if len(resolved) != 2 {
+		t.Fatalf("expected both MRCs to resolve, got %+v", resolved)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected two MRC lookups, got %d", calls.Load())
+	}
+}
+
+func TestResolveMRCIDsReusesKnownCodes(t *testing.T) {
+	oldFetchMRC := fetchMRC
+	t.Cleanup(func() { fetchMRC = oldFetchMRC })
+
+	var calls atomic.Int64
+	fetchMRC = func(manifestID string) (string, error) {
+		calls.Add(1)
+		return "fresh-" + manifestID, nil
+	}
+
+	known := map[string]string{
+		"manifest-a": "cached-a",
+		"manifest-b": "cached-b",
+	}
+	resolved := resolveMRCIDs(map[int]string{
+		1: "manifest-a",
+		2: "manifest-b",
+		3: "manifest-c",
+	}, known)
+
+	if calls.Load() != 1 {
+		t.Fatalf("expected one MRC lookup, got %d", calls.Load())
+	}
+	if resolved["manifest-a"] != "cached-a" || resolved["manifest-b"] != "cached-b" {
+		t.Fatalf("expected cached MRCs to be reused, got %+v", resolved)
+	}
+	if resolved["manifest-c"] != "fresh-manifest-c" {
+		t.Fatalf("expected fresh MRC for unknown manifest, got %q", resolved["manifest-c"])
+	}
+}
+
+func TestPerformHandoffOverlapsMetadataSources(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+	})
+
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	waitForPeer := func() {
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	fetchHubcapPackage = func(appID int, apiKey string) (*metadata.HubcapPackage, error) {
+		waitForPeer()
+		return &metadata.HubcapPackage{AppID: appID}, nil
+	}
+	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+		waitForPeer()
+		return &metadata.LuaToolsManifest{AppID: appID}, nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := PerformHandoff(HandoffOptions{AppID: 620, AppName: "Test", LibraryIndex: 0})
+		done <- err
+	}()
+
+	started := 0
+	timeout := time.After(2 * time.Second)
+	for started < 2 {
+		select {
+		case <-arrived:
+			started++
+		case <-timeout:
+			close(release)
+			t.Fatal("metadata sources did not run concurrently")
+		}
+	}
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
 	}
 }
 

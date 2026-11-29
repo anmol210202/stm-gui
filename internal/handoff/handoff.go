@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"stm/internal/appstate"
@@ -34,6 +35,43 @@ var (
 	acfSizeOnDiskRe      = regexp.MustCompile(`"SizeOnDisk"\s+"(\d+)"`)
 	acfBytesToDownloadRe = regexp.MustCompile(`"BytesToDownload"\s+"(\d+)"`)
 )
+
+type phaseTimer struct {
+	file *os.File
+	last time.Time
+}
+
+type luaMetadataResult struct {
+	warning string
+	opts    *HandoffOptions
+}
+
+func newPhaseTimer() *phaseTimer {
+	if os.Getenv("STM_HANDOFF_TIMING") == "" {
+		return nil
+	}
+	file, err := os.OpenFile(filepath.Join(os.TempDir(), "stm-handoff-timing.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil
+	}
+	return &phaseTimer{file: file, last: time.Now()}
+}
+
+func (t *phaseTimer) mark(name string) {
+	if t == nil || t.file == nil {
+		return
+	}
+	now := time.Now()
+	_, _ = fmt.Fprintf(t.file, "%s %-24s %s\n", now.Format(time.RFC3339Nano), name, now.Sub(t.last).Round(time.Millisecond))
+	t.last = now
+}
+
+func (t *phaseTimer) close() {
+	if t == nil || t.file == nil {
+		return
+	}
+	_ = t.file.Close()
+}
 
 // HandoffOptions configures the handoff operation for an application.
 type HandoffOptions struct {
@@ -114,6 +152,10 @@ func ResolveConfigFile(customPath ...string) (string, error) {
 
 // PerformHandoff registers a game in SLSsteam, caches depot metadata locally, and triggers native install if requested.
 func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
+	timer := newPhaseTimer()
+	defer timer.close()
+	timer.mark("start")
+
 	if opts.AppID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", opts.AppID)
 	}
@@ -129,19 +171,35 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 
 	CleanZeroDepotACF(opts.AppID)
+	timer.mark("clean stale ACFs")
 
 	cfgPath, err := ResolveConfigFile(opts.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
+	timer.mark("resolve config")
 
 	deployedPlugins, err := deployNativePlugins()
 	if err != nil {
 		return nil, fmt.Errorf("failed deploying native download plugins: %w", err)
 	}
+	timer.mark("deploy plugins")
+
+	luaOpts := cloneHandoffOptions(&opts)
+	luaCh := make(chan luaMetadataResult, 1)
+	go func() {
+		luaCh <- luaMetadataResult{
+			warning: resolveLuaToolsMetadata(luaOpts),
+			opts:    luaOpts,
+		}
+	}()
 
 	manifestsSeeded, hubcapStatus := resolveDepotMetadata(&opts)
-	metadataWarning := resolveLuaToolsMetadata(&opts)
+	timer.mark("depot metadata")
+	luaResult := <-luaCh
+	mergeHandoffOptions(&opts, luaResult.opts)
+	metadataWarning := luaResult.warning
+	timer.mark("lua.tools metadata")
 
 	content, err := os.ReadFile(cfgPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -165,6 +223,10 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 	mgr.SyncUnlockedAppIDs()
 
+	knownMRCs := mgr.GetMapEntries("MRCIds")
+	mrcCh := make(chan map[string]string, 1)
+	go func() { mrcCh <- resolveMRCIDs(opts.ManifestIDs, knownMRCs) }()
+
 	for depotID, keyHex := range opts.DepotKeys {
 		if depotID <= 0 || !validDepotKey(keyHex) {
 			continue
@@ -185,24 +247,16 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		}
 	}
 
-	mrcs := resolveMRCIDs(opts.ManifestIDs)
-	manifestIDs := make([]string, 0, len(mrcs))
-	for manifestID := range mrcs {
-		manifestIDs = append(manifestIDs, manifestID)
-	}
-	sort.Strings(manifestIDs)
-	for _, manifestID := range manifestIDs {
-		mgr.SetMapEntry("MRCIds", manifestID, mrcs[manifestID])
-	}
-
 	keysAdded, manifestsAdded, err := saveDepotMetadata(opts.AppID, opts.AppName, opts.DepotKeys, opts.ManifestIDs)
 	if err != nil {
 		return nil, err
 	}
+	timer.mark("save depot metadata")
 
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
 		return nil, fmt.Errorf("failed saving SLSsteam config: %w", err)
 	}
+	timer.mark("save config")
 
 	unlockedIDs := []int{opts.AppID}
 	for _, dlcID := range opts.DLCAppIDs {
@@ -213,11 +267,37 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	if err := appstate.MarkUnlocked(unlockedIDs...); err != nil {
 		return nil, fmt.Errorf("failed recording unlocked apps: %w", err)
 	}
+	timer.mark("save app state")
 
-	achievementStatus := ensureAchievements(opts.AppID, opts.DLCAppIDs)
+	achCh := make(chan assurance.AchievementStatus, 1)
+	go func() { achCh <- ensureAchievements(opts.AppID, opts.DLCAppIDs) }()
+	var saveCh chan assurance.SaveStatus
+	if opts.AutoInstall {
+		saveCh = make(chan assurance.SaveStatus, 1)
+		go func() { saveCh <- checkSaves() }()
+	}
+
+	mrcs := <-mrcCh
+	timer.mark("MRC lookups")
+	manifestIDs := make([]string, 0, len(mrcs))
+	for manifestID := range mrcs {
+		manifestIDs = append(manifestIDs, manifestID)
+	}
+	sort.Strings(manifestIDs)
+	for _, manifestID := range manifestIDs {
+		mgr.SetMapEntry("MRCIds", manifestID, mrcs[manifestID])
+	}
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		return nil, fmt.Errorf("failed saving SLSsteam MRC config: %w", err)
+	}
+	timer.mark("save MRC config")
+
+	achievementStatus := <-achCh
+	timer.mark("achievements")
 	saveStatus := assurance.SaveStatus{}
 	if opts.AutoInstall {
-		saveStatus = checkSaves()
+		saveStatus = <-saveCh
+		timer.mark("saves")
 	}
 
 	assuranceIssues := append([]string{}, achievementStatus.Issues...)
@@ -236,6 +316,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		pipeSent = (err == nil)
 		slsapi.RetrySendCommandAsync(fmt.Sprintf("install|%d|%d", opts.AppID, libraryIdx), 6, 2*time.Second)
 	}
+	timer.mark("pipe handoff")
 
 	return &HandoffResult{
 		AppID:             opts.AppID,
@@ -345,7 +426,7 @@ func resolveLuaToolsMetadata(opts *HandoffOptions) string {
 	return ""
 }
 
-func resolveMRCIDs(manifestIDs map[int]string) map[string]string {
+func resolveMRCIDs(manifestIDs map[int]string, known map[string]string) map[string]string {
 	resolved := make(map[string]string)
 	seen := make(map[string]bool)
 	manifests := make([]string, 0, len(manifestIDs))
@@ -356,17 +437,46 @@ func resolveMRCIDs(manifestIDs map[int]string) map[string]string {
 			continue
 		}
 		seen[manifestID] = true
+		if code := strings.TrimSpace(known[manifestID]); code != "" && code != manifestID {
+			resolved[manifestID] = code
+			continue
+		}
 		manifests = append(manifests, manifestID)
 	}
 	sort.Strings(manifests)
 
-	for _, manifestID := range manifests {
-		code, err := fetchMRC(manifestID)
-		if err != nil || code == "" {
-			continue
-		}
-		resolved[manifestID] = code
+	const maxWorkers = 4
+	workers := maxWorkers
+	if len(manifests) < workers {
+		workers = len(manifests)
 	}
+	if workers == 0 {
+		return resolved
+	}
+
+	jobs := make(chan string)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for manifestID := range jobs {
+				code, err := fetchMRC(manifestID)
+				if err != nil || code == "" {
+					continue
+				}
+				mu.Lock()
+				resolved[manifestID] = code
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, manifestID := range manifests {
+		jobs <- manifestID
+	}
+	close(jobs)
+	wg.Wait()
 	return resolved
 }
 
@@ -807,6 +917,42 @@ func mergeDepotMetadata(keys, manifests, foundKeys, foundManifests map[int]strin
 	for depotID, manifestID := range foundManifests {
 		if manifests[depotID] == "" && manifestID != "" {
 			manifests[depotID] = manifestID
+		}
+	}
+}
+
+func cloneIntStringMap(src map[int]string) map[int]string {
+	clone := make(map[int]string, len(src))
+	for key, value := range src {
+		clone[key] = value
+	}
+	return clone
+}
+
+func cloneHandoffOptions(opts *HandoffOptions) *HandoffOptions {
+	clone := *opts
+	clone.DLCAppIDs = append([]int(nil), opts.DLCAppIDs...)
+	clone.DepotKeys = cloneIntStringMap(opts.DepotKeys)
+	clone.ManifestIDs = cloneIntStringMap(opts.ManifestIDs)
+	clone.AppTokens = cloneIntStringMap(opts.AppTokens)
+	return &clone
+}
+
+func mergeHandoffOptions(dst, src *HandoffOptions) {
+	mergeDepotMetadata(dst.DepotKeys, dst.ManifestIDs, src.DepotKeys, src.ManifestIDs)
+	for appID, token := range src.AppTokens {
+		if dst.AppTokens[appID] == "" {
+			dst.AppTokens[appID] = token
+		}
+	}
+	known := make(map[int]bool, len(dst.DLCAppIDs))
+	for _, appID := range dst.DLCAppIDs {
+		known[appID] = true
+	}
+	for _, appID := range src.DLCAppIDs {
+		if !known[appID] {
+			known[appID] = true
+			dst.DLCAppIDs = append(dst.DLCAppIDs, appID)
 		}
 	}
 }

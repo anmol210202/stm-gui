@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -380,8 +382,11 @@ func TestTUISearchDoneMsg(t *testing.T) {
 
 	m := initialModel()
 	m.activeTab = tabSearch
+	m.searchPending = true
+	m.searchSeq = 1
 
 	msg := searchDoneMsg{
+		seq: 1,
 		items: []metadata.SearchItem{
 			{AppID: 620, Name: "Portal 2", Price: "$9.99"},
 			{AppID: 440, Name: "Team Fortress 2", Price: "Free"},
@@ -397,6 +402,75 @@ func TestTUISearchDoneMsg(t *testing.T) {
 	view := updated.View()
 	if !strings.Contains(view, "Portal 2") || !strings.Contains(view, "Team Fortress 2") {
 		t.Fatalf("expected view to contain search results, got:\n%s", view)
+	}
+	if updated.searchPending {
+		t.Fatal("expected search pending flag to clear")
+	}
+}
+
+func TestTUISearchFixedViewportAndScrolling(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	m.searchPending = true
+	m.searchSeq = 1
+
+	items := make([]metadata.SearchItem, 0, 30)
+	for i := 1; i <= 30; i++ {
+		items = append(items, metadata.SearchItem{AppID: 1000 + i, Name: fmt.Sprintf("Test Game %d", i)})
+	}
+	refreshed, _ := m.Update(searchDoneMsg{seq: 1, items: items})
+	m = refreshed.(model)
+
+	view := m.View()
+	if !strings.Contains(view, "▼") || !strings.Contains(view, "more below") {
+		t.Fatalf("expected down indicator in search box, got:\n%s", view)
+	}
+	if !strings.Contains(view, "1001") {
+		t.Fatal("expected first search result in visible window")
+	}
+	if strings.Contains(view, "1030") {
+		t.Fatal("expected last search result NOT to be rendered in initial window")
+	}
+
+	for i := 0; i < 15; i++ {
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = next.(model)
+	}
+	if m.selectedSrcIdx != 15 {
+		t.Fatalf("expected selectedSrcIdx 15, got %d", m.selectedSrcIdx)
+	}
+	if m.srcScrollOffset == 0 {
+		t.Fatal("expected search scroll offset to advance")
+	}
+	viewScrolled := m.View()
+	if !strings.Contains(viewScrolled, "▲") || !strings.Contains(viewScrolled, "more above") {
+		t.Fatalf("expected up indicator after scrolling search results, got:\n%s", viewScrolled)
+	}
+}
+
+func TestTUISearchDoubleEnterIgnoredWhilePending(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	m.searchInput.Focus()
+	m.searchInput.SetValue("Portal 2")
+
+	first, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = first.(model)
+	if cmd == nil || !m.searchPending || !m.loading {
+		t.Fatal("expected first Enter to start a search")
+	}
+
+	second, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	updated := second.(model)
+	if cmd != nil {
+		t.Fatal("expected second Enter to be ignored while search is pending")
+	}
+	if updated.searchSeq != m.searchSeq || !updated.searchPending {
+		t.Fatalf("second Enter changed search state: seq=%d pending=%v", updated.searchSeq, updated.searchPending)
 	}
 }
 
@@ -723,7 +797,9 @@ func TestTUISearchSelectionOutOfRangeDoesNotPanic(t *testing.T) {
 
 	m := initialModel()
 	m.activeTab = tabSearch
-	results, _ := m.Update(searchDoneMsg{items: []metadata.SearchItem{{AppID: 620, Name: "Portal 2"}}})
+	m.searchPending = true
+	m.searchSeq = 1
+	results, _ := m.Update(searchDoneMsg{seq: 1, items: []metadata.SearchItem{{AppID: 620, Name: "Portal 2"}}})
 	m = results.(model)
 	m.selectedSrcIdx = 10
 
@@ -790,6 +866,104 @@ func TestTUISettingsInputFocusDoesNotLeakAcrossTabs(t *testing.T) {
 	}
 	if strings.Contains(updated.View(), "Paste Hubcap API key") {
 		t.Fatalf("settings input prompt must not leak into another tab")
+	}
+}
+
+func TestTUICacheRefreshKeyStartsRefresh(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	m.hubcapKey = "test_key"
+
+	next, cmd := m.Update(runeKey('C'))
+	updated := next.(model)
+	if cmd == nil {
+		t.Fatal("expected cache refresh command")
+	}
+	if !updated.loading {
+		t.Fatal("expected loading state during cache refresh")
+	}
+	if !strings.Contains(updated.statusMsg, "Refreshing") {
+		t.Fatalf("expected refresh status, got %q", updated.statusMsg)
+	}
+}
+
+func TestTUICacheRefreshCmdClearsAndFetchesCaches(t *testing.T) {
+	tmp := setupTUITestEnv(t)
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	cacheDir := filepath.Join(tmp, ".local", "state", "stm", "cache")
+	hubcapDir := filepath.Join(cacheDir, "hubcap")
+	luatoolsDir := filepath.Join(cacheDir, "luatools")
+	for _, dir := range []string{hubcapDir, luatoolsDir} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(hubcapDir, "620-0123456789abcdef.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(luatoolsDir, "620.lua"), []byte("addappid(620)"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldHubcap := refreshHubcapPackage
+	oldLuaTools := refreshLuaToolsManifest
+	t.Cleanup(func() {
+		refreshHubcapPackage = oldHubcap
+		refreshLuaToolsManifest = oldLuaTools
+	})
+
+	var hubcapCalls []int
+	var luaToolsCalls []int
+	refreshHubcapPackage = func(appID int, key string) (*metadata.HubcapPackage, error) {
+		hubcapCalls = append(hubcapCalls, appID)
+		return &metadata.HubcapPackage{}, nil
+	}
+	refreshLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+		luaToolsCalls = append(luaToolsCalls, appID)
+		return &metadata.LuaToolsManifest{}, nil
+	}
+
+	msg := refreshMetadataCacheCmd([]int{620, 620}, "test_key")().(cacheRefreshDoneMsg)
+	if msg.apps != 1 {
+		t.Fatalf("expected one unique app, got %d", msg.apps)
+	}
+	if msg.hubcap != 1 || msg.luaTools != 1 {
+		t.Fatalf("unexpected refresh counts: hubcap=%d lua.tools=%d", msg.hubcap, msg.luaTools)
+	}
+	if len(hubcapCalls) != 1 || hubcapCalls[0] != 620 {
+		t.Fatalf("unexpected Hubcap calls: %v", hubcapCalls)
+	}
+	if len(luaToolsCalls) != 1 || luaToolsCalls[0] != 620 {
+		t.Fatalf("unexpected lua.tools calls: %v", luaToolsCalls)
+	}
+	for _, dir := range []string{hubcapDir, luatoolsDir} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("expected cache dir %s to be cleared, got %v", dir, err)
+		}
+	}
+}
+
+func TestTUICacheRefreshDoneMsgUpdatesStatus(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.loading = true
+	next, _ := m.Update(cacheRefreshDoneMsg{
+		apps:            2,
+		hubcap:          1,
+		luaTools:        2,
+		hubcapEnabled:   true,
+		luaToolsEnabled: true,
+	})
+	updated := next.(model)
+	if updated.loading {
+		t.Fatal("expected loading to clear after cache refresh")
+	}
+	if !strings.Contains(updated.statusMsg, "Cache refreshed for 2 apps") {
+		t.Fatalf("unexpected cache refresh status: %q", updated.statusMsg)
 	}
 }
 

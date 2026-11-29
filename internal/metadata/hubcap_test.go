@@ -3,16 +3,21 @@ package metadata
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFetchHubcapPackage(t *testing.T) {
 	const keyHex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	t.Setenv("HOME", t.TempDir())
 
+	requests := 0
 	var archive bytes.Buffer
 	zw := zip.NewWriter(&archive)
 	lua, err := zw.Create("620.lua")
@@ -34,6 +39,7 @@ func TestFetchHubcapPackage(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
 		if r.Header.Get("Authorization") != "Bearer test_key" {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
@@ -73,9 +79,21 @@ func TestFetchHubcapPackage(t *testing.T) {
 	if got := string(pkg.ManifestFiles[621]); got != "manifest-bytes" {
 		t.Fatalf("unexpected manifest bytes: %q", got)
 	}
+
+	cached, err := FetchHubcapPackage(620, "test_key")
+	if err != nil {
+		t.Fatalf("cached FetchHubcapPackage failed: %v", err)
+	}
+	if cached.ManifestIDs[621] != "1234567890" || string(cached.ManifestFiles[621]) != "manifest-bytes" {
+		t.Fatalf("unexpected cached package: %+v", cached)
+	}
+	if requests != 2 {
+		t.Fatalf("expected cache to avoid a second Hubcap round trip, got %d requests", requests)
+	}
 }
 
 func TestFetchHubcapPackageSkipsMissingManifest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -108,8 +126,61 @@ func TestFetchHubcapPackageSkipsMissingManifest(t *testing.T) {
 	}
 }
 
+func TestFetchHubcapPackageRefetchesStaleCache(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, `{"status":"unavailable","manifest_file_exists":false}`)
+	}))
+	defer server.Close()
+
+	origBase := HubcapBaseURL
+	origClient := httpClient
+	t.Cleanup(func() {
+		HubcapBaseURL = origBase
+		httpClient = origClient
+	})
+	HubcapBaseURL = server.URL + "/api/v1"
+	httpClient = server.Client()
+
+	if _, err := FetchHubcapPackage(620, "test_key"); err != nil {
+		t.Fatalf("FetchHubcapPackage failed: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("expected one initial request, got %d", requests)
+	}
+
+	cachePath := hubcapCachePath(620, "test_key")
+	data, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry hubcapCacheEntry
+	if err := json.Unmarshal(data, &entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.FetchedAt = time.Now().Add(-48 * time.Hour).Unix()
+	data, err = json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := FetchHubcapPackage(620, "test_key"); err != nil {
+		t.Fatalf("cached FetchHubcapPackage failed: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("expected stale cache to trigger a refetch, got %d requests", requests)
+	}
+}
+
 func TestHubcapKeyNeverAppearsInErrors(t *testing.T) {
 	const key = "smm_supersecretkey"
+	t.Setenv("HOME", t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 	}))

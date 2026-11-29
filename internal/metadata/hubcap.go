@@ -3,14 +3,19 @@ package metadata
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // HubcapBaseURL is the official HubcapDB API endpoint.
@@ -31,6 +36,15 @@ type HubcapPackage struct {
 
 var hubcapManifestFileRe = regexp.MustCompile(`^(\d+)_(\d+)\.manifest$`)
 
+const hubcapCacheTTL = 24 * time.Hour
+
+type hubcapCacheEntry struct {
+	FetchedAt   int64  `json:"fetched_at"`
+	KeyHash     string `json:"key_hash"`
+	HasManifest bool   `json:"has_manifest"`
+	Archive     []byte `json:"archive,omitempty"`
+}
+
 func newHubcapPackage(appID int) *HubcapPackage {
 	return &HubcapPackage{
 		AppID:         appID,
@@ -38,6 +52,68 @@ func newHubcapPackage(appID int) *HubcapPackage {
 		ManifestIDs:   make(map[int]string),
 		ManifestFiles: make(map[int][]byte),
 	}
+}
+
+func hubcapKeyHash(key string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(key)))
+	return hex.EncodeToString(sum[:8])
+}
+
+func hubcapCachePath(appID int, key string) string {
+	return filepath.Join(cacheRoot(), "hubcap", fmt.Sprintf("%d-%s.json", appID, hubcapKeyHash(key)))
+}
+
+func loadHubcapCache(appID int, key string) (*HubcapPackage, bool) {
+	if os.Getenv("STM_HUBCAP_NO_CACHE") != "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(hubcapCachePath(appID, key))
+	if err != nil {
+		return nil, false
+	}
+	var entry hubcapCacheEntry
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return nil, false
+	}
+	if entry.KeyHash != hubcapKeyHash(key) {
+		return nil, false
+	}
+	age := time.Since(time.Unix(entry.FetchedAt, 0))
+	if age < 0 || age > hubcapCacheTTL {
+		return nil, false
+	}
+	if !entry.HasManifest {
+		return newHubcapPackage(appID), true
+	}
+	pkg, err := hubcapPackageFromArchive(appID, entry.Archive)
+	if err != nil {
+		return nil, false
+	}
+	return pkg, true
+}
+
+func saveHubcapCache(appID int, key string, hasManifest bool, archive []byte) {
+	entry := hubcapCacheEntry{
+		FetchedAt:   time.Now().Unix(),
+		KeyHash:     hubcapKeyHash(key),
+		HasManifest: hasManifest,
+		Archive:     archive,
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	path := hubcapCachePath(appID, key)
+	_ = os.MkdirAll(filepath.Dir(path), 0755)
+	_ = os.WriteFile(path, data, 0600)
+}
+
+func hubcapPackageFromArchive(appID int, archive []byte) (*HubcapPackage, error) {
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return nil, fmt.Errorf("failed reading Hubcap manifest archive: %w", err)
+	}
+	return parseHubcapArchive(appID, zr)
 }
 
 // FetchHubcapPackage loads depot keys, manifest IDs, and manifest files from HubcapDB.
@@ -48,6 +124,9 @@ func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
 	}
 	if key == "" {
 		return nil, fmt.Errorf("missing Hubcap API key")
+	}
+	if pkg, ok := loadHubcapCache(appID, key); ok {
+		return pkg, nil
 	}
 
 	statusURL := fmt.Sprintf("%s/status/%d", HubcapBaseURL, appID)
@@ -74,6 +153,7 @@ func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
 		return nil, fmt.Errorf("failed parsing Hubcap status: %w", err)
 	}
 	if !status.ManifestFileExists {
+		saveHubcapCache(appID, key, false, nil)
 		return newHubcapPackage(appID), nil
 	}
 
@@ -99,11 +179,12 @@ func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
 		return nil, fmt.Errorf("Hubcap manifest download returned HTTP %d", resp.StatusCode)
 	}
 
-	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	pkg, err := hubcapPackageFromArchive(appID, archive)
 	if err != nil {
-		return nil, fmt.Errorf("failed reading Hubcap manifest archive: %w", err)
+		return nil, err
 	}
-	return parseHubcapArchive(appID, zr)
+	saveHubcapCache(appID, key, true, archive)
+	return pkg, nil
 }
 
 func hubcapGet(endpoint, key string) (*http.Response, error) {

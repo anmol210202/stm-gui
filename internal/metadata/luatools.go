@@ -22,6 +22,7 @@ const (
 	luaToolsAuthURL    = "https://db.lua.tools/auth/v1/token?grant_type=refresh_token"
 	luaToolsAnonKey    = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpYXQiOjE3NzYwMzkzNzYsImV4cCI6MTg5MzQ1NjAwMCwicm9sZSI6ImFub24iLCJpc3MiOiJzdXBhYmFzZSJ9.f_-K38u3odjltP-g_67FVmG32Vg-_-k-lNBvIaVUVBM"
 	luaToolsAuthSource = "Luie"
+	luaToolsCacheTTL   = 24 * time.Hour
 )
 
 // LuaToolsManifest is metadata translated from a lua.tools unlock script into
@@ -71,6 +72,10 @@ func FetchLuaToolsManifest(appID int) (*LuaToolsManifest, error) {
 	if appID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", appID)
 	}
+	if data, ok := cachedLuaToolsManifest(appID); ok {
+		return parseLuaToolsManifest(appID, string(data)), nil
+	}
+
 	token, tokenErr := luaToolsToken()
 	var lastErr error
 	if tokenErr != nil {
@@ -120,8 +125,10 @@ func FetchLuaToolsManifest(appID int) (*LuaToolsManifest, error) {
 		return parseLuaToolsManifest(appID, string(data)), nil
 	}
 
-	if data, err := os.ReadFile(manifestCachePath(appID)); err == nil && len(data) > 0 {
-		return parseLuaToolsManifest(appID, string(data)), nil
+	if os.Getenv("STM_LUATOOLS_NO_CACHE") == "" {
+		if data, err := os.ReadFile(manifestCachePath(appID)); err == nil && len(data) > 0 {
+			return parseLuaToolsManifest(appID, string(data)), nil
+		}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("lua.tools metadata unavailable")
@@ -242,17 +249,33 @@ func luaToolsSessionPath() string {
 }
 
 func manifestCachePath(appID int) string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.Getenv("HOME")
-	}
-	return filepath.Join(home, ".local", "state", "stm", "cache", "luatools", strconv.Itoa(appID)+".lua")
+	return filepath.Join(cacheRoot(), "luatools", strconv.Itoa(appID)+".lua")
 }
 
 func saveManifestCache(appID int, data []byte) {
 	path := manifestCachePath(appID)
 	_ = os.MkdirAll(filepath.Dir(path), 0755)
 	_ = os.WriteFile(path, data, 0644)
+}
+
+func cachedLuaToolsManifest(appID int) ([]byte, bool) {
+	if os.Getenv("STM_LUATOOLS_NO_CACHE") != "" {
+		return nil, false
+	}
+	path := manifestCachePath(appID)
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return nil, false
+	}
+	age := time.Since(info.ModTime())
+	if age >= luaToolsCacheTTL {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	return data, true
 }
 
 func fetchCommunityManifest(appID int) ([]byte, error) {
@@ -262,7 +285,9 @@ func fetchCommunityManifest(appID int) ([]byte, error) {
 		return nil, err
 	}
 
-	resp, err := luaToolsHTTPClient.Do(req)
+	client := *luaToolsHTTPClient
+	client.Timeout = 5 * time.Second
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("community manifest request failed: %w", err)
 	}

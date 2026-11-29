@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,5 +133,58 @@ func TestLuaToolsCodeLoginRedeemsAndVerifies(t *testing.T) {
 
 	if _, err := SignInLuaToolsWithCode("bad"); err == nil {
 		t.Fatal("expected malformed connect code to fail")
+	}
+}
+
+func TestLuaToolsCodeLoginAcceptsAnySixCharacters(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), ".config"))
+
+	oldRedeem := luaToolsCodeRedeemEndpoint
+	oldVerify := luaToolsVerifyEndpoint
+	t.Cleanup(func() {
+		luaToolsCodeRedeemEndpoint = oldRedeem
+		luaToolsVerifyEndpoint = oldVerify
+	})
+
+	redeem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode redeem request: %v", err)
+		}
+		if body["code"] != "A1-B2#" {
+			t.Errorf("unexpected redeem code: %q", body["code"])
+		}
+		_, _ = io.WriteString(w, `{"token":"magic-token"}`)
+	}))
+	defer redeem.Close()
+	verify := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"access_token":"code-access","refresh_token":"code-refresh","expires_in":1800}`)
+	}))
+	defer verify.Close()
+	luaToolsCodeRedeemEndpoint = redeem.URL
+	luaToolsVerifyEndpoint = verify.URL
+
+	if _, err := SignInLuaToolsWithCode("a1-b2#"); err != nil {
+		t.Fatalf("sign in with six-character code: %v", err)
+	}
+}
+
+func TestLuaToolsCodeLoginSurfacesRedeemError(t *testing.T) {
+	oldRedeem := luaToolsCodeRedeemEndpoint
+	t.Cleanup(func() { luaToolsCodeRedeemEndpoint = oldRedeem })
+
+	redeem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"Invalid code"}`)
+	}))
+	defer redeem.Close()
+	luaToolsCodeRedeemEndpoint = redeem.URL
+
+	_, err := SignInLuaToolsWithCode("AAAAAA")
+	if err == nil {
+		t.Fatal("expected redeem error")
+	}
+	if !strings.Contains(err.Error(), "Invalid code") {
+		t.Fatalf("expected redeem detail in error, got %q", err)
 	}
 }

@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -114,6 +115,133 @@ func TestFetchLuaToolsManifestRetriesAndCaches(t *testing.T) {
 	}
 	if manifest.DepotKeys[620] != key {
 		t.Fatalf("unexpected cached manifest: %+v", manifest)
+	}
+}
+
+func TestFetchLuaToolsManifestUsesCacheBeforeNetwork(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LUATOOLS_TOKEN", "")
+
+	oldClient := luaToolsHTTPClient
+	t.Cleanup(func() { luaToolsHTTPClient = oldClient })
+
+	key := strings.Repeat("d", 64)
+	script := `addappid(620, 1, "` + key + `")`
+	if err := os.MkdirAll(filepath.Dir(manifestCachePath(620)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestCachePath(620), []byte(script), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	luaToolsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return nil, fmt.Errorf("network should not be used")
+	})}
+
+	manifest, err := FetchLuaToolsManifest(620)
+	if err != nil {
+		t.Fatalf("FetchLuaToolsManifest failed: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("expected cached manifest without network calls, got %d", calls)
+	}
+	if manifest.DepotKeys[620] != key {
+		t.Fatalf("unexpected cached manifest: %+v", manifest)
+	}
+}
+
+func TestFetchLuaToolsManifestRefetchesStaleCache(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	oldClient := luaToolsHTTPClient
+	oldSleep := luaToolsSleep
+	t.Cleanup(func() {
+		luaToolsHTTPClient = oldClient
+		luaToolsSleep = oldSleep
+	})
+	luaToolsSleep = func(time.Duration) {}
+
+	oldKey := strings.Repeat("a", 64)
+	newKey := strings.Repeat("b", 64)
+	path := manifestCachePath(620)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`addappid(620, 1, "`+oldKey+`")`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	luaToolsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Host != "lua.tools" {
+			return nil, fmt.Errorf("unexpected request to %s", req.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`addappid(620, 1, "` + newKey + `")`)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+
+	manifest, err := FetchLuaToolsManifest(620)
+	if err != nil {
+		t.Fatalf("FetchLuaToolsManifest failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected stale cache to trigger one refetch, got %d calls", calls)
+	}
+	if manifest.DepotKeys[620] != newKey {
+		t.Fatalf("expected refreshed manifest, got %q", manifest.DepotKeys[620])
+	}
+}
+
+func TestFetchLuaToolsManifestNoCacheBypass(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LUATOOLS_TOKEN", "token")
+	t.Setenv("STM_LUATOOLS_NO_CACHE", "1")
+
+	oldClient := luaToolsHTTPClient
+	t.Cleanup(func() { luaToolsHTTPClient = oldClient })
+
+	oldKey := strings.Repeat("a", 64)
+	newKey := strings.Repeat("c", 64)
+	path := manifestCachePath(620)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`addappid(620, 1, "`+oldKey+`")`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	luaToolsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`addappid(620, 1, "` + newKey + `")`)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+
+	manifest, err := FetchLuaToolsManifest(620)
+	if err != nil {
+		t.Fatalf("FetchLuaToolsManifest failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected cache bypass to fetch, got %d calls", calls)
+	}
+	if manifest.DepotKeys[620] != newKey {
+		t.Fatalf("expected refreshed manifest, got %q", manifest.DepotKeys[620])
 	}
 }
 
