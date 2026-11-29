@@ -83,7 +83,7 @@ If something looks off, do not guess. Start with `stm doctor`, then read [MANUAL
 | `stm list` | List games unlocked by STM/SLSsteam |
 | `stm verify <appid>` | Verify install, saves, and achievements for an app |
 | `stm config get\|set\|unset <key> [value]` | Manage local settings such as API keys |
-| `stm cloud status\|list\|sync` | Inspect and sync CloudRedirect saves |
+| `stm cloud status\|list\|auth\|sync` | Inspect, authenticate, and sync CloudRedirect saves |
 | `stm cheevo generate [AppID\|--all]` | Generate achievement schemas; `stm cheevo set-key <key>` configures the Steam Web API key |
 | `stm drm check\|unpack\|restore <AppID\|path>` | Detect, unpack, or restore SteamStub DRM handling |
 | `stm report [--copy\|--logs [count]]` | Generate a sanitized support report or print the log tail |

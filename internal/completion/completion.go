@@ -144,7 +144,7 @@ _stm() {
                 'list:List unlocked games'
                 'verify:Verify install, saves and achievements for an app'
                 'config:View or set API keys and configuration'
-                'cloud:Inspect and sync CloudRedirect saves'
+                'cloud:Manage CloudRedirect saves'
                 'doctor:Check hooks, API pipe and ELF architecture'
                 'install:Deploy AceSLS/SLSsteam and CloudRedirect'
                 'cheevo:Generate achievement schemas (SLS-AH)'
@@ -165,7 +165,7 @@ _stm() {
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]'
                     ;;
                 cloud)
-                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'sync[Sync cloud saves]' 'help[Show cloud usage]'
+                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'sync[Sync cloud saves]' 'help[Show cloud usage]'
                     _arguments '--all[Sync all cloud saves]' '--account[Override CloudRedirect account ID]:account:'
                     ;;
                 completion)
@@ -252,7 +252,7 @@ complete -c stm -n "__fish_use_subcommand" -a remove -d "Remove an unlocked game
 complete -c stm -n "__fish_use_subcommand" -a list -d "List unlocked games"
 complete -c stm -n "__fish_use_subcommand" -a verify -d "Verify install, saves and achievements"
 complete -c stm -n "__fish_use_subcommand" -a config -d "View or set API keys"
-complete -c stm -n "__fish_use_subcommand" -a cloud -d "Inspect and sync CloudRedirect saves"
+complete -c stm -n "__fish_use_subcommand" -a cloud -d "Manage CloudRedirect saves"
 complete -c stm -n "__fish_use_subcommand" -a doctor -d "Check hooks, API pipe and ELF architecture"
 complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
 complete -c stm -n "__fish_use_subcommand" -a cheevo -d "Generate achievement schemas (SLS-AH)"
@@ -266,7 +266,7 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list sync help"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth sync help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
 complete -c stm -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"

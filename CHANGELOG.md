@@ -2,6 +2,10 @@
 
 Notable changes to `stm`, newest first. Patch releases before v3.0.0 are visible in the git tags.
 
+## Unreleased
+
+Add `stm cloud auth <gdrive|onedrive>`. It performs the CloudRedirect OAuth flow directly from `stm`, writes the provider token file, and removes the dependency on the old in-game cloud menu for first-time cloud setup.
+
 ## v3.3.0 — Armada
 
 This patch release fixes DLC visibility in Steam. SLSsteam needs the parent-to-child DLC map under `DlcData:`; unlocking AppIDs alone grants licenses but does not populate Steam's DLC list. `stm add`, TUI installs, and `stm doctor --fix <appid>` now write that map from Steam Store and local appinfo metadata.

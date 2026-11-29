@@ -58,7 +58,7 @@ func printHelp() {
 		{"list", "List games currently unlocked in AceSLS/SLSsteam"},
 		{"verify", "Verify install, saves and achievements for an app"},
 		{"config", "View or set API keys and configuration"},
-		{"cloud", "Inspect and sync CloudRedirect saves (status/list/sync)"},
+		{"cloud", "Manage CloudRedirect saves (status/list/auth/sync)"},
 		{"doctor", "Check hooks and API pipe; --status shows state, --fix repairs"},
 		{"install", "Deploy AceSLS/SLSsteam and CloudRedirect"},
 		{"cheevo", "Generate achievement schemas & stats (powered by SLS-AH by niwia)"},
@@ -237,7 +237,7 @@ func showCloudApps() {
 	if !status.CLIInstalled {
 		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
 	} else if !status.Authenticated {
-		ui.Warn("Cloud provider is not authenticated; run the CloudRedirect CLI login first.")
+		ui.Warn("Cloud provider is not authenticated; run 'stm cloud auth <gdrive|onedrive>'.")
 	} else if len(status.Apps) == 0 {
 		ui.Info("No cloud save entries found for the current provider.")
 	} else {
@@ -245,6 +245,49 @@ func showCloudApps() {
 		for _, app := range status.Apps {
 			fmt.Printf("  %s%-10d %s%s\n", ui.Cyan, app.AppID, app.Name, ui.Reset)
 		}
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func runCloudLoginCommand(args []string) {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.Println("Usage: stm cloud auth <gdrive|onedrive>")
+		fmt.Println("  Opens the provider's OAuth page and stores a CloudRedirect refresh token.")
+		fmt.Println("  No Steam client or in-game menu is required.")
+		return
+	}
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		ui.Fail("Usage: stm cloud auth <gdrive|onedrive>")
+		os.Exit(1)
+	}
+
+	fmt.Println("Complete the sign-in in your browser. This can take up to five minutes.")
+	result, err := cloud.LoginWithDeps(args[0], cloud.LoginDeps{
+		OnAuthURL: func(authURL string) {
+			fmt.Println("If the browser does not open, paste this URL:")
+			fmt.Println(authURL)
+			fmt.Println()
+		},
+	})
+	if err != nil {
+		ui.Fail(fmt.Sprintf("CloudRedirect login failed: %v", err))
+		os.Exit(1)
+	}
+
+	ui.Header("CloudRedirect Login")
+	ui.Row("Provider", result.Provider)
+	ui.Row("Token File", result.TokenPath)
+	ui.Row("Browser Opened", strconv.FormatBool(result.BrowserOpened))
+	authenticated, _, authErr := cloud.GetAuthStatus(result.Provider)
+	if authErr != nil {
+		ui.Warn(fmt.Sprintf("Token written, but auth-status could not be checked: %v", authErr))
+	} else {
+		authValue := ui.Red + "NO" + ui.Reset
+		if authenticated {
+			authValue = ui.Green + "YES" + ui.Reset
+		}
+		ui.Row("Authenticated", authValue)
 	}
 	ui.Footer()
 	fmt.Println()
@@ -367,10 +410,13 @@ func runCloudCommand(args []string) {
 		showCloudApps()
 	case "sync", "pull":
 		runCloudSyncCommand(args[1:])
+	case "login", "auth":
+		runCloudLoginCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|sync> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|sync> [flags]")
 		fmt.Println("  status              Show provider, auth state, CLI path and app count")
 		fmt.Println("  list                List discovered cloud save entries")
+		fmt.Println("  auth <provider>     Sign in to gdrive or onedrive through the browser")
 		fmt.Println("  sync [AppID|--all]  Sync selected or all cloud saves")
 		fmt.Println("  --account ID        Override discovered CloudRedirect account ID")
 	default:

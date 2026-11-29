@@ -309,6 +309,27 @@ If `state.json` is missing or corrupt, `stm` treats the architecture as `unmanag
 
 The remote manifest normally comes from the GitLab raw URL. `STM_MANIFEST_URL` overrides it. A local manifest override under `~/.config/stm/manifest.json` is also honored.
 
+### CloudRedirect login
+
+`cloud_redirect_cli` checks authentication, lists saves, and syncs them. It does not perform the initial OAuth sign-in. Older setups used the Lumen Cloud Saves tab for that; `stm` now does it directly, so no Steam client, CEF overlay, or Lumen menu is needed.
+
+```bash
+stm cloud auth gdrive
+stm cloud auth onedrive
+```
+
+`stm` binds a loopback callback, generates a PKCE challenge, prints the authorization URL, opens the default browser, waits up to five minutes, exchanges the code for a refresh token, and writes `~/.config/CloudRedirect/tokens_<provider>.json` with mode `0600`. It also updates `provider` and `token_paths` in `~/.config/CloudRedirect/config.json` without dropping fields it does not own.
+
+If `xdg-open` cannot raise a browser, the URL is printed before the wait starts. Paste it into a browser on the same machine; the callback listener is local. OneDrive's registered client requires port `53682`, so that port must be free. Google Drive uses an available loopback port.
+
+Verify the result with:
+
+```bash
+stm cloud status
+```
+
+For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
+
 ### Saves, achievements, and the release gates
 
 This is the part people most often misread. Saves and achievements are not cosmetic here.
@@ -405,7 +426,7 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm list` | List managed/unlocked games |
 | `stm verify <appid>` | Hard install/save/achievement check |
 | `stm config get\|set\|unset ...` | Three supported keys only |
-| `stm cloud status\|list\|sync` | `cloud` alone means status |
+| `stm cloud status\|list\|auth\|sync` | Browser sign-in for `gdrive`/`onedrive`; `cloud` alone means status |
 | `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
 | `stm install [--64]` | Deploy AceSLS and managed launchers |
 | `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
