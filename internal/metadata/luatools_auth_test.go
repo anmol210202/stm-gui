@@ -14,10 +14,17 @@ import (
 	"stm/internal/config"
 )
 
-func TestLuaToolsPKCELoginExchangesCallbackCode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), ".config"))
+func isolateLuaToolsAuthState(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, ".local/share"))
 	t.Setenv("LUATOOLS_TOKEN", "")
+}
+
+func TestLuaToolsPKCELoginExchangesCallbackCode(t *testing.T) {
+	isolateLuaToolsAuthState(t)
 
 	oldEndpoint := luaToolsPKCEEndpoint
 	t.Cleanup(func() { luaToolsPKCEEndpoint = oldEndpoint })
@@ -78,9 +85,7 @@ func TestLuaToolsPKCELoginExchangesCallbackCode(t *testing.T) {
 }
 
 func TestLuaToolsCodeLoginRedeemsAndVerifies(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), ".config"))
-	t.Setenv("LUATOOLS_TOKEN", "")
+	isolateLuaToolsAuthState(t)
 
 	oldRedeem := luaToolsCodeRedeemEndpoint
 	oldVerify := luaToolsVerifyEndpoint
@@ -137,7 +142,7 @@ func TestLuaToolsCodeLoginRedeemsAndVerifies(t *testing.T) {
 }
 
 func TestLuaToolsCodeLoginAcceptsAnySixCharacters(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), ".config"))
+	isolateLuaToolsAuthState(t)
 
 	oldRedeem := luaToolsCodeRedeemEndpoint
 	oldVerify := luaToolsVerifyEndpoint
@@ -170,6 +175,7 @@ func TestLuaToolsCodeLoginAcceptsAnySixCharacters(t *testing.T) {
 }
 
 func TestLuaToolsCodeLoginSurfacesRedeemError(t *testing.T) {
+	isolateLuaToolsAuthState(t)
 	oldRedeem := luaToolsCodeRedeemEndpoint
 	t.Cleanup(func() { luaToolsCodeRedeemEndpoint = oldRedeem })
 
