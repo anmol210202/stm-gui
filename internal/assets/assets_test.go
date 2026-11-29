@@ -1,9 +1,13 @@
 package assets
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"stm/internal/config"
 )
 
 func TestExtractCloudRedirect64(t *testing.T) {
@@ -77,5 +81,32 @@ func TestExtractCloudRedirectAlwaysUses64Bit(t *testing.T) {
 	}
 	if header[4] != 2 {
 		t.Fatalf("expected ELF64 (EI_CLASS=2), got %d", header[4])
+	}
+}
+
+func TestEmbeddedCloudRedirectMatchesManifest(t *testing.T) {
+	manifest, err := config.LoadEmbeddedManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	component := manifest.Components["cloudredirect_64"]
+
+	cases := []struct {
+		name     string
+		data     func() ([]byte, error)
+		expected string
+	}{
+		{"so", func() ([]byte, error) { return GetEmbeddedCloudRedirect("x86_64") }, component.SoSHA256},
+		{"cli", func() ([]byte, error) { return GetEmbeddedCloudRedirectCLI("x86_64") }, component.CliSHA256},
+	}
+	for _, tc := range cases {
+		data, err := tc.data()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		sum := sha256.Sum256(data)
+		if got := hex.EncodeToString(sum[:]); got != tc.expected {
+			t.Errorf("%s sha256 = %s, want %s", tc.name, got, tc.expected)
+		}
 	}
 }

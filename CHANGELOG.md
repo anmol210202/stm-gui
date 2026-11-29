@@ -2,6 +2,14 @@
 
 Notable changes to `stm`, newest first. Patch releases before v3.0.0 are visible in the git tags.
 
+## v3.5.1 — Armada
+
+Replaces the moon-derived CloudRedirect fork with a clean x86-64 build based on the official PR #6 tree. Embedded hook and CLI binaries are rebuilt, pinned by SHA-256 in both manifests, and verified on download; stale remote CloudRedirect entries can no longer override the managed component. Cloud save commands now pass CloudRedirect's config root instead of its `storage/` subdirectory, with a longer timeout for slow provider listings.
+
+The Steam launcher strips `LD_PRELOAD` and `LD_AUDIT` before starting `stm launch-hook`. The hook execs `cloud_redirect_cli`, which dlopens the hook library; inheriting the preload loaded it twice and aborted with `free(): invalid size`, producing false "Cloud save sync failed" notifications. Config writes are skipped when unchanged, and the redundant per-game-launch SLSsteam config rewrite is removed. Configuration still runs once at hook startup and through install, `fix`, and `doctor --fix`.
+
+Cloud saves and achievement/stats sync remain separate. SLSsteam components are unchanged from v3.5.0.
+
 ## v3.5.0 — Armada
 
 This release hardens native installs and replaces timed metadata refreshes with lazy, per-AppID validation. Adds now refuse zero-depot or queued-only installs, clean stale ACF state after a failed download, and require a Steam restart when native plugins change. DLC IDs are merged from Steam Store, lua.tools, existing `DlcData`, and checked app IDs without reintroducing appinfo DLC discovery.

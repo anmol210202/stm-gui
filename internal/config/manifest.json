@@ -1,8 +1,8 @@
 {
   "schema_version": "2.0",
   "name": "stm-curated-manifest",
-  "updated_at": "2026-11-29",
-  "latest_stm_version": "v3.5.0",
+  "updated_at": "2026-11-30",
+  "latest_stm_version": "v3.5.1",
   "components": {
     "slsteam_64": {
       "version": "20261112130346",
@@ -13,11 +13,13 @@
       "sha256": "8df6c01793f09e5a857516b9f0c1e0beacfb996fb128d8eac6de6c58594afd36"
     },
     "cloudredirect_64": {
-      "version": "v2.6.x",
+      "version": "clean-20261130",
       "arch": "64",
-      "upstream": "stmproject/cloudredirect (third-party)",
+      "upstream": "crghofficial/cloudredirect (clean x86-64 tree)",
       "so_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/master/x86_64/cloud_redirect.so",
-      "cli_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/master/x86_64/cloud_redirect_cli"
+      "cli_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/master/x86_64/cloud_redirect_cli",
+      "so_sha256": "1654a601fa0cddd8f4f43ebe838fa297086e1bfb2a4e1148b81858eab975558d",
+      "cli_sha256": "1b7b5f831239eef78fe4f998fbdce0c1ace14d77e3fc0f0f84092680b5c94e25"
     }
   }
 }

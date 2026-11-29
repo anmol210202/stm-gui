@@ -73,10 +73,12 @@ for cand in "$HOME/.local/share/CloudRedirect/x86_64/cloud_redirect.so" \
 done
 
 # 5. Background notification hook; errors must not block Steam startup.
+# It execs cloud_redirect_cli, which dlopens the hook itself; inheriting
+# LD_PRELOAD here would load the library twice and corrupt the heap.
 if command -v stm >/dev/null 2>&1; then
-    stm launch-hook >/dev/null 2>&1 &
+    env -u LD_PRELOAD -u LD_AUDIT stm launch-hook >/dev/null 2>&1 &
 elif [ -x "$HOME/.local/bin/stm" ]; then
-    "$HOME/.local/bin/stm" launch-hook >/dev/null 2>&1 &
+    env -u LD_PRELOAD -u LD_AUDIT "$HOME/.local/bin/stm" launch-hook >/dev/null 2>&1 &
 fi
 
 # 6. Hand off to the official AceSLS wrapper, preserving all Steam arguments.

@@ -129,6 +129,9 @@ func TestLauncherScriptCloudRedirectInjection(t *testing.T) {
 	if !strings.Contains(LauncherScript, `export LD_PRELOAD="$cand${LD_PRELOAD:+:$LD_PRELOAD}"`) {
 		t.Error("launcher must inject cloud_redirect.so via LD_PRELOAD")
 	}
+	if n := strings.Count(LauncherScript, "env -u LD_PRELOAD -u LD_AUDIT"); n != 2 {
+		t.Errorf("both launch-hook branches must clear LD_PRELOAD/LD_AUDIT, got %d occurrences", n)
+	}
 	for _, preload := range []string{"extest", "libextest.so"} {
 		if strings.Contains(LauncherScript, preload) {
 			t.Errorf("launcher must not add unrelated %s preloads", preload)

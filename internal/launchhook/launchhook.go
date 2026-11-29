@@ -196,9 +196,6 @@ func WatchGameLaunches(sdir string, apiKey string, stopCh <-chan struct{}) {
 
 			state := m[2]
 			if strings.Contains(state, "App Running") {
-				if err := configureAllSLSConfigs(); err != nil {
-					reportError("SLSsteam config update failed", err)
-				}
 				last, seen := processedRecently[appID]
 				if !seen || time.Since(last) > 10*time.Second {
 					processedRecently[appID] = time.Now()

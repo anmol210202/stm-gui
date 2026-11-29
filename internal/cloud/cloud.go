@@ -15,7 +15,9 @@ import (
 	"stm/internal/metadata"
 )
 
-const longCommandTimeout = 60 * time.Second
+// Cloud provider listings can spend several seconds per curl retry, so the
+// one-minute ceiling made routine syncs fail on slower networks.
+const longCommandTimeout = 180 * time.Second
 
 // CloudConfig represents ~/.config/CloudRedirect/config.json configuration.
 type CloudConfig struct {
@@ -114,13 +116,18 @@ func ResolveCLIPath() string {
 	return candidates[0]
 }
 
-// ResolveStorageRoot returns the CloudRedirect local storage directory.
-func ResolveStorageRoot() string {
+// ResolveCloudRoot returns the CloudRedirect config root expected by cloud_redirect_cli.
+func ResolveCloudRoot() string {
 	home := os.Getenv("HOME")
 	if home == "" {
 		home = "."
 	}
-	return filepath.Join(home, ".config/CloudRedirect/storage")
+	return filepath.Join(home, ".config/CloudRedirect")
+}
+
+// ResolveStorageRoot returns the CloudRedirect local storage directory.
+func ResolveStorageRoot() string {
+	return filepath.Join(ResolveCloudRoot(), "storage")
 }
 
 // GetCloudConfig loads the configuration from ~/.config/CloudRedirect/config.json.
@@ -332,8 +339,7 @@ func SyncRemoteApp(appID int, accountID ...string) (*SyncResult, error) {
 		}
 	}
 
-	storageRoot := ResolveStorageRoot()
-	out, err := runCLI(longCommandTimeout, cli, "sync-remote-app", provider, acct, strconv.Itoa(appID), storageRoot)
+	out, err := runCLI(longCommandTimeout, cli, "sync-remote-app", provider, acct, strconv.Itoa(appID), ResolveCloudRoot())
 	rawJSON := ParseLastJSON(string(out))
 
 	name := metadata.ResolveAppName(appID)
@@ -480,7 +486,7 @@ func PublishLocalApp(appID int, accountID string) (*PublishResult, error) {
 		}
 	}
 
-	out, err := runCLI(longCommandTimeout, cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveStorageRoot())
+	out, err := runCLI(longCommandTimeout, cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveCloudRoot())
 	rawJSON := ParseLastJSON(string(out))
 
 	name := metadata.ResolveAppName(appID)

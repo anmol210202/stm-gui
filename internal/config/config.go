@@ -39,6 +39,8 @@ type Component struct {
 	FallbackURL string `json:"fallback_url,omitempty"`
 	SoURL       string `json:"so_url,omitempty"`
 	CliURL      string `json:"cli_url,omitempty"`
+	SoSHA256    string `json:"so_sha256,omitempty"`
+	CliSHA256   string `json:"cli_sha256,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
 }
 
@@ -190,6 +192,17 @@ func isAceSLSComponent(c Component) bool {
 	return strings.Contains(blob, "acesls")
 }
 
+func enforceCloudRedirectComponent(remote, embedded *Manifest) {
+	if remote == nil || embedded == nil || remote.Components == nil {
+		return
+	}
+	embeddedCR, ok := embedded.Components["cloudredirect_64"]
+	if !ok {
+		return
+	}
+	remote.Components["cloudredirect_64"] = embeddedCR
+}
+
 func parseVersionParts(version string) []int {
 	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
 	parts := strings.Split(version, ".")
@@ -288,6 +301,7 @@ func FetchLatestManifest() *Manifest {
 		return base
 	}
 	enforceAceSLSComponent(&remote, embedded)
+	enforceCloudRedirectComponent(&remote, embedded)
 	if !hasOverride {
 		return &remote
 	}

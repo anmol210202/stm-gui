@@ -526,7 +526,7 @@ func installCloudRedirect(home string, comp config.Component, targetArch string)
 
 	soOK := false
 	if comp.SoURL != "" {
-		if err := DownloadAndVerify(comp.SoURL, soPath, ""); err == nil {
+		if err := DownloadAndVerify(comp.SoURL, soPath, comp.SoSHA256); err == nil {
 			if class, err := steam.DetectElfClass(soPath); err == nil && class == 64 {
 				soOK = true
 			}
@@ -535,7 +535,7 @@ func installCloudRedirect(home string, comp config.Component, targetArch string)
 
 	cliOK := false
 	if comp.CliURL != "" {
-		if err := DownloadAndVerify(comp.CliURL, cliPath, ""); err == nil {
+		if err := DownloadAndVerify(comp.CliURL, cliPath, comp.CliSHA256); err == nil {
 			if class, err := steam.DetectElfClass(cliPath); err == nil && class == 64 {
 				cliOK = true
 			}
@@ -751,6 +751,11 @@ func ConfigureSLSsteamConfig(cfgFile string) error {
 	mgr.SetScalar("Plugins", "yes")
 	mgr.SetScalar("DisableUpdates", "yes")
 	mgr.SyncUnlockedAppIDs()
+
+	content := mgr.Serialize()
+	if string(data) == content {
+		return nil
+	}
 	return mgr.SaveWithBackup(cfgFile)
 }
 
@@ -778,6 +783,9 @@ func EnsureCloudRedirectConfig() error {
 	out, err := json.MarshalIndent(cfgMap, "", "  ")
 	if err != nil {
 		return err
+	}
+	if existing, err := os.ReadFile(crConfigFile); err == nil && string(existing) == string(out) {
+		return nil
 	}
 	return os.WriteFile(crConfigFile, out, 0644)
 }

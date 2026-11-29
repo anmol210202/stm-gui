@@ -66,19 +66,19 @@ func withSilentNotifications(t *testing.T) {
 	t.Cleanup(func() { setNotificationHooks(origLookPath, origExecCommand) })
 }
 
-func stubConfigSync(t *testing.T) <-chan struct{} {
+func stubSteamRunningPoll(t *testing.T) <-chan struct{} {
 	t.Helper()
-	orig := configureAllSLSConfigs
-	synced := make(chan struct{}, 1)
-	configureAllSLSConfigs = func() error {
+	polled := make(chan struct{}, 1)
+	orig := steam.IsSteamRunning
+	steam.IsSteamRunning = func() bool {
 		select {
-		case synced <- struct{}{}:
+		case polled <- struct{}{}:
 		default:
 		}
-		return nil
+		return true
 	}
-	t.Cleanup(func() { configureAllSLSConfigs = orig })
-	return synced
+	t.Cleanup(func() { steam.IsSteamRunning = orig })
+	return polled
 }
 
 func waitForSignal(ch <-chan struct{}, timeout time.Duration) bool {
@@ -111,17 +111,6 @@ func appendLogLine(path, line string) {
 		_, _ = f.WriteString(line + "\n")
 		_ = f.Close()
 	}
-}
-
-func signalUntilObserved(path, line string, observed <-chan struct{}, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		appendLogLine(path, line)
-		if waitForSignal(observed, 10*time.Millisecond) {
-			return true
-		}
-	}
-	return false
 }
 
 func TestSendNotification(t *testing.T) {
@@ -202,7 +191,6 @@ func TestAcquireLock(t *testing.T) {
 
 func TestWatchGameLaunches(t *testing.T) {
 	withSilentNotifications(t)
-	synced := stubConfigSync(t)
 
 	tempSteam := t.TempDir()
 	logsDir := filepath.Join(tempSteam, "logs")
@@ -210,9 +198,7 @@ func TestWatchGameLaunches(t *testing.T) {
 	logFile := filepath.Join(logsDir, "content_log.txt")
 	_ = os.WriteFile(logFile, []byte("[2026-11-23 18:00:00] AppID 100 state changed : None\n"), 0644)
 
-	origIsSteamRunning := steam.IsSteamRunning
-	steam.IsSteamRunning = func() bool { return true }
-	t.Cleanup(func() { steam.IsSteamRunning = origIsSteamRunning })
+	polled := stubSteamRunningPoll(t)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -246,7 +232,13 @@ func TestWatchGameLaunches(t *testing.T) {
 		close(watcherDone)
 	}()
 
-	if !signalUntilObserved(logFile, "AppID 730 state changed : App Running ,", synced, 2*time.Second) {
+	if !waitForSignal(polled, 2*time.Second) {
+		close(stopCh)
+		<-watcherDone
+		t.Fatal("launch hook did not start polling")
+	}
+	appendLogLine(logFile, "AppID 730 state changed : App Running ,")
+	if !waitForSignal(polled, 2*time.Second) {
 		close(stopCh)
 		<-watcherDone
 		t.Fatal("game launch event was not processed")
@@ -266,7 +258,6 @@ func TestWatchGameLaunches(t *testing.T) {
 
 func TestWatchGameLaunchesDoesNotModifyLaunchOptions(t *testing.T) {
 	withSilentNotifications(t)
-	synced := stubConfigSync(t)
 
 	tempSteam := t.TempDir()
 	logsDir := filepath.Join(tempSteam, "logs")
@@ -274,9 +265,7 @@ func TestWatchGameLaunchesDoesNotModifyLaunchOptions(t *testing.T) {
 	logFile := filepath.Join(logsDir, "content_log.txt")
 	_ = os.WriteFile(logFile, []byte("[2026-11-23 18:00:00] AppID 100 state changed : None\n"), 0644)
 
-	origIsSteamRunning := steam.IsSteamRunning
-	steam.IsSteamRunning = func() bool { return true }
-	t.Cleanup(func() { steam.IsSteamRunning = origIsSteamRunning })
+	polled := stubSteamRunningPoll(t)
 
 	origPollInterval := pollInterval
 	pollInterval = 5 * time.Millisecond
@@ -303,7 +292,13 @@ func TestWatchGameLaunchesDoesNotModifyLaunchOptions(t *testing.T) {
 		close(watcherDone)
 	}()
 
-	if !signalUntilObserved(logFile, "AppID 888 state changed : App Running ,", synced, 2*time.Second) {
+	if !waitForSignal(polled, 2*time.Second) {
+		close(stopCh)
+		<-watcherDone
+		t.Fatal("launch hook did not start polling")
+	}
+	appendLogLine(logFile, "AppID 888 state changed : App Running ,")
+	if !waitForSignal(polled, 2*time.Second) {
 		close(stopCh)
 		<-watcherDone
 		t.Fatal("game launch event was not processed")
@@ -329,7 +324,6 @@ func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	withSilentNotifications(t)
-	synced := stubConfigSync(t)
 
 	tempSteam := t.TempDir()
 	logsDir := filepath.Join(tempSteam, "logs")
@@ -337,9 +331,7 @@ func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
 	logFile := filepath.Join(logsDir, "content_log.txt")
 	_ = os.WriteFile(logFile, []byte("[2026-11-23 18:00:00] AppID 100 state changed : None\n"), 0644)
 
-	origSteamRunning := steam.IsSteamRunning
-	steam.IsSteamRunning = func() bool { return true }
-	t.Cleanup(func() { steam.IsSteamRunning = origSteamRunning })
+	polled := stubSteamRunningPoll(t)
 
 	origDelay := cloudSyncDelay
 	cloudSyncDelay = 5 * time.Millisecond
@@ -364,7 +356,13 @@ func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
 		close(watcherDone)
 	}()
 
-	if !signalUntilObserved(logFile, "AppID 730 state changed : App Running ,", synced, 2*time.Second) {
+	if !waitForSignal(polled, 2*time.Second) {
+		close(stopCh)
+		<-watcherDone
+		t.Fatal("launch hook did not start polling")
+	}
+	appendLogLine(logFile, "AppID 730 state changed : App Running ,")
+	if !waitForSignal(polled, 2*time.Second) {
 		close(stopCh)
 		<-watcherDone
 		t.Fatal("game launch event was not processed")
@@ -380,56 +378,6 @@ func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
 		close(stopCh)
 		<-watcherDone
 		t.Fatal("expected cloud publish after game exit")
-	}
-
-	close(stopCh)
-	<-watcherDone
-}
-
-func TestWatchGameLaunchesReportsConfigSyncFailure(t *testing.T) {
-	tempSteam := t.TempDir()
-	logsDir := filepath.Join(tempSteam, "logs")
-	_ = os.MkdirAll(logsDir, 0755)
-	logFile := filepath.Join(logsDir, "content_log.txt")
-	_ = os.WriteFile(logFile, []byte("[2026-11-23 18:00:00] AppID 100 state changed : None\n"), 0644)
-
-	recorder := withNotificationRecorder(t)
-
-	origIsSteamRunning := steam.IsSteamRunning
-	steam.IsSteamRunning = func() bool { return true }
-	t.Cleanup(func() { steam.IsSteamRunning = origIsSteamRunning })
-
-	origPollInterval := pollInterval
-	pollInterval = 5 * time.Millisecond
-	t.Cleanup(func() { pollInterval = origPollInterval })
-
-	synced := make(chan struct{}, 1)
-	origConfigure := configureAllSLSConfigs
-	configureAllSLSConfigs = func() error {
-		select {
-		case synced <- struct{}{}:
-		default:
-		}
-		return errors.New("config sync failed")
-	}
-	t.Cleanup(func() { configureAllSLSConfigs = origConfigure })
-
-	stopCh := make(chan struct{})
-	watcherDone := make(chan struct{})
-	go func() {
-		WatchGameLaunches(tempSteam, "", stopCh)
-		close(watcherDone)
-	}()
-
-	if !signalUntilObserved(logFile, "AppID 730 state changed : App Running ,", synced, 2*time.Second) {
-		close(stopCh)
-		<-watcherDone
-		t.Fatal("game launch event was not processed")
-	}
-	if !waitForCondition(2*time.Second, func() bool { return recorder.contains("config sync failed") }) {
-		close(stopCh)
-		<-watcherDone
-		t.Fatal("expected config sync failure to be reported")
 	}
 
 	close(stopCh)

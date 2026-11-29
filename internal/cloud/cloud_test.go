@@ -117,7 +117,12 @@ func TestResolvePaths(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 
-	expectedRoot := filepath.Join(tmp, ".config/CloudRedirect/storage")
+	expectedCloudRoot := filepath.Join(tmp, ".config/CloudRedirect")
+	if ResolveCloudRoot() != expectedCloudRoot {
+		t.Fatalf("expected cloud root %s, got %s", expectedCloudRoot, ResolveCloudRoot())
+	}
+
+	expectedRoot := filepath.Join(expectedCloudRoot, "storage")
 	if ResolveStorageRoot() != expectedRoot {
 		t.Fatalf("expected storage root %s, got %s", expectedRoot, ResolveStorageRoot())
 	}
@@ -180,7 +185,12 @@ func TestSyncRemoteApp(t *testing.T) {
 	syncOutput := `[INFO] Syncing...
 {"success":true,"had_newer":true,"local_file_count":3}
 [INFO] Done`
-	execCommand = fakeExecCommand(0, syncOutput)
+	var syncArgs []string
+	base := fakeExecCommand(0, syncOutput)
+	execCommand = func(ctx context.Context, command string, args ...string) *exec.Cmd {
+		syncArgs = append([]string(nil), args...)
+		return base(ctx, command, args...)
+	}
 
 	res, err := SyncRemoteApp(200900, "12345")
 	if err != nil {
@@ -188,6 +198,9 @@ func TestSyncRemoteApp(t *testing.T) {
 	}
 	if !res.Success || !res.HadNewer || res.FileCount != 3 {
 		t.Fatalf("unexpected sync result: %+v", res)
+	}
+	if len(syncArgs) != 5 || syncArgs[0] != "sync-remote-app" || syncArgs[4] != filepath.Join(tmp, ".config/CloudRedirect") {
+		t.Fatalf("unexpected sync args: %v", syncArgs)
 	}
 }
 
@@ -228,8 +241,8 @@ func TestPublishLocalAppDiscoversLocalAccount(t *testing.T) {
 	if len(publishArgs) != 5 || publishArgs[1] != "gdrive" || publishArgs[2] != "12345" || publishArgs[3] != "200900" {
 		t.Fatalf("unexpected publish args: %v", publishArgs)
 	}
-	if publishArgs[4] != filepath.Join(tmp, ".config/CloudRedirect/storage") {
-		t.Fatalf("unexpected storage root: %s", publishArgs[4])
+	if publishArgs[4] != filepath.Join(tmp, ".config/CloudRedirect") {
+		t.Fatalf("unexpected cloud root: %s", publishArgs[4])
 	}
 }
 

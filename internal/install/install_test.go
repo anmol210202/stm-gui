@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"stm/internal/config"
 	"stm/internal/steam"
@@ -449,6 +450,29 @@ func TestConfigureSLSsteamConfig(t *testing.T) {
 	data, _ = os.ReadFile(cfgFile)
 	if string(data) != first {
 		t.Errorf("ConfigureSLSsteamConfig is not idempotent")
+	}
+}
+
+func TestConfigureSLSsteamConfigSkipsUnchangedWrite(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "config.yaml")
+	if err := ConfigureSLSsteamConfig(cfgFile); err != nil {
+		t.Fatalf("ConfigureSLSsteamConfig failed: %v", err)
+	}
+
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(cfgFile, old, old); err != nil {
+		t.Fatalf("Chtimes failed: %v", err)
+	}
+	if err := ConfigureSLSsteamConfig(cfgFile); err != nil {
+		t.Fatalf("ConfigureSLSsteamConfig failed on unchanged file: %v", err)
+	}
+
+	fi, err := os.Stat(cfgFile)
+	if err != nil {
+		t.Fatalf("Stat failed: %v", err)
+	}
+	if fi.ModTime().After(old.Add(time.Minute)) {
+		t.Errorf("unchanged config was rewritten (mtime=%s)", fi.ModTime())
 	}
 }
 
