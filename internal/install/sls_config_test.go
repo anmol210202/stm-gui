@@ -139,6 +139,59 @@ func containsInstallAppID(ids []int, want int) bool {
 	return false
 }
 
+func TestSLSConfigManagerDLCData(t *testing.T) {
+	mgr := ParseSLSConfig(`DlcData:
+  620:
+    621: "Old name"
+AppIds:
+- 620
+`)
+	mgr.EnsureStandardSchema()
+
+	got := mgr.GetDLCData(620)
+	if len(got) != 1 || got[621] != "Old name" {
+		t.Fatalf("unexpected initial DLC data: %+v", got)
+	}
+
+	if !mgr.SetDLCData(620, map[int]string{621: "DLC One", 622: "DLC Two"}) {
+		t.Fatal("expected DLC data update to report a change")
+	}
+	if !mgr.SetDLCData(440, map[int]string{441: "Other DLC"}) {
+		t.Fatal("expected second parent to be added")
+	}
+
+	serialized := mgr.Serialize()
+	for _, want := range []string{
+		"  620:",
+		`    621: "DLC One"`,
+		`    622: "DLC Two"`,
+		"  440:",
+		`    441: "Other DLC"`,
+	} {
+		if !strings.Contains(serialized, want) {
+			t.Fatalf("expected %q in config:\n%s", want, serialized)
+		}
+	}
+
+	got = mgr.GetDLCData(620)
+	if len(got) != 2 || got[621] != "DLC One" || got[622] != "DLC Two" {
+		t.Fatalf("unexpected updated DLC data: %+v", got)
+	}
+	if got = mgr.GetDLCData(440); len(got) != 1 || got[441] != "Other DLC" {
+		t.Fatalf("second parent was not preserved: %+v", got)
+	}
+
+	if !mgr.SetDLCData(620, nil) {
+		t.Fatal("expected DLC data removal to report a change")
+	}
+	if got = mgr.GetDLCData(620); len(got) != 0 {
+		t.Fatalf("expected DLC data to be removed, got %+v", got)
+	}
+	if got = mgr.GetDLCData(440); len(got) != 1 || got[441] != "Other DLC" {
+		t.Fatalf("removing one parent changed another: %+v", got)
+	}
+}
+
 func TestSLSConfigManagerDuplicateHandling(t *testing.T) {
 	mgr := ParseSLSConfig(`API: no
 API: yes

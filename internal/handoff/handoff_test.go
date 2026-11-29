@@ -72,6 +72,7 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 		AppID:        620,
 		AppName:      "Portal 2",
 		DLCAppIDs:    []int{621, 622},
+		DLCDetails:   map[int]string{621: "Portal 2 DLC One", 622: "Portal 2 DLC Two"},
 		DepotKeys:    map[int]string{621: strings.Repeat("a", 64)},
 		ManifestIDs:  map[int]string{621: "9876543210987654321"},
 		LibraryIndex: 0,
@@ -115,6 +116,10 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 		if !containsAppID(appIDs, id) {
 			t.Fatalf("handoff must mirror %d into AppIds, got %v", id, appIDs)
 		}
+	}
+	dlcData := mgr.GetDLCData(620)
+	if len(dlcData) != 2 || dlcData[621] != "Portal 2 DLC One" || dlcData[622] != "Portal 2 DLC Two" {
+		t.Fatalf("unexpected DlcData after handoff: %+v:\n%s", dlcData, string(content))
 	}
 	if got, ok := mgr.GetMapEntry("DecryptionKeys", "621"); !ok || got != strings.Repeat("a", 64) {
 		t.Fatalf("expected DecryptionKeys[621] in config, got %q (ok=%v):\n%s", got, ok, string(content))

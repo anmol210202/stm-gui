@@ -2,6 +2,14 @@
 
 Notable changes to `stm`, newest first. Patch releases before v3.0.0 are visible in the git tags.
 
+## v3.3.0 — Armada
+
+This patch release fixes DLC visibility in Steam. SLSsteam needs the parent-to-child DLC map under `DlcData:`; unlocking AppIDs alone grants licenses but does not populate Steam's DLC list. `stm add`, TUI installs, and `stm doctor --fix <appid>` now write that map from Steam Store and local appinfo metadata.
+
+DLC names are resolved from local appinfo first, then Steam's appdetails API, with `App <id>` as a last resort. Removing an app also clears its `DlcData` entry. Unverified AppIDs are never added.
+
+AceSLS components are unchanged from v3.2.0. After upgrading, run `stm doctor --fix <appid>` for games whose DLCs are missing, then fully restart Steam.
+
 ## v3.2.0 — Armada
 
 This minor release adds static `.lua` import and build-version locking, fixed TUI viewports, and a trimmed CLI surface. `stm add <file.lua|bundle.zip> --lock [--install]` reads active `setManifestid` pins without executing Lua; `--no-lock` ignores imported pins. CloudRedirect saves, SLS-AH achievements, Hubcap, Steamless handling, and Steam Store search are unchanged.

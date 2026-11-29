@@ -78,6 +78,7 @@ type HandoffOptions struct {
 	AppID              int
 	AppName            string
 	DLCAppIDs          []int
+	DLCDetails         map[int]string
 	DepotKeys          map[int]string
 	ManifestIDs        map[int]string
 	AppTokens          map[int]string
@@ -234,6 +235,16 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 	mgr.SyncUnlockedAppIDs()
 
+	dlcNames := dlcDetailsFor(opts.AppID, opts.DLCAppIDs, opts.DLCDetails)
+	if len(opts.DLCDetails) == 0 {
+		for dlcID, name := range metadata.ResolveDLCNamesFromAppInfo(opts.DLCAppIDs) {
+			if name != "" {
+				dlcNames[dlcID] = name
+			}
+		}
+	}
+	mgr.SetDLCData(opts.AppID, dlcNames)
+
 	knownMRCs := mgr.GetMapEntries("MRCIds")
 	mrcCh := make(chan map[string]string, 1)
 	go func() { mrcCh <- resolveMRCIDs(opts.ManifestIDs, knownMRCs) }()
@@ -372,6 +383,7 @@ func RemoveApp(appID int, customPath ...string) error {
 	mgr.EnsureStandardSchema()
 	mgr.RemoveAppID("AdditionalApps", appID)
 	mgr.RemoveAppID("AppIds", appID)
+	mgr.SetDLCData(appID, nil)
 
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
 		return err
@@ -995,9 +1007,27 @@ func cloneIntStringMap(src map[int]string) map[int]string {
 	return clone
 }
 
+func dlcDetailsFor(parentID int, appIDs []int, names map[int]string) map[int]string {
+	details := make(map[int]string, len(appIDs))
+	seen := make(map[int]bool, len(appIDs))
+	for _, appID := range appIDs {
+		if appID <= 0 || appID == parentID || seen[appID] {
+			continue
+		}
+		seen[appID] = true
+		name := strings.TrimSpace(names[appID])
+		if name == "" {
+			name = fmt.Sprintf("App %d", appID)
+		}
+		details[appID] = name
+	}
+	return details
+}
+
 func cloneHandoffOptions(opts *HandoffOptions) *HandoffOptions {
 	clone := *opts
 	clone.DLCAppIDs = append([]int(nil), opts.DLCAppIDs...)
+	clone.DLCDetails = cloneIntStringMap(opts.DLCDetails)
 	clone.DepotKeys = cloneIntStringMap(opts.DepotKeys)
 	clone.ManifestIDs = cloneIntStringMap(opts.ManifestIDs)
 	clone.AppTokens = cloneIntStringMap(opts.AppTokens)
@@ -1014,6 +1044,16 @@ func mergeHandoffOptions(dst, src *HandoffOptions) {
 	for appID, token := range src.AppTokens {
 		if dst.AppTokens[appID] == "" {
 			dst.AppTokens[appID] = token
+		}
+	}
+	if len(src.DLCDetails) > 0 {
+		if dst.DLCDetails == nil {
+			dst.DLCDetails = make(map[int]string, len(src.DLCDetails))
+		}
+		for appID, name := range src.DLCDetails {
+			if dst.DLCDetails[appID] == "" {
+				dst.DLCDetails[appID] = name
+			}
 		}
 	}
 	known := make(map[int]bool, len(dst.DLCAppIDs))

@@ -9,20 +9,22 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // GameInfo represents metadata for a Steam game or application.
 type GameInfo struct {
-	AppID            int      `json:"appid"`
-	Name             string   `json:"name"`
-	Type             string   `json:"type"`
-	ShortDescription string   `json:"short_description"`
-	HeaderImage      string   `json:"header_image"`
-	ReleaseDate      string   `json:"release_date"`
-	Developers       []string `json:"developers"`
-	Publishers       []string `json:"publishers"`
-	DLCAppIDs        []int    `json:"dlc_appids"`
+	AppID            int            `json:"appid"`
+	Name             string         `json:"name"`
+	Type             string         `json:"type"`
+	ShortDescription string         `json:"short_description"`
+	HeaderImage      string         `json:"header_image"`
+	ReleaseDate      string         `json:"release_date"`
+	Developers       []string       `json:"developers"`
+	Publishers       []string       `json:"publishers"`
+	DLCAppIDs        []int          `json:"dlc_appids"`
+	DLCNames         map[int]string `json:"dlc_names"`
 }
 
 // SearchItem represents a brief search hit from the Steam Store search API.
@@ -119,6 +121,33 @@ func SearchStore(query string) ([]SearchItem, error) {
 
 // FetchAppDetails queries Steam's appdetails API for full metadata and DLC lists.
 func FetchAppDetails(appID int) (*GameInfo, error) {
+	info, err := fetchAppDetails(appID)
+	if err != nil || info == nil || len(info.DLCAppIDs) == 0 {
+		return info, err
+	}
+
+	info.DLCNames = ResolveDLCNamesFromAppInfo(info.DLCAppIDs)
+	for _, dlcID := range info.DLCAppIDs {
+		if strings.TrimSpace(info.DLCNames[dlcID]) != "" {
+			continue
+		}
+		dlcInfo, dlcErr := fetchAppDetails(dlcID)
+		if dlcErr == nil && dlcInfo != nil {
+			if name := strings.TrimSpace(dlcInfo.Name); name != "" {
+				info.DLCNames[dlcID] = name
+			}
+		}
+	}
+	for _, dlcID := range info.DLCAppIDs {
+		if strings.TrimSpace(info.DLCNames[dlcID]) == "" {
+			info.DLCNames[dlcID] = fmt.Sprintf("App %d", dlcID)
+		}
+	}
+
+	return info, nil
+}
+
+func fetchAppDetails(appID int) (*GameInfo, error) {
 	if appID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", appID)
 	}
@@ -169,7 +198,7 @@ func FetchAppDetails(appID int) (*GameInfo, error) {
 		return nil, fmt.Errorf("app details not found or unreleased for app %d", appID)
 	}
 
-	info := &GameInfo{
+	return &GameInfo{
 		AppID:            entry.Data.SteamAppID,
 		Name:             entry.Data.Name,
 		Type:             entry.Data.Type,
@@ -179,7 +208,19 @@ func FetchAppDetails(appID int) (*GameInfo, error) {
 		Developers:       entry.Data.Developers,
 		Publishers:       entry.Data.Publishers,
 		DLCAppIDs:        entry.Data.DLC,
-	}
+	}, nil
+}
 
-	return info, nil
+// ResolveDLCNamesFromAppInfo resolves DLC titles from Steam's local appinfo cache.
+func ResolveDLCNamesFromAppInfo(appIDs []int) map[int]string {
+	names := make(map[int]string, len(appIDs))
+	for _, appID := range appIDs {
+		if appID <= 0 {
+			continue
+		}
+		if name := strings.TrimSpace(ResolveAppNameFromAppInfo(appID)); name != "" {
+			names[appID] = name
+		}
+	}
+	return names
 }

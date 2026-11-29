@@ -533,6 +533,9 @@ Yes. `stm add <appid>` fetches metadata from Steam Store, Hubcap, and lua.tools.
 **Why did a DLC update even though I locked the game?**
 Only depots with an active pin are frozen. Unpinned DLC depots are allowed to update. Import the newer build `.lua` with `--lock` to pin those too.
 
+**Why are unlocked DLCs missing from Steam?**
+AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm add`, TUI installs, and `stm doctor --fix <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm doctor --fix <parent-appid>` for the game, then fully restart Steam.
+
 **Why is `doctor` calmer about achievements than `verify`?**
 `doctor` checks the whole machine and treats missing schemas as informational. `verify` checks one app and is strict. Both are intentional.
 

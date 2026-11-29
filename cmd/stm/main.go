@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	Version = "3.2.0"
+	Version = "3.3.0"
 )
 
 func printHelp() {
@@ -1013,7 +1013,7 @@ func parseAppIDArg(args []string) (int, bool) {
 	return appID, true
 }
 
-func lookupAppMetadata(appID int) (string, []int) {
+func lookupAppMetadata(appID int) (string, []int, map[int]string) {
 	info, err := metadata.FetchAppDetails(appID)
 	if err == nil && info != nil {
 		name := strings.TrimSpace(info.Name)
@@ -1023,7 +1023,7 @@ func lookupAppMetadata(appID int) (string, []int) {
 		if name == "" {
 			name = fmt.Sprintf("App %d", appID)
 		}
-		return name, info.DLCAppIDs
+		return name, info.DLCAppIDs, info.DLCNames
 	}
 	name := metadata.ResolveAppNameFromAppInfo(appID)
 	dlcIDs := []int{}
@@ -1040,7 +1040,7 @@ func lookupAppMetadata(appID int) (string, []int) {
 	if name == "" {
 		name = fmt.Sprintf("App %d", appID)
 	}
-	return name, dlcIDs
+	return name, dlcIDs, metadata.ResolveDLCNamesFromAppInfo(dlcIDs)
 }
 
 func installStateFromStatus(status *handoff.NativeInstallStatus, err error) (appstate.DownloadState, bool) {
@@ -1106,7 +1106,7 @@ func runVerifyCommand(args []string) {
 	}
 
 	ui.Header(fmt.Sprintf("Verify App %d", appID))
-	name, dlcIDs := lookupAppMetadata(appID)
+	name, dlcIDs, _ := lookupAppMetadata(appID)
 	fmt.Printf("  %sGame:%s %s\n", ui.Bold, ui.Reset, name)
 
 	installStatus, installErr := handoff.InstallStatus(appID)
@@ -1156,7 +1156,7 @@ func runAppRepairCommand(args []string) {
 	}
 
 	ui.Header(fmt.Sprintf("Repair App %d", appID))
-	name, dlcIDs := lookupAppMetadata(appID)
+	name, dlcIDs, dlcNames := lookupAppMetadata(appID)
 	if err := install.EnsureCloudRedirectConfig(); err != nil {
 		ui.Warn(fmt.Sprintf("CloudRedirect config repair failed: %v", err))
 	} else {
@@ -1164,9 +1164,10 @@ func runAppRepairCommand(args []string) {
 	}
 
 	res, err := handoff.PerformHandoff(handoff.HandoffOptions{
-		AppID:     appID,
-		AppName:   name,
-		DLCAppIDs: dlcIDs,
+		AppID:      appID,
+		AppName:    name,
+		DLCAppIDs:  dlcIDs,
+		DLCDetails: dlcNames,
 	})
 	if err != nil {
 		ui.Fail(fmt.Sprintf("App repair failed: %v", err))
@@ -1254,7 +1255,7 @@ func runPlanCommand(args []string) {
 	}
 
 	ui.Header(fmt.Sprintf("Install Plan for App %d", appID))
-	name, dlcIDs := lookupAppMetadata(appID)
+	name, dlcIDs, _ := lookupAppMetadata(appID)
 	appType := "app"
 	if info, err := metadata.FetchAppDetails(appID); err == nil && info != nil {
 		if info.Name != "" {
@@ -1471,6 +1472,7 @@ func runAddCommand(args []string) {
 	var appID int
 	var appName string
 	var dlcs []int
+	var dlcNames map[int]string
 	var opts handoff.HandoffOptions
 	var importNote string
 	if isLuaImportPath(appIDStr) {
@@ -1503,11 +1505,13 @@ func runAddCommand(args []string) {
 		} else if info != nil {
 			appName = info.Name
 			dlcs = info.DLCAppIDs
+			dlcNames = info.DLCNames
 		}
 		opts = handoff.HandoffOptions{
 			AppID:       appID,
 			AppName:     appName,
 			DLCAppIDs:   dlcs,
+			DLCDetails:  dlcNames,
 			AutoInstall: autoInstall,
 		}
 	}

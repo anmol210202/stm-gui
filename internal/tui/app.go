@@ -1056,6 +1056,7 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, autoI
 			AppID:        info.AppID,
 			AppName:      info.Name,
 			DLCAppIDs:    dlcList,
+			DLCDetails:   info.DLCNames,
 			LibraryIndex: 0,
 			AutoInstall:  install,
 		})

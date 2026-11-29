@@ -50,26 +50,36 @@ func TestSearchStore(t *testing.T) {
 }
 
 func TestFetchAppDetails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{
-			"620": {
-				"success": true,
-				"data": {
-					"type": "game",
-					"name": "Portal 2",
-					"steam_appid": 620,
-					"short_description": "The Perpetual Testing Initiative",
-					"header_image": "https://example.com/header.jpg",
-					"developers": ["Valve"],
-					"publishers": ["Valve"],
-					"dlc": [621, 622],
-					"release_date": {
-						"date": "Apr 18, 2011"
+		switch r.URL.Query().Get("appids") {
+		case "620":
+			fmt.Fprintln(w, `{
+				"620": {
+					"success": true,
+					"data": {
+						"type": "game",
+						"name": "Portal 2",
+						"steam_appid": 620,
+						"short_description": "The Perpetual Testing Initiative",
+						"header_image": "https://example.com/header.jpg",
+						"developers": ["Valve"],
+						"publishers": ["Valve"],
+						"dlc": [621, 622],
+						"release_date": {
+							"date": "Apr 18, 2011"
+						}
 					}
 				}
-			}
-		}`)
+			}`)
+		case "621":
+			fmt.Fprintln(w, `{"621":{"success":true,"data":{"type":"dlc","name":"Portal 2 - DLC One","steam_appid":621}}}`)
+		case "622":
+			fmt.Fprintln(w, `{"622":{"success":true,"data":{"type":"dlc","name":"Portal 2 - DLC Two","steam_appid":622}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer mockServer.Close()
 
@@ -93,6 +103,9 @@ func TestFetchAppDetails(t *testing.T) {
 	if len(details.DLCAppIDs) != 2 || details.DLCAppIDs[0] != 621 {
 		t.Fatalf("unexpected DLCs: %+v", details.DLCAppIDs)
 	}
+	if details.DLCNames[621] != "Portal 2 - DLC One" || details.DLCNames[622] != "Portal 2 - DLC Two" {
+		t.Fatalf("unexpected DLC names: %+v", details.DLCNames)
+	}
 }
 
 type mockTransport struct {
@@ -100,7 +113,11 @@ type mockTransport struct {
 }
 
 func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	mockReq, err := http.NewRequest(req.Method, m.targetURL, req.Body)
+	target := m.targetURL
+	if req.URL.RawQuery != "" {
+		target += "?" + req.URL.RawQuery
+	}
+	mockReq, err := http.NewRequest(req.Method, target, req.Body)
 	if err != nil {
 		return nil, err
 	}

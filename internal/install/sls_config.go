@@ -3,6 +3,7 @@ package install
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -748,4 +749,191 @@ func (m *SLSConfigManager) GetMapEntries(section string) map[string]string {
 		}
 	}
 	return res
+}
+
+// GetDLCData returns the DLC id-to-name map for a parent AppID.
+func (m *SLSConfigManager) GetDLCData(parentID int) map[int]string {
+	data := m.readDLCData()
+	if names, ok := data[parentID]; ok {
+		return names
+	}
+	return make(map[int]string)
+}
+
+// SetDLCData replaces the DLC list for a parent AppID while preserving other parents.
+func (m *SLSConfigManager) SetDLCData(parentID int, dlcNames map[int]string) bool {
+	if parentID <= 0 {
+		return false
+	}
+
+	existing := m.readDLCData()
+	desired := make(map[int]map[int]string, len(existing)+1)
+	for id, names := range existing {
+		desired[id] = cloneDLCNames(names)
+	}
+	if len(dlcNames) == 0 {
+		delete(desired, parentID)
+	} else {
+		names := make(map[int]string, len(dlcNames))
+		for id, name := range dlcNames {
+			if id > 0 {
+				names[id] = strings.TrimSpace(name)
+			}
+		}
+		desired[parentID] = names
+	}
+	if sameDLCData(existing, desired) {
+		return false
+	}
+
+	headerIdx := -1
+	for i, e := range m.elements {
+		if e.typ == elemMapHeader && strings.EqualFold(e.key, "DlcData") {
+			headerIdx = i
+			break
+		}
+	}
+	if headerIdx == -1 {
+		m.elements = append(m.elements,
+			&yamlElement{typ: elemBlank, raw: ""},
+			&yamlElement{typ: elemMapHeader, raw: "DlcData:", key: "DlcData"},
+		)
+		headerIdx = len(m.elements) - 1
+	}
+
+	sectionEnd := len(m.elements)
+	for i := headerIdx + 1; i < len(m.elements); i++ {
+		if m.elements[i].typ == elemMapHeader || m.elements[i].typ == elemScalar {
+			sectionEnd = i
+			break
+		}
+	}
+
+	parents := make([]int, 0, len(desired))
+	for id := range desired {
+		parents = append(parents, id)
+	}
+	sort.Ints(parents)
+
+	section := make([]*yamlElement, 0, len(parents)*2)
+	for _, id := range parents {
+		names := desired[id]
+		if len(names) == 0 {
+			continue
+		}
+		section = append(section, &yamlElement{
+			typ:    elemMapEntry,
+			raw:    fmt.Sprintf("  %d:", id),
+			key:    strconv.Itoa(id),
+			val:    "",
+			parent: "DlcData",
+		})
+		childIDs := make([]int, 0, len(names))
+		for childID := range names {
+			childIDs = append(childIDs, childID)
+		}
+		sort.Ints(childIDs)
+		for _, childID := range childIDs {
+			formatted := strconv.Quote(names[childID])
+			section = append(section, &yamlElement{
+				typ:    elemMapEntry,
+				raw:    fmt.Sprintf("    %d: %s", childID, formatted),
+				key:    strconv.Itoa(childID),
+				val:    names[childID],
+				parent: "DlcData",
+			})
+		}
+	}
+
+	next := make([]*yamlElement, 0, len(m.elements)+len(section))
+	next = append(next, m.elements[:headerIdx+1]...)
+	next = append(next, section...)
+	next = append(next, m.elements[sectionEnd:]...)
+	m.elements = next
+	return true
+}
+
+func (m *SLSConfigManager) readDLCData() map[int]map[int]string {
+	data := make(map[int]map[int]string)
+	inSection := false
+	parentID := 0
+
+	for _, e := range m.elements {
+		if e.typ == elemMapHeader || e.typ == elemScalar {
+			inSection = e.typ == elemMapHeader && strings.EqualFold(e.key, "DlcData")
+			parentID = 0
+			continue
+		}
+		if !inSection || e.typ != elemMapEntry || !strings.EqualFold(e.parent, "DlcData") {
+			continue
+		}
+		id, err := strconv.Atoi(e.key)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if yamlIndent(e.raw) <= 2 {
+			parentID = id
+			if _, ok := data[id]; !ok {
+				data[id] = make(map[int]string)
+			}
+			continue
+		}
+		if parentID <= 0 {
+			continue
+		}
+		if _, ok := data[parentID]; !ok {
+			data[parentID] = make(map[int]string)
+		}
+		data[parentID][id] = yamlScalarText(e.val)
+	}
+	return data
+}
+
+func yamlIndent(raw string) int {
+	indent := 0
+	for indent < len(raw) && (raw[indent] == ' ' || raw[indent] == '\t') {
+		indent++
+	}
+	return indent
+}
+
+func yamlScalarText(val string) string {
+	if len(val) < 2 {
+		return val
+	}
+	if val[0] == '"' && val[len(val)-1] == '"' {
+		if unquoted, err := strconv.Unquote(val); err == nil {
+			return unquoted
+		}
+	}
+	if val[0] == '\'' && val[len(val)-1] == '\'' {
+		return val[1 : len(val)-1]
+	}
+	return val
+}
+
+func cloneDLCNames(names map[int]string) map[int]string {
+	clone := make(map[int]string, len(names))
+	for id, name := range names {
+		clone[id] = name
+	}
+	return clone
+}
+
+func sameDLCData(a, b map[int]map[int]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, names := range a {
+		other, ok := b[id]
+		if !ok || len(names) != len(other) {
+			return false
+		}
+		for childID, name := range names {
+			if other[childID] != name {
+				return false
+			}
+		}
+	}
+	return true
 }
