@@ -45,33 +45,23 @@ No root is required, but the installer does write outside `~/.local`: it creates
 | `stm install [--64]` | Deploy and configure AceSLS and selected components |
 | `stm update` | Update `stm`, then re-apply managed components |
 | `stm launch [--foreground]` | Start Steam with the managed environment and hooks |
-| `stm status` | Show component versions, snapshot state, and hook state |
-| `stm doctor` | Check Steam health and component diagnostics |
-| `stm fix` | Repair permissions, launchers, and config drift |
+| `stm doctor [--status\|--fix [AppID]]` | Check health, show install state, or repair system/app drift |
 | `stm tui` | Interactive library of STM/SLSsteam-unlocked games, plus search, cloud, and status tabs |
 | `stm search <title>` | Search the Steam Store by title |
-| `stm add <appid> [--install] [--post]` | Register an AppID, optionally install it, and opt into post-install tasks |
+| `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua file, optionally install it, and control version locking |
 | `stm plan <appid> [--language <lang>]` | Preview depots, DLCs, saves, achievements, and next actions |
 | `stm post <appid> [--drm] [--shortcuts]` | Run post-install DRM unpack and shortcut refresh after Steam finishes |
 | `stm remove <appid>` | Remove an AppID from the managed config |
 | `stm list` | List games unlocked by STM/SLSsteam |
 | `stm verify <appid>` | Verify install, saves, and achievements for an app |
-| `stm jobs [appid]` | Show install/download state for tracked apps |
-| `stm repair <appid>` | Repair one app's config, metadata, plugins, and schemas |
 | `stm config get\|set\|unset <key> [value]` | Manage local settings such as the Steam API key and Hubcap key |
 | `stm cloud status\|list\|sync` | Inspect and sync CloudRedirect saves |
 | `stm cheevo generate [AppID\|--all]` | Generate achievement schemas (`stm cheevo set-key <key>` configures the Steam Web API key) |
 | `stm drm check\|unpack\|restore <AppID\|path>` | Detect, unpack, or restore SteamStub DRM handling |
-| `stm snapshot` | Create a snapshot of the current managed state |
-| `stm rollback` | Restore the previous snapshot |
-| `stm launch-hook` | Show or manage the post-game launch hook |
-| `stm report [--copy]` | Generate a sanitized support report |
-| `stm logs` | Show recent component logs |
+| `stm report [--copy\|--logs [count]]` | Generate a sanitized support report or print the log tail |
 | `stm completion <bash\|zsh\|fish>` | Print shell completion script |
-| `stm credits` | Show component credits |
-| `stm version` | Print the installed `stm` version |
+| `stm version [--credits]` | Print the installed `stm` version or component credits |
 | `stm help` | Show command help |
-| `stm purge` | Remove managed components and restore stock Steam |
 
 ---
 
@@ -80,9 +70,19 @@ No root is required, but the installer does write outside `~/.local`: it creates
 - **AceSLS-only**: stock AceSLS releases, no patched forks or injected upstream code.
 - **Zero Root**: no elevated privileges required; see the install note for files written under `~/.config`.
 - **64-bit Hook**: loads the official `SLSsteam.so` through the Steam launch environment.
-- **Self-Healing**: `stm doctor` and `stm fix` detect and repair configuration drift and Steam update conflicts.
-- **Release Gates**: `stm add --install`, `stm verify`, and `stm repair <appid>` fail loudly unless CloudRedirect saves and achievement schemas are ready.
+- **Self-Healing**: `stm doctor` detects issues and `stm doctor --fix` repairs configuration drift and Steam update conflicts.
+- **Release Gates**: `stm add --install`, `stm verify`, and `stm doctor --fix <appid>` fail loudly unless CloudRedirect saves and achievement schemas are ready.
 - **Optional Extras**: third-party tools are additive and independent of the core hook.
+
+---
+
+### v3.2.0 — Armada
+
+This minor release adds static `.lua` import and build-version locking, fixed TUI viewports, and a trimmed CLI surface. `stm add <file.lua|bundle.zip> --lock [--install]` reads active `setManifestid` pins without executing Lua; `--no-lock` ignores imported pins. CloudRedirect saves, SLS-AH achievements, Hubcap, Steamless handling, and Steam Store search are unchanged.
+
+Overlapping commands are folded into `doctor --status/--fix`, `report --logs`, and `version --credits`. Legacy maintenance verbs still work but are hidden from help and completions.
+
+AceSLS components are unchanged from v3.1.0. After upgrading, run `stm doctor` and `stm verify <appid>` for each managed game.
 
 ---
 
@@ -111,10 +111,15 @@ If components stop responding after a Steam update, run:
 
 ```sh
 stm doctor
-stm fix
+stm doctor --fix
 ```
 
-To generate a sanitized diagnostic report for support:
+To inspect the sanitized log tail or generate a diagnostic report for support:
+
+```sh
+stm report --logs
+stm report
+```
 
 ```sh
 stm report

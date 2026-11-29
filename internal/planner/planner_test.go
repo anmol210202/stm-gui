@@ -84,7 +84,7 @@ func TestBuildUnreadyPlanAddsRepairActions(t *testing.T) {
 		t.Fatalf("unexpected install state: %q", plan.InstallState)
 	}
 	joined := strings.Join(plan.Actions, "\n")
-	for _, want := range []string{"stm fix", "stm repair 620", "stm add 620 --install"} {
+	for _, want := range []string{"stm doctor --fix", "stm doctor --fix 620", "stm add 620 --install"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected action %q in %q", want, joined)
 		}

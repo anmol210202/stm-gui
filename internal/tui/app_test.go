@@ -359,6 +359,117 @@ func TestTUICloudStatusAndSyncMessages(t *testing.T) {
 	}
 }
 
+func TestTUICloudFixedViewportAndScrolling(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabCloud
+	apps := make([]cloud.CloudApp, 0, 30)
+	for i := 1; i <= 30; i++ {
+		apps = append(apps, cloud.CloudApp{
+			AccountID: "999",
+			AppID:     1000 + i,
+			Name:      fmt.Sprintf("Cloud Game %02d", i),
+		})
+	}
+	status, _ := m.Update(cloudStatusDoneMsg{status: &cloud.CloudStatus{
+		AccountID: "999",
+		Apps:      apps,
+	}})
+	m = status.(model)
+
+	view := m.View()
+	if !strings.Contains(view, "▼") || !strings.Contains(view, "more below") {
+		t.Fatalf("expected down indicator in cloud viewport, got:\n%s", view)
+	}
+	if !strings.Contains(view, "Cloud Game 01") {
+		t.Fatalf("expected first cloud app in visible window, got:\n%s", view)
+	}
+	if strings.Contains(view, "Cloud Game 30") {
+		t.Fatalf("expected last cloud app outside initial window, got:\n%s", view)
+	}
+
+	for i := 0; i < 15; i++ {
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = next.(model)
+	}
+	if m.selectedCloudIdx != 15 {
+		t.Fatalf("expected selectedCloudIdx to be 15, got %d", m.selectedCloudIdx)
+	}
+	if m.cloudScrollOffset == 0 {
+		t.Fatal("expected cloudScrollOffset to advance beyond 0")
+	}
+
+	scrolled := m.View()
+	if !strings.Contains(scrolled, "▲") || !strings.Contains(scrolled, "more above") {
+		t.Fatalf("expected up indicator in scrolled cloud viewport, got:\n%s", scrolled)
+	}
+	if strings.Contains(scrolled, "Cloud Game 01") {
+		t.Fatalf("expected first cloud app to scroll out of view, got:\n%s", scrolled)
+	}
+}
+
+func TestTUIDetailsFixedViewportAndScrolling(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	dlcs := make([]int, 0, 30)
+	for i := 1; i <= 30; i++ {
+		dlcs = append(dlcs, 2000+i)
+	}
+	m.activeDetails = &metadata.GameInfo{AppID: 100, Name: "Test Game", DLCAppIDs: dlcs}
+	m.inDetailsView = true
+	m.selectedDLCs = make(map[int]bool)
+
+	view := m.View()
+	if !strings.Contains(view, "▼") || !strings.Contains(view, "more below") {
+		t.Fatalf("expected down indicator in details viewport, got:\n%s", view)
+	}
+	if strings.Contains(view, "AppID 2030") {
+		t.Fatalf("expected last DLC outside initial window, got:\n%s", view)
+	}
+
+	for i := 0; i < 15; i++ {
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = next.(model)
+	}
+	if m.detailsScrollOffset == 0 {
+		t.Fatal("expected detailsScrollOffset to advance beyond 0")
+	}
+	if !strings.Contains(m.View(), "▲") || !strings.Contains(m.View(), "more above") {
+		t.Fatal("expected up indicator in scrolled details viewport")
+	}
+}
+
+func TestTUIPageViewportHeightsStayFixed(t *testing.T) {
+	setupTUITestEnv(t)
+
+	one := initialModel()
+	one.activeTab = tabCloud
+	oneStatus, _ := one.Update(cloudStatusDoneMsg{status: &cloud.CloudStatus{
+		AccountID: "999",
+		Apps:      []cloud.CloudApp{{AccountID: "999", AppID: 620, Name: "Portal 2"}},
+	}})
+	one = oneStatus.(model)
+
+	many := initialModel()
+	many.activeTab = tabCloud
+	apps := make([]cloud.CloudApp, 0, 40)
+	for i := 1; i <= 40; i++ {
+		apps = append(apps, cloud.CloudApp{AccountID: "999", AppID: 1000 + i, Name: fmt.Sprintf("Cloud Game %02d", i)})
+	}
+	manyStatus, _ := many.Update(cloudStatusDoneMsg{status: &cloud.CloudStatus{AccountID: "999", Apps: apps}})
+	many = manyStatus.(model)
+
+	if lines(one.View()) != lines(many.View()) {
+		t.Fatalf("cloud page height changed with content: %d vs %d", lines(one.View()), lines(many.View()))
+	}
+}
+
+func lines(value string) int {
+	return strings.Count(value, "\n") + 1
+}
+
 func TestTUINumberTwoDoesNotEnterSearchText(t *testing.T) {
 	setupTUITestEnv(t)
 

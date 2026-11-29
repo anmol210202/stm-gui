@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"stm/internal/config"
 	"stm/internal/handoff"
+	"stm/internal/ui"
 )
 
 func captureOutput(f func()) string {
@@ -27,32 +29,50 @@ func captureOutput(f func()) string {
 	return buf.String()
 }
 
+func commandListed(out, name string) bool {
+	return strings.Contains(out, fmt.Sprintf("   %s%-12s", ui.Cyan, name))
+}
+
 func TestPrintHelp(t *testing.T) {
 	out := captureOutput(printHelp)
-	expectedTokens := []string{
-		"Steam Tool",
-		"Manager",
-		"doctor",
-		"verify",
-		"jobs",
+	visibleCommands := []string{
+		"tui",
+		"search",
+		"add",
 		"plan",
 		"post",
-		"fix",
-		"install",
-		"status",
-		"snapshot",
-		"rollback",
-		"launch",
-		"purge",
-		"cheevo",
+		"remove",
+		"list",
+		"verify",
+		"config",
 		"cloud",
+		"doctor",
+		"install",
+		"cheevo",
 		"drm",
-		"launch-hook",
+		"report",
+		"update",
+		"launch",
+		"completion",
+		"version",
+		"help",
 	}
 
-	for _, token := range expectedTokens {
+	for _, name := range visibleCommands {
+		if !commandListed(out, name) {
+			t.Errorf("printHelp output missing command: %s", name)
+		}
+	}
+
+	for _, name := range []string{"status", "fix", "snapshot", "rollback", "launch-hook", "purge", "logs", "credits"} {
+		if commandListed(out, name) {
+			t.Errorf("printHelp output still lists hidden command: %s", name)
+		}
+	}
+
+	for _, token := range []string{"--status", "--fix", "--logs", "--credits"} {
 		if !strings.Contains(out, token) {
-			t.Errorf("printHelp output missing token: %s", token)
+			t.Errorf("printHelp output missing folded flag: %s", token)
 		}
 	}
 
@@ -71,6 +91,45 @@ func TestPrintVersion(t *testing.T) {
 	}
 	if !strings.Contains(out, "Curated Manifest") {
 		t.Error("printVersion output missing manifest metadata")
+	}
+}
+
+func TestRunVersionCommandCredits(t *testing.T) {
+	out := captureOutput(func() { runVersionCommand([]string{"--credits"}) })
+	if !strings.Contains(out, Version) {
+		t.Errorf("version --credits output missing version %s", Version)
+	}
+	if !strings.Contains(out, "Upstream Authors & Community Credits") {
+		t.Error("version --credits output missing credits")
+	}
+}
+
+func TestRunDoctorCommandStatus(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	out := captureOutput(func() { runDoctorCommand([]string{"--status"}) })
+	if !strings.Contains(out, "Steam Tool Manager Status") {
+		t.Errorf("doctor --status output missing status panel: %s", out)
+	}
+}
+
+func TestReportLogsFlag(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	out := captureOutput(func() { runReportCommand([]string{"--logs", "3"}) })
+	if !strings.Contains(out, "Recent AceSLS Logs (Last 3 Lines)") {
+		t.Errorf("report --logs output missing log tail header: %s", out)
+	}
+	if strings.Contains(out, "Report saved successfully") {
+		t.Error("report --logs should not generate a support bundle")
 	}
 }
 
@@ -302,5 +361,57 @@ func TestFormatAndTruncateText(t *testing.T) {
 	}
 	if got := truncateText("Cyberpunk 2077", 8); got != "Cyberpu…" {
 		t.Fatalf("unexpected truncation: %q", got)
+	}
+}
+
+func TestIsLuaImportPath(t *testing.T) {
+	for _, path := range []string{"620.lua", "bundle.ZIP", "/tmp/620_123.lua"} {
+		if !isLuaImportPath(path) {
+			t.Fatalf("expected import path for %q", path)
+		}
+	}
+	if isLuaImportPath("620") {
+		t.Fatal("numeric AppID must not be treated as an import path")
+	}
+}
+
+func TestPrepareLuaImportBuildVariantLocksPins(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	path := filepath.Join(t.TempDir(), "620_12345.lua")
+	content := `addappid(620, 1, "` + key + `")
+addappid(621, 1, "` + key + `")
+addappid(999)
+setManifestid(621, "111")
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	prepared, err := prepareLuaImport(path, false, 0, "Portal 2", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.appID != 620 || prepared.appName != "Portal 2" {
+		t.Fatalf("unexpected prepared app: %+v", prepared)
+	}
+	if !prepared.opts.PreservePins || prepared.opts.PinnedManifests[621] != "111" {
+		t.Fatalf("build variant must lock active pins: %+v", prepared.opts)
+	}
+	if len(prepared.dlcs) != 1 || prepared.dlcs[0] != 999 {
+		t.Fatalf("unexpected DLCs: %v", prepared.dlcs)
+	}
+	if !strings.Contains(prepared.note, "build 12345") || !strings.Contains(prepared.note, "lock on") {
+		t.Fatalf("unexpected import note %q", prepared.note)
+	}
+
+	unlocked, err := prepareLuaImport(path, false, 0, "Portal 2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlocked.opts.PreservePins || len(unlocked.opts.PinnedManifests) != 0 {
+		t.Fatalf("--no-lock must ignore active pins: %+v", unlocked.opts)
+	}
+	if !strings.Contains(unlocked.note, "lock off") {
+		t.Fatalf("unexpected unlocked note %q", unlocked.note)
 	}
 }

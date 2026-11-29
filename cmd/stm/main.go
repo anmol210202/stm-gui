@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,6 +25,7 @@ import (
 	"stm/internal/handoff"
 	"stm/internal/install"
 	"stm/internal/launchhook"
+	"stm/internal/luafile"
 	"stm/internal/metadata"
 	"stm/internal/planner"
 	"stm/internal/postinstall"
@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	Version = "3.1.0"
+	Version = "3.2.0"
 )
 
 func printHelp() {
@@ -51,32 +51,23 @@ func printHelp() {
 	commands := [][2]string{
 		{"tui", "Launch interactive terminal companion for AceSLS/SLSsteam"},
 		{"search", "Search Steam Store for games and DLCs"},
-		{"add", "Unlock game in Steam library & optionally queue download"},
+		{"add", "Unlock game by AppID or .lua file & optionally queue download"},
 		{"plan", "Preview depots, DLCs, saves and achievements for an app"},
 		{"post", "Run optional post-install tasks (DRM, shortcuts)"},
 		{"remove", "Remove unlocked game from AceSLS/SLSsteam"},
 		{"list", "List games currently unlocked in AceSLS/SLSsteam"},
 		{"verify", "Verify install, saves and achievements for an app"},
-		{"jobs", "Show install/download state for tracked apps"},
 		{"config", "View or set API keys and configuration"},
 		{"cloud", "Inspect and sync CloudRedirect saves (status/list/sync)"},
-		{"doctor", "Check AceSLS/SLSsteam hooks, API pipe & ELF architecture"},
+		{"doctor", "Check hooks and API pipe; --status shows state, --fix repairs"},
 		{"install", "Deploy AceSLS/SLSsteam and CloudRedirect"},
 		{"cheevo", "Generate achievement schemas & stats (powered by SLS-AH by niwia)"},
 		{"drm", "Detect and unpack SteamStub DRM (check/unpack/restore)"},
-		{"report", "Generate diagnostic support bundle for troubleshooting"},
-		{"logs", "View sanitized recent AceSLS/SLSsteam hook log tail"},
+		{"report", "Generate a support bundle; --logs prints the sanitized log tail"},
 		{"update", "Check for and install stm binary updates"},
-		{"fix", "Auto-repair system; 'repair <appid>' repairs one app"},
-		{"status", "Display active architecture, snapshot status & launcher state"},
 		{"launch", "Launch Steam via managed universal wrapper"},
-		{"launch-hook", "Run the post-game launch hook (internal use)"},
-		{"snapshot", "Create an instant backup snapshot of current hooks and configs"},
-		{"rollback", "Restore previous working snapshot in 1 second"},
-		{"purge", "Remove all hooks and shims to restore stock Steam"},
 		{"completion", "Generate shell completion script (bash, zsh, fish)"},
-		{"credits", "Display upstream authors, community projects & testers"},
-		{"version", "Display stm CLI version and curated manifest metadata"},
+		{"version", "Display version and manifest metadata; --credits shows credits"},
 		{"help", "Show this help screen"},
 	}
 
@@ -86,9 +77,9 @@ func printHelp() {
 
 	fmt.Printf("\n %sEXAMPLES%s\n", ui.Bold, ui.Reset)
 	fmt.Printf("   %s$ stm doctor%s         %s# Inspect current environment health%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm doctor --fix%s   %s# Repair permissions, launchers and config drift%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
 	fmt.Printf("   %s$ stm install%s        %s# Deploy AceSLS hooks & launchers%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
-	fmt.Printf("   %s$ stm launch%s         %s# Start Steam with hooks active%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
-	fmt.Printf("   %s$ stm rollback%s       %s# Revert to previous snapshot if anything goes wrong%s\n\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm launch%s         %s# Start Steam with hooks active%s\n\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
 }
 
 func printVersion() {
@@ -100,6 +91,28 @@ func printVersion() {
 	}
 
 	fmt.Printf("   %sCurated Manifest:%s %s (schema v%s, updated %s)\n\n", ui.Bold, ui.Reset, m.Name, m.SchemaVersion, m.UpdatedAt)
+}
+
+func runVersionCommand(args []string) {
+	if len(args) > 1 {
+		ui.Fail("Usage: stm version [--credits]")
+		os.Exit(1)
+	}
+
+	printVersion()
+	if len(args) == 0 {
+		return
+	}
+
+	switch args[0] {
+	case "--credits":
+		credits.PrintCredits()
+	case "--help", "-h", "help":
+		fmt.Println("Usage: stm version [--credits]")
+	default:
+		ui.Fail(fmt.Sprintf("Unknown version flag: %s", args[0]))
+		os.Exit(1)
+	}
 }
 
 func showStatus() {
@@ -140,6 +153,46 @@ func showStatus() {
 
 	ui.Footer()
 	fmt.Printf("  %sRun 'stm doctor' for detailed diagnostic health checks.%s\n\n", ui.Subtext, ui.Reset)
+}
+
+func runSystemRepair() {
+	ui.Header("System Repair & Self-Healing")
+	ui.Info("Verifying AceSLS hooks, config.yaml flags and the API pipe...")
+	if err := install.FixEnvironment(); err != nil {
+		ui.Fail(fmt.Sprintf("Error during repair: %v", err))
+		os.Exit(1)
+	}
+	ui.Footer()
+	ui.Pass("Environment repaired successfully! Run 'stm doctor' to verify.")
+	fmt.Println()
+}
+
+func runDoctorCommand(args []string) {
+	if len(args) == 0 {
+		if issues := doctor.RunDoctor(); issues > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
+	switch args[0] {
+	case "--status", "status":
+		showStatus()
+	case "--fix", "fix":
+		if len(args) > 1 {
+			runAppRepairCommand(args[1:])
+			return
+		}
+		runSystemRepair()
+	case "--help", "-h", "help":
+		fmt.Println("Usage: stm doctor [--status | --fix [AppID]]")
+		fmt.Println("  --status      Show active architecture, snapshot and launcher state")
+		fmt.Println("  --fix [AppID] Repair system drift, or repair one registered app")
+	default:
+		ui.Fail(fmt.Sprintf("Unknown doctor flag: %s", args[0]))
+		fmt.Println("Run 'stm doctor --help' for usage.")
+		os.Exit(1)
+	}
 }
 
 func showCloudStatus() {
@@ -402,9 +455,6 @@ func main() {
 	case "verify", "check-app":
 		runVerifyCommand(args)
 
-	case "jobs":
-		runJobsCommand(args)
-
 	case "config", "cfg":
 		runConfigCommand(args)
 
@@ -412,24 +462,13 @@ func main() {
 		runCloudCommand(args)
 
 	case "doctor", "doc", "check":
-		issues := doctor.RunDoctor()
-		if issues > 0 {
-			os.Exit(1)
-		}
+		runDoctorCommand(args)
 
 	case "fix", "repair":
 		if len(args) > 0 {
 			runAppRepairCommand(args)
 		} else {
-			ui.Header("System Repair & Self-Healing")
-			ui.Info("Verifying AceSLS hooks, config.yaml flags and the API pipe...")
-			if err := install.FixEnvironment(); err != nil {
-				ui.Fail(fmt.Sprintf("Error during repair: %v", err))
-				os.Exit(1)
-			}
-			ui.Footer()
-			ui.Pass("Environment repaired successfully! Run 'stm doctor' to verify.")
-			fmt.Println()
+			runSystemRepair()
 		}
 
 	case "install":
@@ -578,7 +617,7 @@ func main() {
 		}
 
 	case "version", "-v", "--version":
-		printVersion()
+		runVersionCommand(args)
 
 	case "help", "-h", "--help":
 		printHelp()
@@ -807,13 +846,36 @@ func runCheevoCommand(args []string) {
 	}
 }
 
+func parsePositiveInt(value string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	return n, err == nil && n > 0
+}
+
 func runReportCommand(args []string) {
 	outPath := "stm-report.txt"
 	copyToClip := false
+	showLogs := false
+	logsLines := 50
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "--logs":
+			showLogs = true
+			if i+1 < len(args) {
+				if lines, ok := parsePositiveInt(args[i+1]); ok {
+					logsLines = lines
+					i++
+				}
+			}
+		case strings.HasPrefix(arg, "--logs="):
+			lines, ok := parsePositiveInt(strings.TrimPrefix(arg, "--logs="))
+			if !ok {
+				ui.Fail("--logs requires a positive line count")
+				os.Exit(1)
+			}
+			showLogs = true
+			logsLines = lines
 		case arg == "--copy" || arg == "-c":
 			copyToClip = true
 		case arg == "--output" || arg == "-o":
@@ -833,6 +895,11 @@ func runReportCommand(args []string) {
 			ui.Fail(fmt.Sprintf("Unknown report flag: %s", arg))
 			os.Exit(1)
 		}
+	}
+
+	if showLogs {
+		report.PrintRecentLogs(logsLines)
+		return
 	}
 
 	ui.Header("Generating Troubleshooting Support Bundle")
@@ -862,7 +929,7 @@ func runReportCommand(args []string) {
 
 func runLogsCommand(args []string) {
 	if len(args) > 1 {
-		ui.Fail("Usage: stm logs [line count]")
+		ui.Fail("Usage: stm report --logs [line count]")
 		os.Exit(1)
 	}
 
@@ -1084,7 +1151,7 @@ func runVerifyCommand(args []string) {
 func runAppRepairCommand(args []string) {
 	appID, ok := parseAppIDArg(args)
 	if !ok {
-		ui.Fail("Usage: stm repair <appid>")
+		ui.Fail("Usage: stm doctor --fix <appid>")
 		os.Exit(1)
 	}
 
@@ -1132,100 +1199,6 @@ func runAppRepairCommand(args []string) {
 	}
 	ui.Pass("App repaired; saves and achievements are ready.")
 	fmt.Println()
-}
-
-func runJobsCommand(args []string) {
-	ui.Header("Native Install Jobs")
-	store, err := appstate.Load()
-	if err != nil {
-		ui.Fail(fmt.Sprintf("Failed loading app state: %v", err))
-		os.Exit(1)
-	}
-
-	ids := make([]int, 0)
-	seen := make(map[int]bool)
-	add := func(id int) {
-		if id > 0 && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if len(args) > 0 {
-		if id, ok := parseAppIDArg(args); ok {
-			add(id)
-		} else {
-			ui.Fail("Usage: stm jobs [appid]")
-			os.Exit(1)
-		}
-	}
-	if len(ids) == 0 {
-		for _, key := range sortedStateKeys(store) {
-			add(atoiOrDefault(key, 0))
-		}
-	}
-	if len(ids) == 0 {
-		if apps, err := handoff.ListUnlockedApps(); err == nil {
-			for _, id := range apps {
-				add(id)
-			}
-		}
-	}
-	if len(ids) == 0 {
-		ui.Info("No tracked install jobs. Run 'stm add <appid> --install' first.")
-		ui.Footer()
-		fmt.Println()
-		return
-	}
-
-	for _, id := range ids {
-		record, exists := store.Get(id)
-		if !exists || record.Name == "" {
-			record.Name, _ = lookupAppMetadata(id)
-		}
-		installStatus, installErr := handoff.InstallStatus(id)
-		state, installed := installStateFromStatus(installStatus, installErr)
-		record.AppID = id
-		record.Installed = installed
-		record.Download = state
-		store.Upsert(record)
-
-		detail := state.Detail
-		if detail == "" {
-			detail = state.State
-		}
-		ui.Row(fmt.Sprintf("AppID %-8d %-38s", id, truncateText(record.Name, 38)), fmt.Sprintf("%-12s %s", state.State, detail))
-		if state.SizeOnDisk > 0 {
-			fmt.Printf("      %sSize on disk:%s %s, queued %s\n", ui.Subtext, ui.Reset, formatBytes(state.SizeOnDisk), formatBytes(state.BytesToDownload))
-		}
-		for _, issue := range record.Saves.Issues {
-			fmt.Printf("      %sSaves:%s %s\n", ui.Subtext, ui.Reset, issue)
-		}
-		for _, issue := range record.Achievements.Issues {
-			fmt.Printf("      %sAchievements:%s %s\n", ui.Subtext, ui.Reset, issue)
-		}
-	}
-	if err := store.Save(); err != nil {
-		ui.Warn(fmt.Sprintf("Could not persist job state: %v", err))
-	}
-	ui.Footer()
-	fmt.Println()
-}
-
-func sortedStateKeys(store *appstate.Store) []string {
-	keys := make([]string, 0, len(store.Apps))
-	for key := range store.Apps {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-func atoiOrDefault(value string, fallback int) int {
-	id, err := strconv.Atoi(value)
-	if err != nil {
-		return fallback
-	}
-	return id
 }
 
 func truncateText(value string, max int) string {
@@ -1370,51 +1343,180 @@ func runPostCommand(args []string) {
 	fmt.Println()
 }
 
+type preparedAdd struct {
+	appID   int
+	appName string
+	dlcs    []int
+	opts    handoff.HandoffOptions
+	note    string
+}
+
+func isLuaImportPath(value string) bool {
+	ext := strings.ToLower(filepath.Ext(value))
+	return ext == ".lua" || ext == ".zip"
+}
+
+func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overrideName string, lockOverride int) (preparedAdd, error) {
+	parsed, manifests, err := luafile.Load(source)
+	if err != nil {
+		return preparedAdd{}, err
+	}
+
+	appID := parsed.AppID
+	if overrideAppID > 0 {
+		if appID > 0 && appID != overrideAppID {
+			return preparedAdd{}, fmt.Errorf("lua file is for AppID %d, not %d", appID, overrideAppID)
+		}
+		appID = overrideAppID
+	}
+	if appID <= 0 {
+		return preparedAdd{}, fmt.Errorf("could not determine AppID from %s; use --appid", source)
+	}
+
+	lock := lockOverride >= 0 && lockOverride == 1
+	if lockOverride < 0 {
+		lock = parsed.BuildID != ""
+	}
+	translated := metadata.TranslateLuaFile(parsed, lock)
+	if translated == nil {
+		return preparedAdd{}, fmt.Errorf("failed translating %s", source)
+	}
+
+	appName := strings.TrimSpace(overrideName)
+	if appName == "" {
+		if info, err := metadata.FetchAppDetails(appID); err == nil && info != nil {
+			appName = info.Name
+		} else if localName := metadata.ResolveAppName(appID); localName != "" {
+			appName = localName
+		} else {
+			appName = fmt.Sprintf("App %d", appID)
+		}
+	}
+
+	buildID := parsed.BuildID
+	if buildID == "" {
+		buildID = "none"
+	}
+	lockState := "off"
+	if lock {
+		lockState = "on"
+	}
+	note := fmt.Sprintf("%s (sha256 %s, build %s, %d active pin(s), lock %s)",
+		source, parsed.SHA256[:12], buildID, len(parsed.ActivePins()), lockState)
+
+	return preparedAdd{
+		appID:   appID,
+		appName: appName,
+		dlcs:    append([]int(nil), translated.ExtraAppIDs...),
+		note:    note,
+		opts: handoff.HandoffOptions{
+			AppID:              appID,
+			AppName:            appName,
+			DLCAppIDs:          translated.ExtraAppIDs,
+			DepotKeys:          translated.DepotKeys,
+			AppTokens:          translated.AppTokens,
+			AutoInstall:        autoInstall,
+			ImportSource:       source,
+			PinnedManifests:    translated.ManifestIDs,
+			PreservePins:       lock,
+			LocalManifestFiles: manifests,
+		},
+	}, nil
+}
+
 func runAddCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm add <appid> [--install] [--post]")
+		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock]")
 		os.Exit(1)
 	}
 	appIDStr := args[0]
-	appID, err := strconv.Atoi(appIDStr)
-	if err != nil || appID <= 0 {
-		ui.Fail(fmt.Sprintf("Invalid AppID: %s", appIDStr))
-		os.Exit(1)
-	}
 	autoInstall := false
 	postInstall := false
-	for _, a := range args[1:] {
-		if a == "--install" || a == "-i" {
+	lockOverride := -1
+	overrideAppID := 0
+	overrideName := ""
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		switch a {
+		case "--install", "-i":
 			autoInstall = true
-		}
-		if a == "--post" {
+		case "--post":
 			postInstall = true
+		case "--lock":
+			lockOverride = 1
+		case "--no-lock":
+			lockOverride = 0
+		case "--appid":
+			if i+1 >= len(args) {
+				ui.Fail("--appid requires a value")
+				os.Exit(1)
+			}
+			i++
+			parsed, err := strconv.Atoi(args[i])
+			if err != nil || parsed <= 0 {
+				ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[i]))
+				os.Exit(1)
+			}
+			overrideAppID = parsed
+		case "--name":
+			if i+1 >= len(args) {
+				ui.Fail("--name requires a value")
+				os.Exit(1)
+			}
+			i++
+			overrideName = args[i]
 		}
 	}
-	ui.Info(fmt.Sprintf("Fetching details for Steam App %d...", appID))
-	info, err := metadata.FetchAppDetails(appID)
-	appName := fmt.Sprintf("App %d", appID)
+
+	var appID int
+	var appName string
 	var dlcs []int
-	if err != nil {
-		if localName := metadata.ResolveAppName(appID); localName != "" {
-			appName = localName
-		} else {
-			ui.Warn(fmt.Sprintf("App details unavailable: %v", err))
+	var opts handoff.HandoffOptions
+	var importNote string
+	if isLuaImportPath(appIDStr) {
+		prepared, err := prepareLuaImport(appIDStr, autoInstall, overrideAppID, overrideName, lockOverride)
+		if err != nil {
+			ui.Fail(fmt.Sprintf("Lua import failed: %v", err))
+			os.Exit(1)
 		}
-	} else if info != nil {
-		appName = info.Name
-		dlcs = info.DLCAppIDs
+		appID = prepared.appID
+		appName = prepared.appName
+		dlcs = prepared.dlcs
+		opts = prepared.opts
+		importNote = prepared.note
+	} else {
+		parsed, err := strconv.Atoi(appIDStr)
+		if err != nil || parsed <= 0 {
+			ui.Fail(fmt.Sprintf("Invalid AppID: %s", appIDStr))
+			os.Exit(1)
+		}
+		appID = parsed
+		ui.Info(fmt.Sprintf("Fetching details for Steam App %d...", appID))
+		info, err := metadata.FetchAppDetails(appID)
+		appName = fmt.Sprintf("App %d", appID)
+		if err != nil {
+			if localName := metadata.ResolveAppName(appID); localName != "" {
+				appName = localName
+			} else {
+				ui.Warn(fmt.Sprintf("App details unavailable: %v", err))
+			}
+		} else if info != nil {
+			appName = info.Name
+			dlcs = info.DLCAppIDs
+		}
+		opts = handoff.HandoffOptions{
+			AppID:       appID,
+			AppName:     appName,
+			DLCAppIDs:   dlcs,
+			AutoInstall: autoInstall,
+		}
 	}
+
 	ui.Header(fmt.Sprintf("Adding %s (%d)", appName, appID))
 	if len(dlcs) > 0 {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
 	}
-	res, err := handoff.PerformHandoff(handoff.HandoffOptions{
-		AppID:       appID,
-		AppName:     appName,
-		DLCAppIDs:   dlcs,
-		AutoInstall: autoInstall,
-	})
+	res, err := handoff.PerformHandoff(opts)
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Handoff failed for AppID %d: %v", appID, err))
 		ui.Footer()
@@ -1428,6 +1530,9 @@ func runAddCommand(args []string) {
 		os.Exit(1)
 	}
 	ui.Footer()
+	if importNote != "" {
+		fmt.Printf("     %sImport:%s %s\n", ui.Subtext, ui.Reset, importNote)
+	}
 	if res.HubcapStatus != "" {
 		fmt.Printf("     %sHubcap: %s%s\n", ui.Subtext, res.HubcapStatus, ui.Reset)
 	}
@@ -1459,7 +1564,7 @@ func runAddCommand(args []string) {
 			ui.Pass("✓ Game added and native download started in Steam!")
 		} else {
 			ui.Warn("Game added, but Steam has not started the download yet.")
-			ui.Info("Check 'stm jobs' or Steam's downloads list before treating this as installed.")
+			ui.Info("Check 'stm verify <appid>' or Steam's downloads list before treating this as installed.")
 			installFailed = true
 		}
 	default:

@@ -56,18 +56,36 @@ func TestCompletions(t *testing.T) {
 	assertNoForbiddenTokens(t, "fish", fish)
 }
 
+func TestHiddenCommandsAreNotAdvertised(t *testing.T) {
+	all := strings.Join(AllCommands, " ")
+	zsh := GenZshCompletion()
+	fish := GenFishCompletion()
+
+	for _, name := range []string{"status", "fix", "snapshot", "rollback", "launch-hook", "purge", "logs", "credits"} {
+		if strings.Contains(all, name) {
+			t.Errorf("AllCommands still contains hidden command: %s", name)
+		}
+		if strings.Contains(zsh, "'"+name+":") {
+			t.Errorf("zsh completion still advertises hidden command: %s", name)
+		}
+		if strings.Contains(fish, "-a "+name+" ") {
+			t.Errorf("fish completion still advertises hidden command: %s", name)
+		}
+	}
+}
+
 func TestCompletionFlags(t *testing.T) {
 	bash := GenBashCompletion()
 	zsh := GenZshCompletion()
 	fish := GenFishCompletion()
 
-	for _, token := range []string{"--copy -c --output -o", "--64", "--foreground -f --fg", "--key --api-key --lang --force -f"} {
+	for _, token := range []string{"--copy -c --output -o --logs", "--status --fix", "--credits", "--64", "--foreground -f --fg", "--key --api-key --lang --force -f"} {
 		if !strings.Contains(bash, token) {
 			t.Errorf("bash completion missing flag group: %s", token)
 		}
 	}
 
-	for _, token := range []string{"'-c[", "'-o[", "'--64[", "'--key[", "'--api-key[", "'--lang[", "'--force[", "'--foreground["} {
+	for _, token := range []string{"'-c[", "'-o[", "'--logs[", "'--status[", "'--fix[", "'--credits[", "'--64[", "'--key[", "'--api-key[", "'--lang[", "'--force[", "'--foreground["} {
 		if !strings.Contains(zsh, token) {
 			t.Errorf("zsh completion missing flag: %s", token)
 		}
@@ -79,7 +97,7 @@ func TestCompletionFlags(t *testing.T) {
 		t.Error("zsh completion has an off-by-one CURRENT check")
 	}
 
-	for _, token := range []string{"-l copy -s c", "-l output -s o", "-l 64", "-l key -r", "-l api-key -r", "-l lang -r", "-l force -s f", "-l foreground -s f"} {
+	for _, token := range []string{"-l copy -s c", "-l output -s o", "-l logs", "-l status", "-l fix", "-l credits", "-l 64", "-l key -r", "-l api-key -r", "-l lang -r", "-l force -s f", "-l foreground -s f"} {
 		if !strings.Contains(fish, token) {
 			t.Errorf("fish completion missing flag: %s", token)
 		}

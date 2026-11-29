@@ -184,10 +184,10 @@ func Build(input Input) Plan {
 	}
 
 	if !plan.SavesReady {
-		plan.addAction(fmt.Sprintf("repair CloudRedirect with 'stm fix', then restart Steam via ~/.local/bin/steam"))
+		plan.addAction("repair CloudRedirect with 'stm doctor --fix', then restart Steam via ~/.local/bin/steam")
 	}
 	if !plan.AchievementsReady {
-		plan.addAction(fmt.Sprintf("set a Steam Web API key and run 'stm repair %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("set a Steam Web API key and run 'stm doctor --fix %d'", input.AppID))
 	}
 
 	if input.Install != nil {
@@ -204,13 +204,13 @@ func Build(input Input) Plan {
 			plan.addAction(fmt.Sprintf("queue the native download with 'stm add %d --install'", input.AppID))
 		}
 	} else {
-		plan.addAction(fmt.Sprintf("inspect install state with 'stm jobs %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("inspect install state with 'stm verify %d'", input.AppID))
 	}
 	if input.InstallErr != nil {
 		plan.InstallState = "failed"
 		plan.InstallDetail = input.InstallErr.Error()
 		plan.Warnings = append(plan.Warnings, input.InstallErr.Error())
-		plan.addAction(fmt.Sprintf("retry staging with 'stm repair %d' or 'stm add %d --install'", input.AppID, input.AppID))
+		plan.addAction(fmt.Sprintf("retry staging with 'stm doctor --fix %d' or 'stm add %d --install'", input.AppID, input.AppID))
 	}
 
 	plan.Warnings = append(plan.Warnings, input.Saves.Warnings...)

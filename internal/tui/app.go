@@ -61,6 +61,8 @@ const (
 	tabCloud
 )
 
+const fixedPanelHeight = 24
+
 type model struct {
 	activeTab tabIndex
 	version   string
@@ -70,10 +72,12 @@ type model struct {
 	loading   bool
 	statusMsg string
 
-	libraryViewport viewport.Model
-	searchViewport  viewport.Model
-	cloudViewport   viewport.Model
-	detailsViewport viewport.Model
+	libraryViewport  viewport.Model
+	searchViewport   viewport.Model
+	statusViewport   viewport.Model
+	settingsViewport viewport.Model
+	cloudViewport    viewport.Model
+	detailsViewport  viewport.Model
 
 	// Library View
 	installedApps   []int
@@ -85,21 +89,23 @@ type model struct {
 	libSearchInput  textinput.Model
 
 	// Search View
-	searchInput     textinput.Model
-	searchResults   []metadata.SearchItem
-	selectedSrcIdx  int
-	srcScrollOffset int
-	searchPending   bool
-	searchSeq       uint64
-	activeDetails   *metadata.GameInfo
-	selectedDLCs    map[int]bool
-	inDetailsView   bool
+	searchInput         textinput.Model
+	searchResults       []metadata.SearchItem
+	selectedSrcIdx      int
+	srcScrollOffset     int
+	detailsScrollOffset int
+	searchPending       bool
+	searchSeq           uint64
+	activeDetails       *metadata.GameInfo
+	selectedDLCs        map[int]bool
+	inDetailsView       bool
 
 	// System Status
 	systemStatus slsapi.SystemStatus
 
-	cloudStatus      *cloud.CloudStatus
-	selectedCloudIdx int
+	cloudStatus       *cloud.CloudStatus
+	selectedCloudIdx  int
+	cloudScrollOffset int
 
 	// Settings & Key Cache
 	hubcapKey                string
@@ -247,25 +253,27 @@ func initialModel() model {
 	}
 
 	m := model{
-		activeTab:       tabLibrary,
-		version:         "dev",
-		spinner:         s,
-		searchInput:     ti,
-		settingsInput:   si,
-		libSearchInput:  li,
-		installedNames:  make(map[int]string),
-		appStates:       make(map[int]appstate.Record),
-		librarySort:     sortByAppID,
-		selectedDLCs:    make(map[int]bool),
-		systemStatus:    slsapi.GetSystemStatus(),
-		hubcapKey:       config.GetHubcapKey(),
-		steamAPIKey:     config.GetSteamAPIKey(),
-		luaToolsToken:   luaToolsSessionValue(),
-		cachedKeys:      cachedKeys,
-		libraryViewport: viewport.New(0, 13),
-		searchViewport:  viewport.New(0, 20),
-		cloudViewport:   viewport.New(0, 20),
-		detailsViewport: viewport.New(0, 24),
+		activeTab:        tabLibrary,
+		version:          "dev",
+		spinner:          s,
+		searchInput:      ti,
+		settingsInput:    si,
+		libSearchInput:   li,
+		installedNames:   make(map[int]string),
+		appStates:        make(map[int]appstate.Record),
+		librarySort:      sortByAppID,
+		selectedDLCs:     make(map[int]bool),
+		systemStatus:     slsapi.GetSystemStatus(),
+		hubcapKey:        config.GetHubcapKey(),
+		steamAPIKey:      config.GetSteamAPIKey(),
+		luaToolsToken:    luaToolsSessionValue(),
+		cachedKeys:       cachedKeys,
+		libraryViewport:  viewport.New(0, 13),
+		searchViewport:   viewport.New(0, 20),
+		statusViewport:   viewport.New(0, fixedPanelHeight),
+		settingsViewport: viewport.New(0, fixedPanelHeight),
+		cloudViewport:    viewport.New(0, 20),
+		detailsViewport:  viewport.New(0, fixedPanelHeight),
 	}
 	m.syncViewports()
 	return m
@@ -342,11 +350,46 @@ func (m model) listHeight() int {
 	return 10
 }
 
+func (m model) cloudViewportHeight() int {
+	return 11 + m.listHeight()
+}
+
 func (m model) contentWidth(fallback int) int {
 	if m.width <= 4 {
 		return fallback
 	}
 	return max(20, m.width-4)
+}
+
+func fixedLines(content string, height int) string {
+	lines := strings.Split(content, "\n")
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	for len(lines) < height {
+		lines = append(lines, " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func scrollOffsetForSelection(offset, selected, total, visible int) int {
+	if visible <= 0 || total <= visible {
+		return 0
+	}
+	if selected < offset {
+		return selected
+	}
+	if selected >= offset+visible {
+		return selected - visible + 1
+	}
+	return offset
+}
+
+func clampScrollOffset(offset, total, visible int) int {
+	if visible <= 0 || total <= visible {
+		return 0
+	}
+	return max(0, min(offset, total-visible))
 }
 
 func truncateRunes(value string, maxRunes int) string {
@@ -465,6 +508,7 @@ func systemStatusSet(st slsapi.SystemStatus) bool {
 func exitDetails(m *model) {
 	m.inDetailsView = false
 	m.activeDetails = nil
+	m.detailsScrollOffset = 0
 }
 
 func clearSettingsInput(m *model) {
@@ -646,23 +690,30 @@ func (m *model) syncViewports() {
 	listHeight := m.listHeight()
 	m.libraryViewport.Width = width
 	m.libraryViewport.Height = listHeight + 3
-	m.libraryViewport.SetContent(m.libraryListContent())
+	m.libraryViewport.SetContent(fixedLines(m.libraryListContent(), listHeight+3))
 
-	contentHeight := 20
-	if m.height > 0 {
-		contentHeight = max(10, m.height-12)
-	}
 	m.searchViewport.Width = width
 	m.searchViewport.Height = listHeight + 5
-	m.searchViewport.SetContent(m.searchListContent())
+	m.searchViewport.SetContent(fixedLines(m.searchListContent(), listHeight+5))
 
+	panelWidth := m.contentWidth(120)
+	panelContentWidth := max(20, panelWidth-4)
+	m.statusViewport.Width = panelContentWidth
+	m.statusViewport.Height = fixedPanelHeight
+	m.statusViewport.SetContent(fixedLines(m.statusContent(), fixedPanelHeight))
+
+	m.settingsViewport.Width = panelContentWidth
+	m.settingsViewport.Height = fixedPanelHeight
+	m.settingsViewport.SetContent(fixedLines(m.settingsContent(), fixedPanelHeight))
+
+	cloudHeight := m.cloudViewportHeight()
 	m.cloudViewport.Width = width
-	m.cloudViewport.Height = contentHeight
-	m.cloudViewport.SetContent(m.cloudListContent())
+	m.cloudViewport.Height = cloudHeight
+	m.cloudViewport.SetContent(fixedLines(m.cloudListContent(), cloudHeight))
 
 	m.detailsViewport.Width = width
-	m.detailsViewport.Height = max(24, m.height-8)
-	m.detailsViewport.SetContent(m.detailsContent())
+	m.detailsViewport.Height = fixedPanelHeight
+	m.detailsViewport.SetContent(fixedLines(m.detailsContent(), fixedPanelHeight))
 }
 
 func (m model) Init() tea.Cmd {
@@ -1191,6 +1242,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cloudStatus == nil || m.selectedCloudIdx < 0 || m.selectedCloudIdx >= len(m.cloudStatus.Apps) {
 			m.selectedCloudIdx = 0
 		}
+		m.cloudScrollOffset = 0
 		if m.cloudStatus != nil && len(m.cloudStatus.Apps) == 0 {
 			m.statusMsg = "No cloud save entries found"
 		}
@@ -1263,6 +1315,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.activeDetails = msg.info
 		m.inDetailsView = true
+		m.detailsScrollOffset = 0
 		m.selectedDLCs = make(map[int]bool)
 		for _, dlcID := range msg.info.DLCAppIDs {
 			m.selectedDLCs[dlcID] = true
@@ -1596,7 +1649,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.searchInput.Focused() {
 				break
 			}
-			if m.activeTab == tabLibrary {
+			if m.inDetailsView && m.activeDetails != nil {
+				total := len(m.activeDetails.DLCAppIDs)
+				m.detailsScrollOffset = clampScrollOffset(m.detailsScrollOffset-1, total, m.listHeight())
+				break
+			}
+			if m.activeTab == tabLibrary && !m.inDetailsView {
 				if m.selectedLibIdx > 0 {
 					m.selectedLibIdx--
 				}
@@ -1614,13 +1672,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.selectedCloudIdx > 0 {
 					m.selectedCloudIdx--
 				}
+				m.cloudScrollOffset = scrollOffsetForSelection(m.cloudScrollOffset, m.selectedCloudIdx, len(m.cloudStatus.Apps), m.listHeight())
 			}
 
 		case "down", "j":
 			if m.searchInput.Focused() {
 				break
 			}
-			if m.activeTab == tabLibrary {
+			if m.inDetailsView && m.activeDetails != nil {
+				total := len(m.activeDetails.DLCAppIDs)
+				m.detailsScrollOffset = clampScrollOffset(m.detailsScrollOffset+1, total, m.listHeight())
+				break
+			}
+			if m.activeTab == tabLibrary && !m.inDetailsView {
 				apps := m.filteredLibraryApps()
 				if m.selectedLibIdx < len(apps)-1 {
 					m.selectedLibIdx++
@@ -1641,6 +1705,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.selectedCloudIdx < len(m.cloudStatus.Apps)-1 {
 					m.selectedCloudIdx++
 				}
+				m.cloudScrollOffset = scrollOffsetForSelection(m.cloudScrollOffset, m.selectedCloudIdx, len(m.cloudStatus.Apps), m.listHeight())
 			}
 
 		case "/":
@@ -1884,6 +1949,17 @@ func listBoxStyle() lipgloss.Style {
 		Width(68)
 }
 
+func panelBoxStyle(width int) lipgloss.Style {
+	style := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorBorderGlow).
+		Padding(0, 1)
+	if width > 0 {
+		style = style.Width(width)
+	}
+	return style
+}
+
 func (m model) librarySelectionWindow() (selIdx, scrollOffset int) {
 	filtered := m.filteredLibraryApps()
 	maxVisible := m.listHeight()
@@ -2121,12 +2197,27 @@ func (m model) detailsContent() string {
 			}
 		}
 		b.WriteString(fmt.Sprintf("DLCs (%d/%d selected) [Space to toggle all]:\n", selectedCount, len(info.DLCAppIDs)))
-		for _, dlcID := range info.DLCAppIDs {
+
+		visible := m.listHeight()
+		offset := clampScrollOffset(m.detailsScrollOffset, len(info.DLCAppIDs), visible)
+		end := min(len(info.DLCAppIDs), offset+visible)
+		if offset > 0 {
+			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▲ %d more above", offset)) + "\n")
+		} else {
+			b.WriteString(" \n")
+		}
+		for _, dlcID := range info.DLCAppIDs[offset:end] {
 			box := lipgloss.NewStyle().Foreground(ColorOverlay).Render("[ ]")
 			if m.selectedDLCs[dlcID] {
 				box = lipgloss.NewStyle().Foreground(ColorNeonGreen).Bold(true).Render("[✓]")
 			}
 			b.WriteString(fmt.Sprintf("  %s AppID %d\n", box, dlcID))
+		}
+		remaining := len(info.DLCAppIDs) - end
+		if remaining > 0 {
+			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▼ %d more below", remaining)) + "\n")
+		} else {
+			b.WriteString(" \n")
 		}
 		b.WriteString("\n")
 	}
@@ -2145,7 +2236,27 @@ func (m model) renderDetailsPane() string {
 	if m.activeDetails == nil {
 		return ""
 	}
-	return m.detailsViewport.View()
+	return listBoxStyle().Render(m.detailsViewport.View()) + "\n"
+}
+
+func (m model) cloudSelectionWindow() (selIdx, scrollOffset int) {
+	if m.cloudStatus == nil {
+		return 0, 0
+	}
+	visible := m.listHeight()
+	selIdx = m.selectedCloudIdx
+	if selIdx >= len(m.cloudStatus.Apps) {
+		if len(m.cloudStatus.Apps) > 0 {
+			selIdx = len(m.cloudStatus.Apps) - 1
+		} else {
+			selIdx = 0
+		}
+	}
+	scrollOffset = scrollOffsetForSelection(m.cloudScrollOffset, selIdx, len(m.cloudStatus.Apps), visible)
+	if scrollOffset < 0 {
+		scrollOffset = 0
+	}
+	return selIdx, scrollOffset
 }
 
 func (m model) cloudListContent() string {
@@ -2171,20 +2282,35 @@ func (m model) cloudListContent() string {
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Account ID:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.AccountID)))
 	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Checked:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.LastChecked)))
 
+	b.WriteString(fmt.Sprintf("  %s (%d total):\n\n", lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("✦ Cloud Apps"), len(st.Apps)))
 	if len(st.Apps) == 0 {
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No cloud save entries found for the current provider.") + "\n")
 		return b.String()
 	}
 
-	b.WriteString(fmt.Sprintf("  %s (%d total):\n\n", lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("✦ Cloud Apps"), len(st.Apps)))
-	for i, app := range st.Apps {
+	selIdx, scrollOffset := m.cloudSelectionWindow()
+	visible := m.listHeight()
+	end := min(len(st.Apps), scrollOffset+visible)
+	if scrollOffset > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▲ %d more above", scrollOffset)) + "\n")
+	} else {
+		b.WriteString(" \n")
+	}
+	for i := scrollOffset; i < end; i++ {
+		app := st.Apps[i]
 		prefix := "  "
 		style := StyleNormalRow
-		if i == m.selectedCloudIdx {
+		if i == selIdx {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 			style = StyleSelectedRow
 		}
 		b.WriteString(style.Render(fmt.Sprintf("%s%-10d %s", prefix, app.AppID, app.Name)) + "\n")
+	}
+	remaining := len(st.Apps) - end
+	if remaining > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▼ %d more below", remaining)) + "\n")
+	} else {
+		b.WriteString(" \n")
 	}
 	return b.String()
 }
@@ -2197,11 +2323,12 @@ func (m model) renderCloudView() string {
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Press [r] to load cloud save status.") + "\n")
 		return b.String()
 	}
-	b.WriteString(m.cloudViewport.View())
+	b.WriteString(listBoxStyle().Render(m.cloudViewport.View()) + "\n\n")
+	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("↑/↓: navigate   [Enter/s] sync selected app   [r] refresh") + "\n")
 	return b.String()
 }
 
-func (m model) renderStatusView() string {
+func (m model) statusContent() string {
 	var b strings.Builder
 	st := m.systemStatus
 
@@ -2239,7 +2366,7 @@ func (m model) renderStatusView() string {
 	return b.String()
 }
 
-func (m model) renderSettingsView() string {
+func (m model) settingsContent() string {
 	var b strings.Builder
 	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("⚙ API Integrations & Local Cache") + "\n\n")
 
@@ -2324,10 +2451,18 @@ func (m model) renderSettingsView() string {
 	return b.String()
 }
 
+func (m model) renderStatusView() string {
+	return panelBoxStyle(m.contentWidth(120)).Render(m.statusViewport.View()) + "\n"
+}
+
+func (m model) renderSettingsView() string {
+	return panelBoxStyle(m.contentWidth(120)).Render(m.settingsViewport.View()) + "\n"
+}
+
 func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [d] Remove   [q] Quit"
 	if m.inDetailsView {
-		keys = "[i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [u] DRM   [Space] DLCs   [Esc] Back   [q] Quit"
+		keys = "[↑/↓] Scroll DLCs   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [u] DRM   [Space] DLCs   [Esc] Back   [q] Quit"
 	} else if m.activeTab == tabLibrary {
 		if m.libSearchInput.Focused() {
 			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"

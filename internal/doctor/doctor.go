@@ -38,13 +38,13 @@ func RunDoctor() int {
 			ui.Pass(fmt.Sprintf("%sPackage Directory:%s Writable (updates permitted)", ui.Bold, ui.Reset))
 		} else {
 			ui.Warn(fmt.Sprintf("%sPackage Directory:%s Read-only (locked by Steam.cfg/rollback)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Run 'stm fix' to unlock package folder.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ Run 'stm doctor --fix' to unlock package folder.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 
 		if steam.HasBlockingSteamCfg(sdir) {
 			ui.Warn(fmt.Sprintf("%sSteam Client Updates:%s Inhibited by steam.cfg (may cause SteamOS updater error 40)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Run 'stm fix' to remove update inhibitors.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ Run 'stm doctor --fix' to remove update inhibitors.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		} else {
 			ui.Pass(fmt.Sprintf("%sSteam.cfg:%s Clean (no update inhibitors)", ui.Bold, ui.Reset))
@@ -72,7 +72,7 @@ func RunDoctor() int {
 	audit := filepath.Join(home, ".local/share/SLSsteam/SLSsteam.so")
 	if err := install.VerifyAceSLSHook(audit); err != nil {
 		ui.Fail(fmt.Sprintf("%sSLSsteam Hook:%s Invalid official hook at %s (%v)", ui.Bold, ui.Reset, audit, err))
-		fmt.Printf("        %s→ Run 'stm fix' to restore the official %s hook.%s\n", ui.Subtext, targetArch, ui.Reset)
+		fmt.Printf("        %s→ Run 'stm doctor --fix' to restore the official %s hook.%s\n", ui.Subtext, targetArch, ui.Reset)
 		issues++
 	} else {
 		ui.Pass(fmt.Sprintf("%sSLSsteam Hook:%s Official AceSLS hook installed (ELF 64-bit)", ui.Bold, ui.Reset))
@@ -82,14 +82,14 @@ func RunDoctor() int {
 	if fi, err := os.Stat(officialShim); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
 		if err := install.VerifyOfficialSLSWrapper(officialShim); err != nil {
 			ui.Fail(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Invalid wrapper at %s (%v)", ui.Bold, ui.Reset, officialShim, err))
-			fmt.Printf("        %s→ Run 'stm fix' to restore the official SLSsteam launcher wrapper.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ Run 'stm doctor --fix' to restore the official SLSsteam launcher wrapper.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		} else {
 			ui.Pass(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Wired at %s", ui.Bold, ui.Reset, officialShim))
 		}
 	} else {
 		ui.Warn(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Missing or not executable at %s", ui.Bold, ui.Reset, officialShim))
-		fmt.Printf("        %s→ Run 'stm fix' to restore the official SLSsteam launcher wrapper.%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("        %s→ Run 'stm doctor --fix' to restore the official SLSsteam launcher wrapper.%s\n", ui.Subtext, ui.Reset)
 		issues++
 	}
 
@@ -142,7 +142,7 @@ func RunDoctor() int {
 		if err == nil {
 			if (targetArch == "x86_64" && arch == 32) || (targetArch == "i686" && arch == 64) {
 				ui.Warn(fmt.Sprintf("%sCloudRedirect Hook:%s Architecture mismatch (ELF %d-bit on %s Steam - Cloud Saves hidden!)", ui.Bold, ui.Reset, arch, targetArch))
-				fmt.Printf("        %s→ Run 'stm fix' to install the matching %s CloudRedirect hook.%s\n", ui.Subtext, targetArch, ui.Reset)
+				fmt.Printf("        %s→ Run 'stm doctor --fix' to install the matching %s CloudRedirect hook.%s\n", ui.Subtext, targetArch, ui.Reset)
 				issues++
 			} else {
 				ui.Pass(fmt.Sprintf("%sCloudRedirect Hook:%s Installed (ELF %d-bit cloud sync)", ui.Bold, ui.Reset, arch))
@@ -164,7 +164,7 @@ func RunDoctor() int {
 	} else {
 		for _, issue := range saveStatus.Issues {
 			ui.Warn(fmt.Sprintf("%sCloud Saves:%s %s", ui.Bold, ui.Reset, issue))
-			fmt.Printf("        %s→ Saves are a hard requirement; run 'stm fix', then restart Steam via ~/.local/bin/steam.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ Saves are a hard requirement; run 'stm doctor --fix', then restart Steam via ~/.local/bin/steam.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 	}
@@ -196,7 +196,7 @@ func RunDoctor() int {
 			ui.Pass(fmt.Sprintf("%sPATH Resolution:%s 'steam' correctly resolves to %s", ui.Bold, ui.Reset, wrapperBin))
 		} else {
 			ui.Warn(fmt.Sprintf("%sPATH Shadowing:%s 'steam' resolves to %s instead of %s!", ui.Bold, ui.Reset, steamLookPath, wrapperBin))
-			fmt.Printf("        %s→ System/distro launcher is taking precedence. Run 'stm fix' to update shell profiles.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ System/distro launcher is taking precedence. Run 'stm doctor --fix' to update shell profiles.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 	} else {
@@ -210,7 +210,7 @@ func RunDoctor() int {
 			ui.Pass(fmt.Sprintf("%sSession Environment:%s ~/.config/environment.d/60-stm.conf present (Gamescope/systemd support)", ui.Bold, ui.Reset))
 		} else {
 			ui.Warn(fmt.Sprintf("%sSession Environment:%s 60-stm.conf missing (Gaming Mode sessions may bypass ~/.local/bin)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Run 'stm fix' to deploy session environment dropin.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ Run 'stm doctor --fix' to deploy session environment dropin.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 	}
@@ -221,7 +221,7 @@ func RunDoctor() int {
 			ui.Pass(fmt.Sprintf("%sSteamOS Launcher Override:%s Active (prevents Gaming Mode bypass)", ui.Bold, ui.Reset))
 		} else {
 			ui.Warn(fmt.Sprintf("%sSteamOS Launcher Override:%s Missing (~/.config/systemd/user/steam-launcher.service.d/60-stm.conf)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Run 'stm fix' to ensure SteamOS Gaming Mode uses stm.%s\n", ui.Subtext, ui.Reset)
+			fmt.Printf("        %s→ Run 'stm doctor --fix' to ensure SteamOS Gaming Mode uses stm.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 	}
@@ -249,7 +249,7 @@ func RunDoctor() int {
 	if issues == 0 {
 		fmt.Printf(" %s✔%s  %s%sAll diagnostic checks passed! Your Steam installation is healthy.%s\n\n", ui.Green, ui.Reset, ui.Bold, ui.Green, ui.Reset)
 	} else {
-		fmt.Printf(" %s!%s  %sDoctor detected %d potential issue(s). Run 'stm fix' to auto-repair.%s\n\n", ui.Yellow, ui.Reset, ui.Yellow, issues, ui.Reset)
+		fmt.Printf(" %s!%s  %sDoctor detected %d potential issue(s). Run 'stm doctor --fix' to auto-repair.%s\n\n", ui.Yellow, ui.Reset, ui.Yellow, issues, ui.Reset)
 	}
 	return issues
 }

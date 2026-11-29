@@ -14,38 +14,22 @@ var AllCommands = []string{
 	"remove",
 	"list",
 	"verify",
-	"jobs",
 	"config",
 	"cloud",
-	"status",
-	"launch",
-	"snapshot",
-	"rollback",
-	"report",
-	"logs",
-	"completion",
-	"credits",
-	"version",
 	"doctor",
-	"fix",
+	"install",
 	"cheevo",
 	"drm",
-	"launch-hook",
-	"purge",
-	"install",
+	"report",
 	"update",
+	"launch",
+	"completion",
+	"version",
 	"help",
 }
 
-var commandAliases = []string{
-	"gui", "app", "rm", "ls", "cfg", "doc", "check", "check-app", "repair",
-	"achievements", "achievement", "steamless", "troubleshoot", "support",
-	"log", "autocomplete", "credit", "authors", "thanks", "on-launch",
-	"uninstall", "backup", "restore", "upgrade",
-}
-
 func allCommandWords() string {
-	return strings.Join(append(append([]string{}, AllCommands...), commandAliases...), " ")
+	return strings.Join(AllCommands, " ")
 }
 
 // GenBashCompletion generates a bash completion script for stm
@@ -79,12 +63,20 @@ _stm_completions() {
             COMPREPLY=($(compgen -W "status list sync help --all --account" -- "$cur"))
             return 0
             ;;
-        completion|autocomplete)
+        completion)
             COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur"))
             return 0
             ;;
-        report|troubleshoot|support)
-            COMPREPLY=($(compgen -W "--copy -c --output -o" -- "$cur"))
+        report)
+            COMPREPLY=($(compgen -W "--copy -c --output -o --logs" -- "$cur"))
+            return 0
+            ;;
+        doctor)
+            COMPREPLY=($(compgen -W "--status --fix" -- "$cur"))
+            return 0
+            ;;
+        version)
+            COMPREPLY=($(compgen -W "--credits" -- "$cur"))
             return 0
             ;;
         install)
@@ -96,10 +88,10 @@ _stm_completions() {
             return 0
             ;;
         add)
-            COMPREPLY=($(compgen -W "--install -i" -- "$cur"))
+            COMPREPLY=($(compgen -W "--install -i --post --lock --no-lock --appid --name" -- "$cur"))
             return 0
             ;;
-        cheevo|achievements|achievement)
+        cheevo)
             if [ "$COMP_CWORD" -eq 2 ]; then
                 COMPREPLY=($(compgen -W "set-key key" -- "$cur"))
                 return 0
@@ -107,7 +99,7 @@ _stm_completions() {
             COMPREPLY=($(compgen -W "--key --api-key --lang --force -f" -- "$cur"))
             return 0
             ;;
-        drm|steamless)
+        drm)
             if [ "$COMP_CWORD" -eq 2 ]; then
                 COMPREPLY=($(compgen -W "check unpack restore help" -- "$cur"))
                 return 0
@@ -151,33 +143,24 @@ _stm() {
                 'remove:Remove an unlocked game'
                 'list:List unlocked games'
                 'verify:Verify install, saves and achievements for an app'
-                'jobs:Show install/download state for tracked apps'
                 'config:View or set API keys and configuration'
                 'cloud:Inspect and sync CloudRedirect saves'
-                'status:Show install, snapshot and launcher state'
-                'launch:Launch Steam via the managed wrapper'
-                'snapshot:Create a safety snapshot'
-                'rollback:Restore the previous snapshot'
-                'report:Generate a diagnostic support bundle'
-                'logs:Print sanitized hook log tail'
-                'completion:Generate shell completion script'
-                'credits:Show upstream authors and community testers'
-                'version:Show CLI and manifest version'
                 'doctor:Check hooks, API pipe and ELF architecture'
-                'fix:Auto-repair permissions, config and API pipe'
+                'install:Deploy AceSLS/SLSsteam and CloudRedirect'
                 'cheevo:Generate achievement schemas (SLS-AH)'
                 'drm:Detect and unpack SteamStub DRM'
-                'launch-hook:Run the post-game launch hook'
-                'purge:Remove hooks and restore stock Steam'
-                'install:Deploy AceSLS/SLSsteam and CloudRedirect'
+                'report:Generate a support bundle or print logs'
                 'update:Check for and install stm updates'
+                'launch:Launch Steam via the managed wrapper'
+                'completion:Generate shell completion script'
+                'version:Show CLI and manifest version'
                 'help:Show help screen'
             )
             _describe -t commands 'stm commands' commands
             ;;
         args)
             case $line[1] in
-                config|cfg)
+                config)
                     _values 'config action' 'get[Show configuration]' 'set[Set a key]' 'unset[Remove a key]' 'list[Show configuration]' 'show[Show configuration]'
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]'
                     ;;
@@ -185,15 +168,25 @@ _stm() {
                     _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'sync[Sync cloud saves]' 'help[Show cloud usage]'
                     _arguments '--all[Sync all cloud saves]' '--account[Override CloudRedirect account ID]:account:'
                     ;;
-                completion|autocomplete)
+                completion)
                     _values 'shell' 'bash[Bash completion script]' 'zsh[Zsh completion script]' 'fish[Fish completion script]'
                     ;;
-                report|troubleshoot|support)
+                report)
                     _arguments \
                         '--copy[Copy diagnostic report to clipboard]' \
                         '-c[Copy diagnostic report to clipboard]' \
                         '--output[Write report to custom output file]:filename:_files' \
-                        '-o[Write report to custom output file]:filename:_files'
+                        '-o[Write report to custom output file]:filename:_files' \
+                        '--logs[Print sanitized log tail]:lines:'
+                    ;;
+                doctor)
+                    _arguments \
+                        '--status[Show install and snapshot state]' \
+                        '--fix[Repair system drift or one app]'
+                    ;;
+                version)
+                    _arguments \
+                        '--credits[Show upstream authors and community credits]'
                     ;;
                 install)
                     _arguments \
@@ -208,9 +201,14 @@ _stm() {
                 add)
                     _arguments \
                         '--install[Queue native download]' \
-                        '-i[Queue native download]'
+                        '-i[Queue native download]' \
+                        '--post[Run post-install tasks]' \
+                        '--lock[Honor imported setManifestid pins]' \
+                        '--no-lock[Ignore imported setManifestid pins]' \
+                        '--appid[Override imported AppID]:appid:' \
+                        '--name[Override game name]:name:'
                     ;;
-                cheevo|achievements|achievement)
+                cheevo)
                     if (( CURRENT == 1 )); then
                         _values 'cheevo action' 'set-key[Save Steam Web API key]' 'key[Save Steam Web API key]'
                     else
@@ -222,7 +220,7 @@ _stm() {
                             '-f[Overwrite existing schemas]'
                     fi
                     ;;
-                drm|steamless)
+                drm)
                     if (( CURRENT == 1 )); then
                         _values 'drm action' 'check[Report packed executables]' 'unpack[Back up and unpack in place]' 'restore[Restore original executables]' 'help[Show DRM usage]'
                     fi
@@ -253,46 +251,45 @@ complete -c stm -n "__fish_use_subcommand" -a post -d "Run optional post-install
 complete -c stm -n "__fish_use_subcommand" -a remove -d "Remove an unlocked game"
 complete -c stm -n "__fish_use_subcommand" -a list -d "List unlocked games"
 complete -c stm -n "__fish_use_subcommand" -a verify -d "Verify install, saves and achievements"
-complete -c stm -n "__fish_use_subcommand" -a jobs -d "Show native install jobs"
 complete -c stm -n "__fish_use_subcommand" -a config -d "View or set API keys"
 complete -c stm -n "__fish_use_subcommand" -a cloud -d "Inspect and sync CloudRedirect saves"
-complete -c stm -n "__fish_use_subcommand" -a status -d "Show install and launcher state"
-complete -c stm -n "__fish_use_subcommand" -a launch -d "Launch Steam via managed wrapper"
-complete -c stm -n "__fish_use_subcommand" -a snapshot -d "Create a safety snapshot"
-complete -c stm -n "__fish_use_subcommand" -a rollback -d "Restore previous snapshot"
-complete -c stm -n "__fish_use_subcommand" -a report -d "Generate diagnostic support bundle"
-complete -c stm -n "__fish_use_subcommand" -a logs -d "Print sanitized hook log tail"
-complete -c stm -n "__fish_use_subcommand" -a completion -d "Generate shell completion script"
-complete -c stm -n "__fish_use_subcommand" -a credits -d "Show upstream authors and testers"
-complete -c stm -n "__fish_use_subcommand" -a version -d "Show CLI and manifest version"
 complete -c stm -n "__fish_use_subcommand" -a doctor -d "Check hooks, API pipe and ELF architecture"
-complete -c stm -n "__fish_use_subcommand" -a fix -d "Auto-repair permissions, config and pipe"
+complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
 complete -c stm -n "__fish_use_subcommand" -a cheevo -d "Generate achievement schemas (SLS-AH)"
 complete -c stm -n "__fish_use_subcommand" -a drm -d "Detect and unpack SteamStub DRM"
-complete -c stm -n "__fish_use_subcommand" -a launch-hook -d "Run the post-game launch hook"
-complete -c stm -n "__fish_use_subcommand" -a purge -d "Remove hooks and restore stock Steam"
-complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
+complete -c stm -n "__fish_use_subcommand" -a report -d "Generate a support bundle or print logs"
 complete -c stm -n "__fish_use_subcommand" -a update -d "Check for and install stm updates"
+complete -c stm -n "__fish_use_subcommand" -a launch -d "Launch Steam via managed wrapper"
+complete -c stm -n "__fish_use_subcommand" -a completion -d "Generate shell completion script"
+complete -c stm -n "__fish_use_subcommand" -a version -d "Show CLI and manifest version"
 complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
-complete -c stm -n "__fish_use_subcommand" -a "gui app rm ls cfg doc check repair achievements achievement steamless troubleshoot support log autocomplete credit authors thanks on-launch uninstall backup restore upgrade"
 
 # Subcommands and flags
-complete -c stm -n "__fish_seen_subcommand_from config cfg" -a "get set unset list show hubcap_key steam_api_key luatools_token"
+complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list sync help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
-complete -c stm -n "__fish_seen_subcommand_from completion autocomplete" -a "bash zsh fish"
-complete -c stm -n "__fish_seen_subcommand_from report troubleshoot support" -l copy -s c -d "Copy report to clipboard"
-complete -c stm -n "__fish_seen_subcommand_from report troubleshoot support" -l output -s o -r -d "Specify output filename"
+complete -c stm -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
+complete -c stm -n "__fish_seen_subcommand_from report" -l copy -s c -d "Copy report to clipboard"
+complete -c stm -n "__fish_seen_subcommand_from report" -l output -s o -r -d "Specify output filename"
+complete -c stm -n "__fish_seen_subcommand_from report" -l logs -d "Print sanitized log tail"
+complete -c stm -n "__fish_seen_subcommand_from doctor" -l status -d "Show install and snapshot state"
+complete -c stm -n "__fish_seen_subcommand_from doctor" -l fix -d "Repair system drift or one app"
+complete -c stm -n "__fish_seen_subcommand_from version" -l credits -d "Show upstream authors and community credits"
 complete -c stm -n "__fish_seen_subcommand_from install" -l 64 -d "Force 64-bit installation"
 complete -c stm -n "__fish_seen_subcommand_from launch" -l foreground -s f -d "Attach live terminal logs"
 complete -c stm -n "__fish_seen_subcommand_from launch" -l fg -d "Attach live terminal logs"
 complete -c stm -n "__fish_seen_subcommand_from add" -l install -s i -d "Queue native download"
-complete -c stm -n "__fish_seen_subcommand_from cheevo achievements achievement" -a "set-key key"
-complete -c stm -n "__fish_seen_subcommand_from cheevo achievements achievement" -l key -r -d "Steam Web API key"
-complete -c stm -n "__fish_seen_subcommand_from cheevo achievements achievement" -l api-key -r -d "Steam Web API key"
-complete -c stm -n "__fish_seen_subcommand_from cheevo achievements achievement" -l lang -r -d "Schema language"
-complete -c stm -n "__fish_seen_subcommand_from cheevo achievements achievement" -l force -s f -d "Overwrite existing schemas"
-complete -c stm -n "__fish_seen_subcommand_from drm steamless" -a "check unpack restore help"
+complete -c stm -n "__fish_seen_subcommand_from add" -l post -d "Run post-install tasks"
+complete -c stm -n "__fish_seen_subcommand_from add" -l lock -d "Honor imported setManifestid pins"
+complete -c stm -n "__fish_seen_subcommand_from add" -l no-lock -d "Ignore imported setManifestid pins"
+complete -c stm -n "__fish_seen_subcommand_from add" -l appid -r -d "Override imported AppID"
+complete -c stm -n "__fish_seen_subcommand_from add" -l name -r -d "Override game name"
+complete -c stm -n "__fish_seen_subcommand_from cheevo" -a "set-key key"
+complete -c stm -n "__fish_seen_subcommand_from cheevo" -l key -r -d "Steam Web API key"
+complete -c stm -n "__fish_seen_subcommand_from cheevo" -l api-key -r -d "Steam Web API key"
+complete -c stm -n "__fish_seen_subcommand_from cheevo" -l lang -r -d "Schema language"
+complete -c stm -n "__fish_seen_subcommand_from cheevo" -l force -s f -d "Overwrite existing schemas"
+complete -c stm -n "__fish_seen_subcommand_from drm" -a "check unpack restore help"
 `
 }

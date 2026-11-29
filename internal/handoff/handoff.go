@@ -75,15 +75,19 @@ func (t *phaseTimer) close() {
 
 // HandoffOptions configures the handoff operation for an application.
 type HandoffOptions struct {
-	AppID        int
-	AppName      string
-	DLCAppIDs    []int
-	DepotKeys    map[int]string
-	ManifestIDs  map[int]string
-	AppTokens    map[int]string
-	LibraryIndex int
-	AutoInstall  bool
-	ConfigPath   string
+	AppID              int
+	AppName            string
+	DLCAppIDs          []int
+	DepotKeys          map[int]string
+	ManifestIDs        map[int]string
+	AppTokens          map[int]string
+	LibraryIndex       int
+	AutoInstall        bool
+	ConfigPath         string
+	ImportSource       string
+	PinnedManifests    map[int]string
+	PreservePins       bool
+	LocalManifestFiles map[int][]byte
 }
 
 // HandoffResult contains the outcome of the handoff operation.
@@ -169,6 +173,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	if opts.AppTokens == nil {
 		opts.AppTokens = make(map[int]string)
 	}
+	pinConflicts := applyPinnedManifests(&opts)
 
 	CleanZeroDepotACF(opts.AppID)
 	timer.mark("clean stale ACFs")
@@ -199,6 +204,12 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	luaResult := <-luaCh
 	mergeHandoffOptions(&opts, luaResult.opts)
 	metadataWarning := luaResult.warning
+	if len(pinConflicts) > 0 {
+		if metadataWarning != "" {
+			metadataWarning += "; "
+		}
+		metadataWarning += strings.Join(pinConflicts, "; ")
+	}
 	timer.mark("lua.tools metadata")
 
 	content, err := os.ReadFile(cfgPath)
@@ -251,6 +262,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	manifestsSeeded += seedLocalManifestFiles(&opts)
 	timer.mark("save depot metadata")
 
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
@@ -549,6 +561,9 @@ func resolveDepotMetadata(opts *HandoffOptions) (int, string) {
 
 	if pkg != nil {
 		for depotID, manifestGID := range opts.ManifestIDs {
+			if opts.PreservePins && opts.PinnedManifests[depotID] != "" {
+				continue
+			}
 			if hasDepotManifest(depotID, manifestGID) {
 				continue
 			}
@@ -908,6 +923,57 @@ func copyLocalManifests(manifestIDs map[int]string) int {
 	return copied
 }
 
+func applyPinnedManifests(opts *HandoffOptions) []string {
+	if !opts.PreservePins || len(opts.PinnedManifests) == 0 {
+		return nil
+	}
+
+	depotIDs := make([]int, 0, len(opts.PinnedManifests))
+	for depotID := range opts.PinnedManifests {
+		if depotID > 0 {
+			depotIDs = append(depotIDs, depotID)
+		}
+	}
+	sort.Ints(depotIDs)
+
+	conflicts := make([]string, 0)
+	for _, depotID := range depotIDs {
+		manifestGID := strings.TrimSpace(opts.PinnedManifests[depotID])
+		if manifestGID == "" {
+			continue
+		}
+		if existing := opts.ManifestIDs[depotID]; existing != "" && existing != manifestGID {
+			conflicts = append(conflicts, fmt.Sprintf(
+				"depot %d: imported manifest %s overrides existing manifest %s", depotID, manifestGID, existing,
+			))
+		}
+		opts.ManifestIDs[depotID] = manifestGID
+	}
+	return conflicts
+}
+
+func seedLocalManifestFiles(opts *HandoffOptions) int {
+	if !opts.PreservePins || len(opts.LocalManifestFiles) == 0 {
+		return 0
+	}
+
+	seeded := 0
+	for depotID, data := range opts.LocalManifestFiles {
+		if depotID <= 0 || len(data) == 0 {
+			continue
+		}
+		manifestGID := opts.PinnedManifests[depotID]
+		if manifestGID == "" {
+			manifestGID = opts.ManifestIDs[depotID]
+		}
+		if manifestGID == "" {
+			continue
+		}
+		seeded += saveManifestToDepotCache(depotID, manifestGID, data)
+	}
+	return seeded
+}
+
 func mergeDepotMetadata(keys, manifests, foundKeys, foundManifests map[int]string) {
 	for depotID, key := range foundKeys {
 		if keys[depotID] == "" && key != "" {
@@ -935,6 +1001,11 @@ func cloneHandoffOptions(opts *HandoffOptions) *HandoffOptions {
 	clone.DepotKeys = cloneIntStringMap(opts.DepotKeys)
 	clone.ManifestIDs = cloneIntStringMap(opts.ManifestIDs)
 	clone.AppTokens = cloneIntStringMap(opts.AppTokens)
+	clone.PinnedManifests = cloneIntStringMap(opts.PinnedManifests)
+	clone.LocalManifestFiles = make(map[int][]byte, len(opts.LocalManifestFiles))
+	for depotID, data := range opts.LocalManifestFiles {
+		clone.LocalManifestFiles[depotID] = append([]byte(nil), data...)
+	}
 	return &clone
 }
 

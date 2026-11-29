@@ -758,3 +758,63 @@ func TestScanInstallFailureLogsCorrelatesDepots(t *testing.T) {
 		t.Fatalf("unrelated 401 must not fail install: %v", err)
 	}
 }
+
+func TestPerformHandoffAppliesImportedPins(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("STEAM_DIR", filepath.Join(tmpHome, ".local/share/Steam"))
+	t.Setenv("HUBCAP_API_KEY", "")
+
+	cacheDir := filepath.Join(tmpHome, ".local/share/Steam", "depotcache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	keyA := strings.Repeat("a", 64)
+	keyB := strings.Repeat("b", 64)
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:              620,
+		AppName:            "Portal 2",
+		DepotKeys:          map[int]string{620: keyA, 621: keyB},
+		ManifestIDs:        map[int]string{621: "999"},
+		ConfigPath:         cfgPath,
+		ImportSource:       "Portal.lua",
+		PinnedManifests:    map[int]string{621: "111"},
+		PreservePins:       true,
+		LocalManifestFiles: map[int][]byte{621: []byte("manifest-111")},
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if !strings.Contains(res.MetadataWarning, "overrides existing manifest 999") {
+		t.Fatalf("unexpected metadata warning %q", res.MetadataWarning)
+	}
+	if res.ManifestsSeeded < 1 {
+		t.Fatalf("expected imported manifest to be seeded: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "621_111.manifest")); err != nil {
+		t.Fatalf("expected imported manifest file: %v", err)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	if got, ok := mgr.GetMapEntry("ManifestIds", "621"); !ok || got != "111" {
+		t.Fatalf("config ManifestIds[621] = %q (ok=%v):\n%s", got, ok, string(content))
+	}
+
+	ks, err := metadata.LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ks.GetManifestID(621); !ok || got != "111" {
+		t.Fatalf("key store ManifestIds[621] = %q (ok=%v)", got, ok)
+	}
+}
