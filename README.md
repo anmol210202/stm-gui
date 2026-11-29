@@ -2,7 +2,8 @@
   <img src="https://gitlab.com/stmproject/stm/-/raw/master/.gitlab/logo.png" alt="Steam Tool Manager" width="220" />
 </p>
 
-# Steam Tool Manager (`stm`)
+Steam Tool Manager (`stm`)
+--------------------------
 
 <p align="center">
   <a href="https://github.com/AceSLS/SLSsteam"><img src="https://img.shields.io/badge/SLSsteam-AceSLS-89b4fa?style=for-the-badge&logo=github" alt="SLSsteam: AceSLS"/></a>
@@ -12,120 +13,110 @@
   <a href="https://store.steampowered.com/steamos"><img src="https://img.shields.io/badge/SteamOS%20%7C%20Linux-Verified-a6e3a1?style=for-the-badge&logo=linux" alt="SteamOS Verified"/></a>
 </p>
 
-`stm` deploys the **official [AceSLS SLSsteam](https://github.com/AceSLS/SLSsteam)** hook on Linux and Steam Deck. `stm` itself is distributed by [stmproject/stm](https://gitlab.com/stmproject/stm); every SLSsteam component comes from AceSLS and is used unmodified.
+`stm` deploys the official [AceSLS SLSsteam](https://github.com/AceSLS/SLSsteam) hook on Linux and Steam Deck. `stm` itself lives at [stmproject/stm](https://gitlab.com/stmproject/stm); every SLSsteam component comes from AceSLS and is used unmodified.
 
-Managed paths:
+The CLI is deliberately small. The TUI is there when you want to browse.
 
-| Path | Purpose |
-| :--- | :--- |
-| `~/.local/share/SLSsteam/` | Official AceSLS release files |
-| `$XDG_CONFIG_HOME/SLSsteam/config.yaml` | SLSsteam config (default: `~/.config/SLSsteam/config.yaml`) |
-| `/tmp/SLSsteam.API` | Named pipe, present when `API: yes` is set in the config |
-| `~/.config/SLSsteam/plugins/*.lua` | Optional Lua plugins loaded by SLSsteam |
+### Documentation quick links
 
----
+* [Install](#install)
+* [Quick start](#quick-start)
+* [Commands](#commands)
+* [Why stm?](#why-stm)
+* [MANUAL.md](MANUAL.md) — the long-form guide, with the boring details included
+* [Troubleshooting](#troubleshooting)
+* [CHANGELOG.md](CHANGELOG.md)
+* [License](#license)
 
 ### Install
 
-```sh
+```
 curl -fsSL https://gitlab.com/stmproject/stm/-/raw/master/install.sh | sh
 stm install
 ```
 
-The shell installer downloads and verifies `stm` from `stmproject/stm`, then runs `stm install`, which installs AceSLS SLSsteam and the configured launchers.
+The shell installer fetches a verified `stm` binary, then `stm install` deploys AceSLS SLSsteam and the managed launchers. It does not need root.
 
-No root is required, but the installer does write outside `~/.local`: it creates `~/.config/environment.d/60-stm.conf`, adds `~/.local/bin` to shell profiles (`~/.bashrc`, `~/.profile`, `~/.zshrc`), and creates `~/.zfunc` for zsh completion.
+It does write a few files outside `~/.local`, so it can put Steam on the right environment:
 
----
+| Path | Why |
+| :--- | :--- |
+| `~/.config/environment.d/60-stm.conf` | Exposes the managed environment to GUI sessions |
+| `~/.bashrc`, `~/.profile`, `~/.zshrc` | Adds `~/.local/bin` to `PATH` |
+| `~/.zfunc` | zsh completion |
+
+Managed runtime paths:
+
+| Path | Purpose |
+| :--- | :--- |
+| `~/.local/share/SLSsteam/` | Official AceSLS release files |
+| `$XDG_CONFIG_HOME/SLSsteam/config.yaml` | SLSsteam config, usually `~/.config/SLSsteam/config.yaml` |
+| `/tmp/SLSsteam.API` | API pipe, present when `API: yes` is set |
+| `~/.config/SLSsteam/plugins/*.lua` | Optional Lua plugins loaded by SLSsteam |
+
+### Quick start
+
+```
+stm install
+stm doctor
+stm tui
+```
+
+That is the whole first-run loop. Add a game with `stm add 3404260`, or import a build-locked Lua file with `stm add ~/Downloads/3404260_26577163.lua --lock --install`. After Steam finishes doing its thing, `stm verify <appid>` tells you whether saves and achievement schemas are actually usable.
+
+If something looks off, do not guess. Start with `stm doctor`, then read [MANUAL.md](MANUAL.md). It walks through configs, login modes, caches, TUI keys, and the failure messages that are easy to misread.
 
 ### Commands
 
-| Command | Description |
+| Command | What it does |
 | :--- | :--- |
 | `stm install [--64]` | Deploy and configure AceSLS and selected components |
 | `stm update` | Update `stm`, then re-apply managed components |
 | `stm launch [--foreground]` | Start Steam with the managed environment and hooks |
-| `stm doctor [--status\|--fix [AppID]]` | Check health, show install state, or repair system/app drift |
-| `stm tui` | Interactive library of STM/SLSsteam-unlocked games, plus search, cloud, and status tabs |
+| `stm doctor [--status\|--fix [AppID]]` | Check health, show install state, or repair drift |
+| `stm tui` | Browse managed games, search the Store, inspect cloud/status |
 | `stm search <title>` | Search the Steam Store by title |
-| `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua file, optionally install it, and control version locking |
-| `stm plan <appid> [--language <lang>]` | Preview depots, DLCs, saves, achievements, and next actions |
-| `stm post <appid> [--drm] [--shortcuts]` | Run post-install DRM unpack and shortcut refresh after Steam finishes |
+| `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua file, with optional version locking |
+| `stm plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements, and next actions |
+| `stm post <appid> [--drm] [--shortcuts]` | Run post-install DRM unpack and shortcut refresh |
 | `stm remove <appid>` | Remove an AppID from the managed config |
 | `stm list` | List games unlocked by STM/SLSsteam |
 | `stm verify <appid>` | Verify install, saves, and achievements for an app |
-| `stm config get\|set\|unset <key> [value]` | Manage local settings such as the Steam API key and Hubcap key |
+| `stm config get\|set\|unset <key> [value]` | Manage local settings such as API keys |
 | `stm cloud status\|list\|sync` | Inspect and sync CloudRedirect saves |
-| `stm cheevo generate [AppID\|--all]` | Generate achievement schemas (`stm cheevo set-key <key>` configures the Steam Web API key) |
+| `stm cheevo generate [AppID\|--all]` | Generate achievement schemas; `stm cheevo set-key <key>` configures the Steam Web API key |
 | `stm drm check\|unpack\|restore <AppID\|path>` | Detect, unpack, or restore SteamStub DRM handling |
 | `stm report [--copy\|--logs [count]]` | Generate a sanitized support report or print the log tail |
 | `stm completion <bash\|zsh\|fish>` | Print shell completion script |
-| `stm version [--credits]` | Print the installed `stm` version or component credits |
+| `stm version [--credits]` | Print the installed version or component credits |
 | `stm help` | Show command help |
 
----
+Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `rollback` still work, but they are hidden from help and completions. The same jobs are available through `doctor --status`, `doctor --fix`, `report --logs`, and `version --credits`.
 
-### Highlights
+### Why stm?
 
-- **AceSLS-only**: stock AceSLS releases, no patched forks or injected upstream code.
-- **Zero Root**: no elevated privileges required; see the install note for files written under `~/.config`.
-- **64-bit Hook**: loads the official `SLSsteam.so` through the Steam launch environment.
-- **Self-Healing**: `stm doctor` detects issues and `stm doctor --fix` repairs configuration drift and Steam update conflicts.
-- **Release Gates**: `stm add --install`, `stm verify`, and `stm doctor --fix <appid>` fail loudly unless CloudRedirect saves and achievement schemas are ready.
-- **Optional Extras**: third-party tools are additive and independent of the core hook.
+* **AceSLS-only.** Stock AceSLS releases, used as shipped.
+* **Zero root.** No elevated privileges for the normal install.
+* **64-bit hook.** Loads the official `SLSsteam.so` through the Steam launch environment.
+* **Self-healing.** `stm doctor` detects drift and `stm doctor --fix` repairs it.
+* **Fails closed.** `add --install`, `verify`, and `doctor --fix <appid>` refuse to call success on zero-depot installs, broken saves, or missing achievement schemas.
+* **Build locking.** Static `.lua` import reads active `setManifestid` pins without executing Lua. `--lock` imports pins; `--no-lock` ignores them.
+* **Still optional.** CloudRedirect, SLS-AH, Hubcap, Steamless, and Store search are add-ons, not core hook requirements.
 
----
-
-### v3.2.0 — Armada
-
-This minor release adds static `.lua` import and build-version locking, fixed TUI viewports, and a trimmed CLI surface. `stm add <file.lua|bundle.zip> --lock [--install]` reads active `setManifestid` pins without executing Lua; `--no-lock` ignores imported pins. CloudRedirect saves, SLS-AH achievements, Hubcap, Steamless handling, and Steam Store search are unchanged.
-
-Overlapping commands are folded into `doctor --status/--fix`, `report --logs`, and `version --credits`. Legacy maintenance verbs still work but are hidden from help and completions.
-
-AceSLS components are unchanged from v3.1.0. After upgrading, run `stm doctor` and `stm verify <appid>` for each managed game.
-
----
-
-### v3.0.0 — Armada
-
-This is a major release. `stm` now deploys only official AceSLS components, manages plugins and the API pipe natively, and fails closed unless installs, saves, and achievement schemas are ready. HubcapDB manifest packages are queried during `stm add` alongside lua.tools metadata.
-
-Breaking changes: Lumen/CEF runtime patching and fork-based `SLSsteam` assets are no longer supported. After upgrading, run `stm install`, `stm doctor`, and `stm verify <appid>` for each managed game.
-
----
-
-### Optional third-party components
-
-These tools are retained as optional add-ons. They are not part of AceSLS and are not required for the core Steam hook:
-
-- **CloudRedirect** — cloud save sync (`stm cloud ...`).
-- **SLS-AH achievement tooling** — local achievement schema generation (`stm cheevo ...`).
-- **Hubcap** — optional manifest and depot metadata index (`stm config set hubcap_key <key>`).
-- **Steamless DRM** — SteamStub inspection and unpacking (`stm drm ...`).
-
----
+Extraction of AceSLS archives needs an external `7z` on `PATH`. Everything else is bundled in `stm`.
 
 ### Troubleshooting
 
-If components stop responding after a Steam update, run:
+Start here:
 
-```sh
+```
 stm doctor
 stm doctor --fix
-```
-
-To inspect the sanitized log tail or generate a diagnostic report for support:
-
-```sh
 stm report --logs
 stm report
 ```
 
-```sh
-stm report
-```
-
----
+For the full walkthrough — config keys, login modes, cache locations, env overrides, TUI keys, import semantics, and what each failure message means — see [MANUAL.md](MANUAL.md). It is written for the person who wants to know why, not just which command to paste.
 
 ### License
 
