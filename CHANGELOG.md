@@ -2,9 +2,13 @@
 
 Notable changes to `stm`, newest first. Patch releases before v3.0.0 are visible in the git tags.
 
-## Unreleased
+## v3.4.0 — Armada
 
-Add `stm cloud auth <gdrive|onedrive>`. It performs the CloudRedirect OAuth flow directly from `stm`, writes the provider token file, and removes the dependency on the old in-game cloud menu for first-time cloud setup.
+This minor release adds `stm cloud auth <gdrive|onedrive>`. It performs the CloudRedirect OAuth flow directly from `stm`, writes the provider token file, and removes the dependency on the old in-game cloud menu for first-time cloud setup.
+
+It also isolates lua.tools auth tests from the real `~/.local/share/stm/state.json`, so running the test suite no longer replaces a signed-in session with test credentials.
+
+AceSLS components are unchanged from v3.3.0. Authenticate each cloud provider with `stm cloud auth <provider>` after upgrading if it is not already configured.
 
 ## v3.3.0 — Armada
 
