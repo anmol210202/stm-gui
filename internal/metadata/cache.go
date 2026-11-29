@@ -1,12 +1,11 @@
 package metadata
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
-	"strings"
+	"time"
 )
 
 func cacheRoot() string {
@@ -17,51 +16,102 @@ func cacheRoot() string {
 	return filepath.Join(home, ".local", "state", "stm", "cache")
 }
 
-func manifestCacheDirs() []string {
-	root := cacheRoot()
-	return []string{
-		filepath.Join(root, "hubcap"),
-		filepath.Join(root, "luatools"),
+func hubcapManifestCacheDir() string {
+	return filepath.Join(cacheRoot(), "hubcap")
+}
+
+func luaToolsManifestCacheDir() string {
+	return filepath.Join(cacheRoot(), "luatools")
+}
+
+type CacheStatus struct {
+	Fresh int
+	Stale int
+}
+
+type MetadataStatus struct {
+	Hubcap           CacheStatus
+	LuaTools         CacheStatus
+	HubcapRequests   int
+	LuaToolsRequests int
+}
+
+// MetadataStatusSnapshot reports cache freshness and today's revalidation counts without fetching anything.
+func MetadataStatusSnapshot() MetadataStatus {
+	counts := RefreshBudgetCounts()
+	return MetadataStatus{
+		Hubcap:           cacheStatusForDir(hubcapManifestCacheDir(), true),
+		LuaTools:         cacheStatusForDir(luaToolsManifestCacheDir(), false),
+		HubcapRequests:   counts[providerHubcap],
+		LuaToolsRequests: counts[providerLuaTools],
 	}
 }
 
-func CachedManifestAppIDs() []int {
-	seen := make(map[int]bool)
-	for _, dir := range manifestCacheDirs() {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+func cacheStatusForDir(dir string, hubcap bool) CacheStatus {
+	status := CacheStatus{}
+	ttl := luaToolsCacheTTL
+	if hubcap {
+		ttl = hubcapCacheTTL
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return status
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
 			continue
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			base := strings.TrimSuffix(name, filepath.Ext(name))
-			if idx := strings.IndexByte(base, '-'); idx > 0 {
-				base = base[:idx]
-			}
-			appID, err := strconv.Atoi(base)
-			if err == nil && appID > 0 {
-				seen[appID] = true
-			}
+		fetchedAt, ok := cacheEntryTime(filepath.Join(dir, entry.Name()), hubcap)
+		if !ok {
+			status.Stale++
+			continue
+		}
+		age := time.Since(fetchedAt)
+		if age >= 0 && age <= ttl {
+			status.Fresh++
+		} else {
+			status.Stale++
 		}
 	}
-
-	ids := make([]int, 0, len(seen))
-	for appID := range seen {
-		ids = append(ids, appID)
-	}
-	sort.Ints(ids)
-	return ids
+	return status
 }
 
-func ClearManifestCaches() error {
-	var failures []string
-	for _, dir := range manifestCacheDirs() {
-		if err := os.RemoveAll(dir); err != nil {
-			failures = append(failures, err.Error())
+func cacheEntryTime(path string, hubcap bool) (time.Time, bool) {
+	if !hubcap {
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			return time.Time{}, false
 		}
+		return info.ModTime(), true
 	}
-	if len(failures) > 0 {
-		return fmt.Errorf("clearing metadata cache: %s", strings.Join(failures, "; "))
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, false
 	}
-	return nil
+	var entry hubcapCacheEntry
+	if err := json.Unmarshal(data, &entry); err != nil || entry.FetchedAt <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(entry.FetchedAt, 0), true
+}
+
+func formatCacheAge(fetchedAt time.Time) string {
+	if fetchedAt.IsZero() {
+		return "an unknown time"
+	}
+	age := time.Since(fetchedAt)
+	if age < 0 {
+		return "a future timestamp"
+	}
+	if age < 2*time.Minute {
+		return "just now"
+	}
+	if age < time.Hour {
+		return fmt.Sprintf("%d minute(s) ago", int(age.Minutes()))
+	}
+	if age < 48*time.Hour {
+		return fmt.Sprintf("%.1f hours ago", age.Hours())
+	}
+	return fmt.Sprintf("%d days ago", int(age.Hours()/24))
 }

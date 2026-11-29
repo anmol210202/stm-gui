@@ -32,6 +32,8 @@ type HubcapPackage struct {
 	DepotKeys     map[int]string
 	ManifestIDs   map[int]string
 	ManifestFiles map[int][]byte
+	Stale         bool
+	Warning       string
 }
 
 var hubcapManifestFileRe = regexp.MustCompile(`^(\d+)_(\d+)\.manifest$`)
@@ -63,33 +65,32 @@ func hubcapCachePath(appID int, key string) string {
 	return filepath.Join(cacheRoot(), "hubcap", fmt.Sprintf("%d-%s.json", appID, hubcapKeyHash(key)))
 }
 
-func loadHubcapCache(appID int, key string) (*HubcapPackage, bool) {
+func readHubcapCache(appID int, key string) (*HubcapPackage, bool, time.Time) {
 	if os.Getenv("STM_HUBCAP_NO_CACHE") != "" {
-		return nil, false
+		return nil, false, time.Time{}
 	}
 	data, err := os.ReadFile(hubcapCachePath(appID, key))
 	if err != nil {
-		return nil, false
+		return nil, false, time.Time{}
 	}
 	var entry hubcapCacheEntry
 	if err := json.Unmarshal(data, &entry); err != nil {
-		return nil, false
+		return nil, false, time.Time{}
 	}
 	if entry.KeyHash != hubcapKeyHash(key) {
-		return nil, false
+		return nil, false, time.Time{}
 	}
-	age := time.Since(time.Unix(entry.FetchedAt, 0))
-	if age < 0 || age > hubcapCacheTTL {
-		return nil, false
-	}
+	fetchedAt := time.Unix(entry.FetchedAt, 0)
+	age := time.Since(fetchedAt)
+	fresh := age >= 0 && age <= hubcapCacheTTL
 	if !entry.HasManifest {
-		return newHubcapPackage(appID), true
+		return newHubcapPackage(appID), fresh, fetchedAt
 	}
 	pkg, err := hubcapPackageFromArchive(appID, entry.Archive)
 	if err != nil {
-		return nil, false
+		return nil, false, time.Time{}
 	}
-	return pkg, true
+	return pkg, fresh, fetchedAt
 }
 
 func saveHubcapCache(appID int, key string, hasManifest bool, archive []byte) {
@@ -118,6 +119,15 @@ func hubcapPackageFromArchive(appID int, archive []byte) (*HubcapPackage, error)
 
 // FetchHubcapPackage loads depot keys, manifest IDs, and manifest files from HubcapDB.
 func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
+	return fetchHubcapPackage(appID, apiKey, false)
+}
+
+// FetchHubcapPackageIgnoringBudget refreshes Hubcap metadata without consuming the local daily budget.
+func FetchHubcapPackageIgnoringBudget(appID int, apiKey string) (*HubcapPackage, error) {
+	return fetchHubcapPackage(appID, apiKey, true)
+}
+
+func fetchHubcapPackage(appID int, apiKey string, ignoreBudget bool) (*HubcapPackage, error) {
 	key := strings.TrimSpace(apiKey)
 	if appID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", appID)
@@ -125,32 +135,48 @@ func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
 	if key == "" {
 		return nil, fmt.Errorf("missing Hubcap API key")
 	}
-	if pkg, ok := loadHubcapCache(appID, key); ok {
-		return pkg, nil
+	cachedPkg, fresh, fetchedAt := readHubcapCache(appID, key)
+	if fresh {
+		return cachedPkg, nil
+	}
+	useStale := func(reason string) (*HubcapPackage, error) {
+		if cachedPkg == nil {
+			return nil, fmt.Errorf("%s", reason)
+		}
+		cachedPkg.Stale = true
+		cachedPkg.Warning = fmt.Sprintf("%s; using stale Hubcap cache from %s", reason, formatCacheAge(fetchedAt))
+		return cachedPkg, nil
+	}
+
+	if !ignoreBudget && !allowRefresh(providerHubcap) {
+		return useStale("Hubcap refresh budget exhausted for today")
 	}
 
 	statusURL := fmt.Sprintf("%s/status/%d", HubcapBaseURL, appID)
 	resp, err := hubcapGet(statusURL, key)
 	if err != nil {
-		return nil, err
+		return useStale(err.Error())
 	}
 	body, err := readHubcapBody(resp, 1<<20)
 	if err != nil {
-		return nil, err
+		return useStale(err.Error())
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("invalid or unauthorized Hubcap API key")
+		return useStale("invalid or unauthorized Hubcap API key")
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("game %d not found on Hubcap", appID)
+		return useStale(fmt.Sprintf("game %d not found on Hubcap", appID))
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return useStale("Hubcap API daily limit reached")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("hubcap status returned HTTP %d", resp.StatusCode)
+		return useStale(fmt.Sprintf("hubcap status returned HTTP %d", resp.StatusCode))
 	}
 
 	var status hubcapStatusResponse
 	if err := json.Unmarshal(body, &status); err != nil {
-		return nil, fmt.Errorf("failed parsing Hubcap status: %w", err)
+		return useStale(fmt.Sprintf("failed parsing Hubcap status: %v", err))
 	}
 	if !status.ManifestFileExists {
 		saveHubcapCache(appID, key, false, nil)
@@ -160,28 +186,28 @@ func FetchHubcapPackage(appID int, apiKey string) (*HubcapPackage, error) {
 	manifestURL := fmt.Sprintf("%s/manifest/%d", HubcapBaseURL, appID)
 	resp, err = hubcapGet(manifestURL, key)
 	if err != nil {
-		return nil, err
+		return useStale(err.Error())
 	}
 	archive, err := readHubcapBody(resp, 64<<20)
 	if err != nil {
-		return nil, err
+		return useStale(err.Error())
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("invalid or unauthorized Hubcap API key")
+		return useStale("invalid or unauthorized Hubcap API key")
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("no Hubcap manifest for app %d", appID)
+		return useStale(fmt.Sprintf("no Hubcap manifest for app %d", appID))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, fmt.Errorf("Hubcap API daily limit reached")
+		return useStale("Hubcap API daily limit reached")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Hubcap manifest download returned HTTP %d", resp.StatusCode)
+		return useStale(fmt.Sprintf("Hubcap manifest download returned HTTP %d", resp.StatusCode))
 	}
 
 	pkg, err := hubcapPackageFromArchive(appID, archive)
 	if err != nil {
-		return nil, err
+		return useStale(err.Error())
 	}
 	saveHubcapCache(appID, key, true, archive)
 	return pkg, nil

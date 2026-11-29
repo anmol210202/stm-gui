@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -36,11 +35,6 @@ const (
 	defaultSeparatorWidth    = 72
 	settingsInputPlaceholder = "Paste API key..."
 	luaToolsLumenSession     = "available via Lumen session"
-)
-
-var (
-	refreshHubcapPackage    = metadata.FetchHubcapPackage
-	refreshLuaToolsManifest = metadata.FetchLuaToolsManifest
 )
 
 type tabIndex int
@@ -118,6 +112,7 @@ type model struct {
 	cachedKeys               int
 	settingsInput            textinput.Model
 	inputtingKey             string
+	ignoreMetadataBudget     bool
 }
 
 // Msg types
@@ -151,17 +146,6 @@ type refreshDoneMsg struct {
 	cachedKeys    int
 	full          bool
 	err           error
-}
-
-type cacheRefreshDoneMsg struct {
-	apps            int
-	hubcap          int
-	luaTools        int
-	failed          int
-	hubcapEnabled   bool
-	luaToolsEnabled bool
-	lastErr         error
-	err             error
 }
 
 type cloudStatusDoneMsg struct {
@@ -253,27 +237,28 @@ func initialModel() model {
 	}
 
 	m := model{
-		activeTab:        tabLibrary,
-		version:          "dev",
-		spinner:          s,
-		searchInput:      ti,
-		settingsInput:    si,
-		libSearchInput:   li,
-		installedNames:   make(map[int]string),
-		appStates:        make(map[int]appstate.Record),
-		librarySort:      sortByAppID,
-		selectedDLCs:     make(map[int]bool),
-		systemStatus:     slsapi.GetSystemStatus(),
-		hubcapKey:        config.GetHubcapKey(),
-		steamAPIKey:      config.GetSteamAPIKey(),
-		luaToolsToken:    luaToolsSessionValue(),
-		cachedKeys:       cachedKeys,
-		libraryViewport:  viewport.New(0, 13),
-		searchViewport:   viewport.New(0, 20),
-		statusViewport:   viewport.New(0, fixedPanelHeight),
-		settingsViewport: viewport.New(0, fixedPanelHeight),
-		cloudViewport:    viewport.New(0, 20),
-		detailsViewport:  viewport.New(0, fixedPanelHeight),
+		activeTab:            tabLibrary,
+		version:              "dev",
+		spinner:              s,
+		searchInput:          ti,
+		settingsInput:        si,
+		libSearchInput:       li,
+		installedNames:       make(map[int]string),
+		appStates:            make(map[int]appstate.Record),
+		librarySort:          sortByAppID,
+		selectedDLCs:         make(map[int]bool),
+		systemStatus:         slsapi.GetSystemStatus(),
+		hubcapKey:            config.GetHubcapKey(),
+		steamAPIKey:          config.GetSteamAPIKey(),
+		luaToolsToken:        luaToolsSessionValue(),
+		cachedKeys:           cachedKeys,
+		ignoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
+		libraryViewport:      viewport.New(0, 13),
+		searchViewport:       viewport.New(0, 20),
+		statusViewport:       viewport.New(0, fixedPanelHeight),
+		settingsViewport:     viewport.New(0, fixedPanelHeight),
+		cloudViewport:        viewport.New(0, 20),
+		detailsViewport:      viewport.New(0, fixedPanelHeight),
 	}
 	m.syncViewports()
 	return m
@@ -781,76 +766,6 @@ func refreshLibraryCmd() tea.Cmd {
 	}
 }
 
-func refreshMetadataCacheCmd(appIDs []int, hubcapKey string) tea.Cmd {
-	return func() tea.Msg {
-		ids := append(metadata.CachedManifestAppIDs(), appIDs...)
-		sort.Ints(ids)
-		unique := ids[:0]
-		for _, appID := range ids {
-			if len(unique) == 0 || unique[len(unique)-1] != appID {
-				unique = append(unique, appID)
-			}
-		}
-
-		if err := metadata.ClearManifestCaches(); err != nil {
-			return cacheRefreshDoneMsg{err: err}
-		}
-
-		result := cacheRefreshDoneMsg{apps: len(unique)}
-		hubcapKey = strings.TrimSpace(hubcapKey)
-		result.hubcapEnabled = hubcapKey != ""
-		result.luaToolsEnabled = metadata.LuaToolsSessionAvailable()
-		if len(unique) == 0 || (!result.hubcapEnabled && !result.luaToolsEnabled) {
-			return result
-		}
-
-		jobs := make(chan int)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		recordError := func(err error) {
-			mu.Lock()
-			defer mu.Unlock()
-			result.failed++
-			if result.lastErr == nil {
-				result.lastErr = err
-			}
-		}
-
-		for i := 0; i < 4; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for appID := range jobs {
-					if result.hubcapEnabled {
-						if _, err := refreshHubcapPackage(appID, hubcapKey); err != nil {
-							recordError(err)
-						} else {
-							mu.Lock()
-							result.hubcap++
-							mu.Unlock()
-						}
-					}
-					if result.luaToolsEnabled {
-						if _, err := refreshLuaToolsManifest(appID); err != nil {
-							recordError(err)
-						} else {
-							mu.Lock()
-							result.luaTools++
-							mu.Unlock()
-						}
-					}
-				}
-			}()
-		}
-		for _, appID := range unique {
-			jobs <- appID
-		}
-		close(jobs)
-		wg.Wait()
-		return result
-	}
-}
-
 func generateAchievementSchemasCmd(apiKey string) tea.Cmd {
 	return func() tea.Msg {
 		steamDir, err := steam.FindSteamDir()
@@ -905,13 +820,14 @@ func verifyAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
 	}
 }
 
-func repairAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
+func repairAppCmd(appID int, name string, dlcIDs []int, ignoreBudget bool) tea.Cmd {
 	return func() tea.Msg {
 		cloudErr := install.EnsureCloudRedirectConfig()
 		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
-			AppID:     appID,
-			AppName:   name,
-			DLCAppIDs: dlcIDs,
+			AppID:                appID,
+			AppName:              name,
+			DLCAppIDs:            dlcIDs,
+			IgnoreMetadataBudget: ignoreBudget,
 		})
 		if err == nil && cloudErr != nil {
 			err = cloudErr
@@ -919,7 +835,7 @@ func repairAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
 		if err != nil {
 			return appRepairDoneMsg{result: res, err: err}
 		}
-		record, _, _ := makeAppRecord(appID, name, dlcIDs, res.AchievementSkips)
+		record, _, _ := makeAppRecord(appID, name, res.DLCAppIDs, res.AchievementSkips)
 		persistErr := appstate.Upsert(record)
 		return appRepairDoneMsg{record: record, result: res, err: persistErr}
 	}
@@ -1032,7 +948,7 @@ func fetchDetailsCmd(appID int) tea.Cmd {
 	}
 }
 
-func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, autoInstall ...bool) tea.Cmd {
+func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, ignoreBudget bool, autoInstall ...bool) tea.Cmd {
 	install := false
 	if len(autoInstall) > 0 {
 		install = autoInstall[0]
@@ -1053,12 +969,13 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, autoI
 
 	return func() tea.Msg {
 		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
-			AppID:        info.AppID,
-			AppName:      info.Name,
-			DLCAppIDs:    dlcList,
-			DLCDetails:   info.DLCNames,
-			LibraryIndex: 0,
-			AutoInstall:  install,
+			AppID:                info.AppID,
+			AppName:              info.Name,
+			DLCAppIDs:            dlcList,
+			DLCDetails:           info.DLCNames,
+			LibraryIndex:         0,
+			AutoInstall:          install,
+			IgnoreMetadataBudget: ignoreBudget,
 		})
 		return handoffDoneMsg{res: res, err: err}
 	}
@@ -1135,24 +1052,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if len(missing) > 0 {
 			cmds = append(cmds, resolveMissingNamesCmd(missing))
-		}
-
-	case cacheRefreshDoneMsg:
-		m.loading = false
-		switch {
-		case msg.err != nil:
-			m.statusMsg = fmt.Sprintf("Cache refresh failed: %v", msg.err)
-		case msg.apps == 0:
-			m.statusMsg = "✓ Metadata cache cleared; no cached apps to refresh"
-		case !msg.hubcapEnabled && !msg.luaToolsEnabled:
-			m.statusMsg = "✓ Metadata cache cleared; configure Hubcap or lua.tools to refetch"
-		case msg.hubcap == 0 && msg.luaTools == 0 && msg.failed > 0:
-			m.statusMsg = fmt.Sprintf("Cache refresh failed: %v", msg.lastErr)
-		default:
-			m.statusMsg = fmt.Sprintf("✓ Cache refreshed for %d apps (Hubcap %d, lua.tools %d)", msg.apps, msg.hubcap, msg.luaTools)
-			if msg.failed > 0 {
-				m.statusMsg += "; some sources unavailable"
-			}
 		}
 
 	case achievementSchemasDoneMsg:
@@ -1600,10 +1499,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
-		case "C":
+		case "B":
 			if m.activeTab == tabSettings && !m.loading && !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
-				m.statusMsg = "Refreshing Hubcap and lua.tools cache..."
-				cmds = append(cmds, beginLoading(&m), refreshMetadataCacheCmd(m.installedApps, m.hubcapKey))
+				m.ignoreMetadataBudget = !m.ignoreMetadataBudget
+				if m.ignoreMetadataBudget {
+					m.statusMsg = "✓ Local metadata budget bypass enabled for add/repair"
+				} else {
+					m.statusMsg = "Local metadata budget bypass disabled"
+				}
 			}
 
 		case "r":
@@ -1638,7 +1541,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "R":
 			if appID, name, dlcIDs, ok := m.actionApp(); ok {
-				cmds = append(cmds, beginLoading(&m), repairAppCmd(appID, name, dlcIDs))
+				cmds = append(cmds, beginLoading(&m), repairAppCmd(appID, name, dlcIDs, m.ignoreMetadataBudget))
 			}
 
 		case "p":
@@ -1723,7 +1626,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabLibrary:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, true))
 					}
 				} else if m.libSearchInput.Focused() {
 					m.libSearchInput.Blur()
@@ -1736,7 +1639,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabSearch:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, true))
 					}
 				} else if m.searchInput.Focused() {
 					query := strings.TrimSpace(m.searchInput.Value())
@@ -1762,7 +1665,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "i":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, true))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, true))
 			}
 
 		case "s":
@@ -1774,7 +1677,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "a":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, false))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, false))
 			}
 
 		case "g":
@@ -2399,6 +2302,12 @@ func (m model) settingsContent() string {
 
 	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
 
+	budgetStatus := "off (20 revalidations/day per provider)"
+	if m.ignoreMetadataBudget {
+		budgetStatus = "ON (add/repair ignores the local budget)"
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Budget Bypass:"), lipgloss.NewStyle().Foreground(ColorText).Render(budgetStatus)))
+
 	if m.luaToolsLogin != nil && m.luaToolsLoginURL != "" {
 		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Discord Login:") + "\n")
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Approve in your browser, or open:") + "\n")
@@ -2444,7 +2353,8 @@ func (m model) settingsContent() string {
 	b.WriteString("  • Press [l] for 1-click Discord browser login.\n")
 	b.WriteString("  • Press [c] to use a 6-character login code from the Discord bot /login.\n")
 	b.WriteString("  • Press [t] to paste an existing lua.tools access token.\n")
-	b.WriteString("  • Press [C] to clear and refetch cached Hubcap/lua.tools metadata.\n")
+	b.WriteString("  • Press [B] to toggle ignoring the local metadata budget for add/repair.\n")
+	b.WriteString("  • Metadata is fetched lazily during add/repair; no global cache refresh is needed.\n")
 	b.WriteString("  • Or use terminal: 'stm cheevo set-key <KEY>'\n")
 	b.WriteString("                     'stm config set hubcap_key <KEY>'\n")
 	b.WriteString("                     'stm config set luatools_token <TOKEN>'\n")
@@ -2476,7 +2386,11 @@ func (m model) renderFooter() string {
 		if m.inputtingKey != "" {
 			keys = "[Enter] Save   [Esc] Cancel"
 		} else {
-			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   [C] Refresh Cache   [r] Refresh   [q] Quit"
+			budgetLabel := "[B] Budget: off"
+			if m.ignoreMetadataBudget {
+				budgetLabel = "[B] Budget: ON"
+			}
+			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   " + budgetLabel + "   [r] Refresh   [q] Quit"
 		}
 	}
 	return StyleHelp.Render(keys)

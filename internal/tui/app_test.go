@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -980,101 +979,22 @@ func TestTUISettingsInputFocusDoesNotLeakAcrossTabs(t *testing.T) {
 	}
 }
 
-func TestTUICacheRefreshKeyStartsRefresh(t *testing.T) {
+func TestTUIHasNoCacheRefreshKeys(t *testing.T) {
 	setupTUITestEnv(t)
 
-	m := initialModel()
-	m.activeTab = tabSettings
-	m.hubcapKey = "test_key"
+	for _, key := range []rune{'C', 'H'} {
+		m := initialModel()
+		m.activeTab = tabSettings
+		m.hubcapKey = "test_key"
 
-	next, cmd := m.Update(runeKey('C'))
-	updated := next.(model)
-	if cmd == nil {
-		t.Fatal("expected cache refresh command")
-	}
-	if !updated.loading {
-		t.Fatal("expected loading state during cache refresh")
-	}
-	if !strings.Contains(updated.statusMsg, "Refreshing") {
-		t.Fatalf("expected refresh status, got %q", updated.statusMsg)
-	}
-}
-
-func TestTUICacheRefreshCmdClearsAndFetchesCaches(t *testing.T) {
-	tmp := setupTUITestEnv(t)
-	t.Setenv("LUATOOLS_TOKEN", "token")
-
-	cacheDir := filepath.Join(tmp, ".local", "state", "stm", "cache")
-	hubcapDir := filepath.Join(cacheDir, "hubcap")
-	luatoolsDir := filepath.Join(cacheDir, "luatools")
-	for _, dir := range []string{hubcapDir, luatoolsDir} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
+		next, _ := m.Update(runeKey(key))
+		updated := next.(model)
+		if updated.loading {
+			t.Fatalf("%c must not start a cache refresh", key)
 		}
-	}
-	if err := os.WriteFile(filepath.Join(hubcapDir, "620-0123456789abcdef.json"), []byte("{}"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(luatoolsDir, "620.lua"), []byte("addappid(620)"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	oldHubcap := refreshHubcapPackage
-	oldLuaTools := refreshLuaToolsManifest
-	t.Cleanup(func() {
-		refreshHubcapPackage = oldHubcap
-		refreshLuaToolsManifest = oldLuaTools
-	})
-
-	var hubcapCalls []int
-	var luaToolsCalls []int
-	refreshHubcapPackage = func(appID int, key string) (*metadata.HubcapPackage, error) {
-		hubcapCalls = append(hubcapCalls, appID)
-		return &metadata.HubcapPackage{}, nil
-	}
-	refreshLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
-		luaToolsCalls = append(luaToolsCalls, appID)
-		return &metadata.LuaToolsManifest{}, nil
-	}
-
-	msg := refreshMetadataCacheCmd([]int{620, 620}, "test_key")().(cacheRefreshDoneMsg)
-	if msg.apps != 1 {
-		t.Fatalf("expected one unique app, got %d", msg.apps)
-	}
-	if msg.hubcap != 1 || msg.luaTools != 1 {
-		t.Fatalf("unexpected refresh counts: hubcap=%d lua.tools=%d", msg.hubcap, msg.luaTools)
-	}
-	if len(hubcapCalls) != 1 || hubcapCalls[0] != 620 {
-		t.Fatalf("unexpected Hubcap calls: %v", hubcapCalls)
-	}
-	if len(luaToolsCalls) != 1 || luaToolsCalls[0] != 620 {
-		t.Fatalf("unexpected lua.tools calls: %v", luaToolsCalls)
-	}
-	for _, dir := range []string{hubcapDir, luatoolsDir} {
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("expected cache dir %s to be cleared, got %v", dir, err)
+		if strings.Contains(strings.ToLower(updated.statusMsg), "cache") {
+			t.Fatalf("%c must not report a cache refresh, got %q", key, updated.statusMsg)
 		}
-	}
-}
-
-func TestTUICacheRefreshDoneMsgUpdatesStatus(t *testing.T) {
-	setupTUITestEnv(t)
-
-	m := initialModel()
-	m.loading = true
-	next, _ := m.Update(cacheRefreshDoneMsg{
-		apps:            2,
-		hubcap:          1,
-		luaTools:        2,
-		hubcapEnabled:   true,
-		luaToolsEnabled: true,
-	})
-	updated := next.(model)
-	if updated.loading {
-		t.Fatal("expected loading to clear after cache refresh")
-	}
-	if !strings.Contains(updated.statusMsg, "Cache refreshed for 2 apps") {
-		t.Fatalf("unexpected cache refresh status: %q", updated.statusMsg)
 	}
 }
 
@@ -1295,5 +1215,47 @@ func TestTUIAppVerifyDoneUpdatesState(t *testing.T) {
 	}
 	if !strings.Contains(updated.statusMsg, "saves and achievements ready") {
 		t.Fatalf("unexpected verify status: %q", updated.statusMsg)
+	}
+}
+
+func TestTUIInitialBudgetBypassFromEnv(t *testing.T) {
+	setupTUITestEnv(t)
+	t.Setenv("STM_METADATA_IGNORE_BUDGET", "1")
+
+	m := initialModel()
+	if !m.ignoreMetadataBudget {
+		t.Fatal("expected STM_METADATA_IGNORE_BUDGET to initialize the TUI toggle")
+	}
+}
+
+func TestTUIBudgetBypassToggle(t *testing.T) {
+	setupTUITestEnv(t)
+	t.Setenv("STM_METADATA_IGNORE_BUDGET", "")
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	if m.ignoreMetadataBudget {
+		t.Fatal("expected budget bypass to start disabled")
+	}
+
+	next, _ := m.Update(runeKey('B'))
+	updated := next.(model)
+	if !updated.ignoreMetadataBudget {
+		t.Fatal("expected B to enable budget bypass")
+	}
+	if !strings.Contains(updated.statusMsg, "enabled") {
+		t.Fatalf("unexpected toggle status: %q", updated.statusMsg)
+	}
+	if !strings.Contains(updated.settingsContent(), "Budget Bypass:") {
+		t.Fatal("expected settings view to show budget bypass state")
+	}
+
+	next, _ = updated.Update(runeKey('B'))
+	updated = next.(model)
+	if updated.ignoreMetadataBudget {
+		t.Fatal("expected B to disable budget bypass")
+	}
+	if !strings.Contains(updated.statusMsg, "disabled") {
+		t.Fatalf("unexpected toggle status: %q", updated.statusMsg)
 	}
 }

@@ -47,3 +47,43 @@ func TestEnsureDeployedAndVerify(t *testing.T) {
 		t.Fatalf("Verify failed after repair: %v", err)
 	}
 }
+
+func TestEnsureDeployedWithChangesReportsWrites(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	_, changed, err := EnsureDeployedWithChanges()
+	if err != nil {
+		t.Fatalf("EnsureDeployedWithChanges failed: %v", err)
+	}
+	if len(changed) != len(Plugins) {
+		t.Fatalf("expected %d changed plugins, got %v", len(Plugins), changed)
+	}
+
+	_, changed, err = EnsureDeployedWithChanges()
+	if err != nil {
+		t.Fatalf("second EnsureDeployedWithChanges failed: %v", err)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("unchanged deployment must report no changes, got %v", changed)
+	}
+
+	legacy := filepath.Join(PluginDir(), "download.lua")
+	if err := os.WriteFile(legacy, []byte("legacy"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, changed, err = EnsureDeployedWithChanges()
+	if err != nil {
+		t.Fatalf("third EnsureDeployedWithChanges failed: %v", err)
+	}
+	found := false
+	for _, name := range changed {
+		if name == "download.lua" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("retired interceptor removal must be reported, got %v", changed)
+	}
+}

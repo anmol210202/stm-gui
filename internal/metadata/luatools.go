@@ -34,6 +34,8 @@ type LuaToolsManifest struct {
 	ManifestIDs map[int]string
 	AppTokens   map[int]string
 	ExtraAppIDs []int
+	Stale       bool
+	Warning     string
 }
 
 var (
@@ -69,11 +71,31 @@ func LuaToolsSessionAvailable() bool {
 
 // FetchLuaToolsManifest downloads and parses lua.tools metadata for an AppID.
 func FetchLuaToolsManifest(appID int) (*LuaToolsManifest, error) {
+	return fetchLuaToolsManifest(appID, false)
+}
+
+// FetchLuaToolsManifestIgnoringBudget refreshes lua.tools metadata without consuming the local daily budget.
+func FetchLuaToolsManifestIgnoringBudget(appID int) (*LuaToolsManifest, error) {
+	return fetchLuaToolsManifest(appID, true)
+}
+
+func fetchLuaToolsManifest(appID int, ignoreBudget bool) (*LuaToolsManifest, error) {
 	if appID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", appID)
 	}
 	if data, ok := cachedLuaToolsManifest(appID); ok {
 		return parseLuaToolsManifest(appID, string(data)), nil
+	}
+
+	staleData, staleAt, hasStale := readLuaToolsManifestCache(appID)
+	useStale := func(reason string) (*LuaToolsManifest, error) {
+		if !hasStale {
+			return nil, fmt.Errorf("%s", reason)
+		}
+		manifest := parseLuaToolsManifest(appID, string(staleData))
+		manifest.Stale = true
+		manifest.Warning = fmt.Sprintf("%s; using stale lua.tools cache from %s", reason, formatCacheAge(staleAt))
+		return manifest, nil
 	}
 
 	token, tokenErr := luaToolsToken()
@@ -90,10 +112,14 @@ func FetchLuaToolsManifest(appID int) (*LuaToolsManifest, error) {
 			if attempt > 0 {
 				luaToolsSleep(time.Duration(attempt) * time.Second)
 			}
+			if !ignoreBudget && !allowRefresh(providerLuaTools) {
+				lastErr = fmt.Errorf("lua.tools refresh budget exhausted for today")
+				break
+			}
 
 			req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 			if err != nil {
-				return nil, err
+				return useStale(err.Error())
 			}
 			req.Header.Set("Authorization", "Bearer "+token)
 
@@ -125,15 +151,10 @@ func FetchLuaToolsManifest(appID int) (*LuaToolsManifest, error) {
 		return parseLuaToolsManifest(appID, string(data)), nil
 	}
 
-	if os.Getenv("STM_LUATOOLS_NO_CACHE") == "" {
-		if data, err := os.ReadFile(manifestCachePath(appID)); err == nil && len(data) > 0 {
-			return parseLuaToolsManifest(appID, string(data)), nil
-		}
-	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("lua.tools metadata unavailable")
 	}
-	return nil, fmt.Errorf("manifest metadata unavailable: %v; community mirror fallback failed", lastErr)
+	return useStale(fmt.Sprintf("manifest metadata unavailable: %v; community mirror fallback failed", lastErr))
 }
 
 func parseLuaToolsManifest(appID int, content string) *LuaToolsManifest {
@@ -258,21 +279,29 @@ func saveManifestCache(appID int, data []byte) {
 	_ = os.WriteFile(path, data, 0644)
 }
 
-func cachedLuaToolsManifest(appID int) ([]byte, bool) {
+func readLuaToolsManifestCache(appID int) ([]byte, time.Time, bool) {
 	if os.Getenv("STM_LUATOOLS_NO_CACHE") != "" {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	path := manifestCachePath(appID)
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() == 0 {
-		return nil, false
-	}
-	age := time.Since(info.ModTime())
-	if age >= luaToolsCacheTTL {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) == 0 {
+		return nil, time.Time{}, false
+	}
+	return data, info.ModTime(), true
+}
+
+func cachedLuaToolsManifest(appID int) ([]byte, bool) {
+	data, fetchedAt, ok := readLuaToolsManifestCache(appID)
+	if !ok {
+		return nil, false
+	}
+	age := time.Since(fetchedAt)
+	if age < 0 || age >= luaToolsCacheTTL {
 		return nil, false
 	}
 	return data, true

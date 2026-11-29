@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,6 +42,8 @@ import (
 const (
 	Version = "3.4.0"
 )
+
+var fetchAppDetails = metadata.FetchAppDetails
 
 func printHelp() {
 	ui.PrintBanner(Version)
@@ -1059,34 +1062,109 @@ func parseAppIDArg(args []string) (int, bool) {
 	return appID, true
 }
 
-func lookupAppMetadata(appID int) (string, []int, map[int]string) {
-	info, err := metadata.FetchAppDetails(appID)
-	if err == nil && info != nil {
-		name := strings.TrimSpace(info.Name)
-		if name == "" {
-			name = metadata.ResolveAppNameFromAppInfo(appID)
-		}
-		if name == "" {
-			name = fmt.Sprintf("App %d", appID)
-		}
-		return name, info.DLCAppIDs, info.DLCNames
+func configuredDLCs(appID int) map[int]string {
+	cfgPath, err := handoff.ResolveConfigFile()
+	if err != nil {
+		return nil
 	}
-	name := metadata.ResolveAppNameFromAppInfo(appID)
-	dlcIDs := []int{}
-	if record, ok, err := appstate.Get(appID); err == nil && ok {
-		if name == "" && record.Name != "" {
-			name = record.Name
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return nil
+	}
+	return install.ParseSLSConfig(string(content)).GetDLCData(appID)
+}
+
+func fallbackDLCs(appID int, preferred map[int]string) ([]int, map[int]string) {
+	seen := make(map[int]bool)
+	ids := []int{}
+	add := func(id int) {
+		if id <= 0 || id == appID || seen[id] {
+			return
 		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if record, ok, err := appstate.Get(appID); err == nil && ok {
 		for _, id := range record.Achievements.CheckedAppIDs {
-			if id != appID {
-				dlcIDs = append(dlcIDs, id)
+			add(id)
+		}
+	}
+	configured := configuredDLCs(appID)
+	for id := range configured {
+		add(id)
+	}
+	sort.Ints(ids)
+
+	names := make(map[int]string, len(ids))
+	for id, name := range preferred {
+		if seen[id] && strings.TrimSpace(name) != "" {
+			names[id] = strings.TrimSpace(name)
+		}
+	}
+	for id, name := range configured {
+		if seen[id] && strings.TrimSpace(names[id]) == "" {
+			names[id] = strings.TrimSpace(name)
+		}
+	}
+	for id, name := range metadata.ResolveDLCNamesFromAppInfo(ids) {
+		if strings.TrimSpace(names[id]) == "" {
+			names[id] = strings.TrimSpace(name)
+		}
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(names[id]) == "" {
+			names[id] = fmt.Sprintf("App %d", id)
+		}
+	}
+	return ids, names
+}
+
+func lookupAppMetadata(appID int) (string, []int, map[int]string) {
+	name := ""
+	dlcIDs := []int{}
+	dlcNames := make(map[int]string)
+	seen := make(map[int]bool)
+	if info, err := fetchAppDetails(appID); err == nil && info != nil {
+		name = strings.TrimSpace(info.Name)
+		for _, id := range info.DLCAppIDs {
+			if id <= 0 || id == appID || seen[id] {
+				continue
 			}
+			seen[id] = true
+			dlcIDs = append(dlcIDs, id)
+		}
+		for id, dlcName := range info.DLCNames {
+			if seen[id] && strings.TrimSpace(dlcName) != "" {
+				dlcNames[id] = strings.TrimSpace(dlcName)
+			}
+		}
+	}
+	if len(dlcIDs) == 0 {
+		dlcIDs, dlcNames = fallbackDLCs(appID, dlcNames)
+	} else {
+		for id, dlcName := range metadata.ResolveDLCNamesFromAppInfo(dlcIDs) {
+			if strings.TrimSpace(dlcNames[id]) == "" {
+				dlcNames[id] = strings.TrimSpace(dlcName)
+			}
+		}
+		for _, id := range dlcIDs {
+			if strings.TrimSpace(dlcNames[id]) == "" {
+				dlcNames[id] = fmt.Sprintf("App %d", id)
+			}
+		}
+	}
+	if name == "" {
+		name = metadata.ResolveAppNameFromAppInfo(appID)
+	}
+	if name == "" {
+		if record, ok, err := appstate.Get(appID); err == nil && ok {
+			name = record.Name
 		}
 	}
 	if name == "" {
 		name = fmt.Sprintf("App %d", appID)
 	}
-	return name, dlcIDs, metadata.ResolveDLCNamesFromAppInfo(dlcIDs)
+	return name, dlcIDs, dlcNames
 }
 
 func installStateFromStatus(status *handoff.NativeInstallStatus, err error) (appstate.DownloadState, bool) {
@@ -1210,21 +1288,25 @@ func runAppRepairCommand(args []string) {
 	}
 
 	res, err := handoff.PerformHandoff(handoff.HandoffOptions{
-		AppID:      appID,
-		AppName:    name,
-		DLCAppIDs:  dlcIDs,
-		DLCDetails: dlcNames,
+		AppID:                appID,
+		AppName:              name,
+		DLCAppIDs:            dlcIDs,
+		DLCDetails:           dlcNames,
+		IgnoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
 	})
 	if err != nil {
 		ui.Fail(fmt.Sprintf("App repair failed: %v", err))
 		os.Exit(1)
 	}
 	fmt.Printf("  %sKeys/MRCs:%s %d/%d, manifests seeded %d, plugins %d\n", ui.Bold, ui.Reset, res.KeysAdded, res.MRCsResolved, res.ManifestsSeeded, res.PluginsDeployed)
+	sources := res.DLCSources
+	fmt.Printf("  %sDLCs:%s %d (store=%d lua=%d state=%d config=%d), plugins updated %d\n",
+		ui.Bold, ui.Reset, sources["final"], sources["store"], sources["lua"], sources["state"], sources["config"], res.PluginsChanged)
 
 	installStatus, installErr := handoff.InstallStatus(appID)
 	installState, installed := installStateFromStatus(installStatus, installErr)
 	saves := assurance.CheckSaves()
-	achievements := assurance.CheckAchievementsWithSkips(appID, dlcIDs, res.AchievementSkips)
+	achievements := assurance.CheckAchievementsWithSkips(appID, res.DLCAppIDs, res.AchievementSkips)
 	record := recordFromChecks(appID, name, installState, installed, saves, achievements)
 	if err := appstate.Upsert(record); err != nil {
 		ui.Warn(fmt.Sprintf("Could not persist repair state: %v", err))
@@ -1391,11 +1473,12 @@ func runPostCommand(args []string) {
 }
 
 type preparedAdd struct {
-	appID   int
-	appName string
-	dlcs    []int
-	opts    handoff.HandoffOptions
-	note    string
+	appID    int
+	appName  string
+	dlcs     []int
+	dlcNames map[int]string
+	opts     handoff.HandoffOptions
+	note     string
 }
 
 func isLuaImportPath(value string) bool {
@@ -1430,15 +1513,40 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 	}
 
 	appName := strings.TrimSpace(overrideName)
-	if appName == "" {
-		if info, err := metadata.FetchAppDetails(appID); err == nil && info != nil {
-			appName = info.Name
-		} else if localName := metadata.ResolveAppName(appID); localName != "" {
+	dlcIDs := []int{}
+	dlcNames := make(map[int]string)
+	seenDLC := make(map[int]bool)
+	addDLC := func(id int) {
+		if id <= 0 || id == appID || seenDLC[id] {
+			return
+		}
+		seenDLC[id] = true
+		dlcIDs = append(dlcIDs, id)
+	}
+	for _, id := range translated.ExtraAppIDs {
+		addDLC(id)
+	}
+	if info, err := fetchAppDetails(appID); err == nil && info != nil {
+		if appName == "" {
+			appName = strings.TrimSpace(info.Name)
+		}
+		for _, id := range info.DLCAppIDs {
+			addDLC(id)
+		}
+		for id, name := range info.DLCNames {
+			if seenDLC[id] && strings.TrimSpace(name) != "" {
+				dlcNames[id] = strings.TrimSpace(name)
+			}
+		}
+	} else if appName == "" {
+		if localName := metadata.ResolveAppName(appID); localName != "" {
 			appName = localName
-		} else {
-			appName = fmt.Sprintf("App %d", appID)
 		}
 	}
+	if appName == "" {
+		appName = fmt.Sprintf("App %d", appID)
+	}
+	sort.Ints(dlcIDs)
 
 	buildID := parsed.BuildID
 	if buildID == "" {
@@ -1452,21 +1560,24 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 		source, parsed.SHA256[:12], buildID, len(parsed.ActivePins()), lockState)
 
 	return preparedAdd{
-		appID:   appID,
-		appName: appName,
-		dlcs:    append([]int(nil), translated.ExtraAppIDs...),
-		note:    note,
+		appID:    appID,
+		appName:  appName,
+		dlcs:     dlcIDs,
+		dlcNames: dlcNames,
+		note:     note,
 		opts: handoff.HandoffOptions{
-			AppID:              appID,
-			AppName:            appName,
-			DLCAppIDs:          translated.ExtraAppIDs,
-			DepotKeys:          translated.DepotKeys,
-			AppTokens:          translated.AppTokens,
-			AutoInstall:        autoInstall,
-			ImportSource:       source,
-			PinnedManifests:    translated.ManifestIDs,
-			PreservePins:       lock,
-			LocalManifestFiles: manifests,
+			AppID:                appID,
+			AppName:              appName,
+			DLCAppIDs:            dlcIDs,
+			DLCDetails:           dlcNames,
+			DepotKeys:            translated.DepotKeys,
+			AppTokens:            translated.AppTokens,
+			AutoInstall:          autoInstall,
+			ImportSource:         source,
+			PinnedManifests:      translated.ManifestIDs,
+			PreservePins:         lock,
+			LocalManifestFiles:   manifests,
+			IgnoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
 		},
 	}, nil
 }
@@ -1530,6 +1641,7 @@ func runAddCommand(args []string) {
 		appID = prepared.appID
 		appName = prepared.appName
 		dlcs = prepared.dlcs
+		dlcNames = prepared.dlcNames
 		opts = prepared.opts
 		importNote = prepared.note
 	} else {
@@ -1540,7 +1652,7 @@ func runAddCommand(args []string) {
 		}
 		appID = parsed
 		ui.Info(fmt.Sprintf("Fetching details for Steam App %d...", appID))
-		info, err := metadata.FetchAppDetails(appID)
+		info, err := fetchAppDetails(appID)
 		appName = fmt.Sprintf("App %d", appID)
 		if err != nil {
 			if localName := metadata.ResolveAppName(appID); localName != "" {
@@ -1548,17 +1660,38 @@ func runAddCommand(args []string) {
 			} else {
 				ui.Warn(fmt.Sprintf("App details unavailable: %v", err))
 			}
+			dlcs, dlcNames = fallbackDLCs(appID, nil)
 		} else if info != nil {
-			appName = info.Name
-			dlcs = info.DLCAppIDs
-			dlcNames = info.DLCNames
+			appName = strings.TrimSpace(info.Name)
+			if appName == "" {
+				appName = fmt.Sprintf("App %d", appID)
+			}
+			seen := make(map[int]bool)
+			for _, id := range info.DLCAppIDs {
+				if id <= 0 || id == appID || seen[id] {
+					continue
+				}
+				seen[id] = true
+				dlcs = append(dlcs, id)
+			}
+			dlcNames = make(map[int]string, len(dlcs))
+			for id, name := range info.DLCNames {
+				if seen[id] && strings.TrimSpace(name) != "" {
+					dlcNames[id] = strings.TrimSpace(name)
+				}
+			}
+			if len(dlcs) == 0 {
+				ui.Info("Steam Store returned no DLC list; preserving cached DLC data.")
+				dlcs, dlcNames = fallbackDLCs(appID, dlcNames)
+			}
 		}
 		opts = handoff.HandoffOptions{
-			AppID:       appID,
-			AppName:     appName,
-			DLCAppIDs:   dlcs,
-			DLCDetails:  dlcNames,
-			AutoInstall: autoInstall,
+			AppID:                appID,
+			AppName:              appName,
+			DLCAppIDs:            dlcs,
+			DLCDetails:           dlcNames,
+			AutoInstall:          autoInstall,
+			IgnoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
 		}
 	}
 
@@ -1589,6 +1722,10 @@ func runAddCommand(args []string) {
 	if res.MetadataWarning != "" {
 		ui.Warn(res.MetadataWarning)
 	}
+	sources := res.DLCSources
+	fmt.Printf("     %sDLC sources:%s store=%d lua=%d state=%d config=%d final=%d\n",
+		ui.Subtext, ui.Reset, sources["store"], sources["lua"], sources["state"], sources["config"], sources["final"])
+	fmt.Printf("     %sStaged:%s config=%t install=%t\n", ui.Subtext, ui.Reset, res.ConfigSaved, res.PipeSent)
 	installFailed := false
 	installComplete := false
 	installStarted := false
@@ -1625,7 +1762,7 @@ func runAddCommand(args []string) {
 	stateStatus, stateErr := handoff.InstallStatus(appID)
 	downloadState, installed := installStateFromStatus(stateStatus, stateErr)
 	saves := assurance.CheckSaves()
-	achievements := assurance.CheckAchievementsWithSkips(appID, dlcs, res.AchievementSkips)
+	achievements := assurance.CheckAchievementsWithSkips(appID, res.DLCAppIDs, res.AchievementSkips)
 	if err := appstate.Upsert(recordFromChecks(appID, appName, downloadState, installed, saves, achievements)); err != nil {
 		ui.Warn(fmt.Sprintf("Could not persist app state: %v", err))
 	}
@@ -1633,8 +1770,8 @@ func runAddCommand(args []string) {
 	if res.MRCsResolved > 0 {
 		fmt.Printf("     %sResolved %d manifest request code(s) for native downloads.%s\n", ui.Subtext, res.MRCsResolved, ui.Reset)
 	}
-	if res.PluginsDeployed > 0 {
-		fmt.Printf("     %sDeployed %d native download plugins; restart Steam if it was already running.%s\n", ui.Subtext, res.PluginsDeployed, ui.Reset)
+	if res.PluginsChanged > 0 {
+		fmt.Printf("     %sUpdated %d native download plugin(s); restart Steam before installing if it was already running.%s\n", ui.Subtext, res.PluginsChanged, ui.Reset)
 	}
 	if res.AutoInstall {
 		if res.SavesReady {

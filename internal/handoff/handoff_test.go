@@ -28,10 +28,10 @@ func stubNativeInstallDeps(t *testing.T) {
 		fetchLuaToolsManifest = oldLuaTools
 		fetchMRC = oldMRC
 	})
-	deployNativePlugins = func() ([]string, error) {
-		return []string{"spacebunny.lua", "styx.lua", "lobster.lua", "lettuce.lua"}, nil
+	deployNativePlugins = func() ([]string, []string, error) {
+		return []string{"spacebunny.lua", "styx.lua", "lobster.lua", "lettuce.lua"}, nil, nil
 	}
-	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
 		return nil, fmt.Errorf("lua.tools disabled in test")
 	}
 	fetchMRC = func(manifestID string) (string, error) {
@@ -44,9 +44,43 @@ func disableDepotSources(t *testing.T) {
 	oldHubcap := fetchHubcapPackage
 	t.Cleanup(func() { fetchHubcapPackage = oldHubcap })
 
-	fetchHubcapPackage = func(appID int, apiKey string) (*metadata.HubcapPackage, error) {
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
 		return nil, fmt.Errorf("hubcap disabled in test")
 	}
+}
+
+func stubSteamRunning(t *testing.T, running bool) {
+	t.Helper()
+	old := steamRunning
+	t.Cleanup(func() { steamRunning = old })
+	steamRunning = func() bool { return running }
+}
+
+func stubHealthyAssurance(t *testing.T) {
+	t.Helper()
+	oldSaves := checkSaves
+	oldAchievements := ensureAchievements
+	t.Cleanup(func() {
+		checkSaves = oldSaves
+		ensureAchievements = oldAchievements
+	})
+	checkSaves = func() assurance.SaveStatus {
+		return assurance.SaveStatus{Status: assurance.Status{Ready: true}}
+	}
+	ensureAchievements = func(int, []int) assurance.AchievementStatus {
+		return assurance.AchievementStatus{Status: assurance.Status{Ready: true}}
+	}
+}
+
+func newTestPipe(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "SLSsteam.API")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	slsapi.SetCustomPipePath(path)
+	t.Cleanup(func() { slsapi.SetCustomPipePath("") })
+	return path
 }
 
 func TestPerformHandoffAndRemove(t *testing.T) {
@@ -202,7 +236,7 @@ func TestPerformHandoffResolvesHubcapMetadataAndSeedsManifests(t *testing.T) {
 	keyB := strings.Repeat("b", 64)
 	hubcapCalls := 0
 
-	fetchHubcapPackage = func(appID int, apiKey string) (*metadata.HubcapPackage, error) {
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
 		if apiKey != "hubcap-token" {
 			t.Errorf("unexpected Hubcap key %q", apiKey)
 		}
@@ -285,7 +319,7 @@ func TestPerformHandoffReportsLuaToolsFailure(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
 	t.Setenv("LUATOOLS_TOKEN", "test-token")
 
-	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
 		return nil, fmt.Errorf("lua.tools returned status 429")
 	}
 
@@ -312,7 +346,7 @@ func TestPerformHandoffAppliesLuaToolsMetadata(t *testing.T) {
 	oldLuaTools := fetchLuaToolsManifest
 	t.Cleanup(func() { fetchLuaToolsManifest = oldLuaTools })
 	key := strings.Repeat("c", 64)
-	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
 		return &metadata.LuaToolsManifest{
 			AppID:       appID,
 			AppKey:      key,
@@ -569,6 +603,284 @@ func TestPerformHandoffBlocksInstallWhenAssuranceFails(t *testing.T) {
 	}
 }
 
+func TestPerformHandoffBlocksInstallWithoutDownloadPrerequisites(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+	stubHealthyAssurance(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+	pipePath := newTestPipe(t)
+
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:       620,
+		AppName:     "Portal 2",
+		AutoInstall: true,
+		ConfigPath:  filepath.Join(tmpHome, "config.yaml"),
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.PipeSent {
+		t.Fatal("install must be blocked without download prerequisites")
+	}
+	issues := strings.Join(res.AssuranceIssues, "\n")
+	if !strings.Contains(issues, "download-ready depot") || !strings.Contains(issues, "manifest request code") {
+		t.Fatalf("expected prerequisite issues, got %q", issues)
+	}
+	data, err := os.ReadFile(pipePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("no command should be written to the pipe, got %q", data)
+	}
+}
+
+func TestPerformHandoffRequiresRestartAfterPluginChange(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+	stubHealthyAssurance(t)
+	stubSteamRunning(t, true)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+	pipePath := newTestPipe(t)
+
+	oldDeploy := deployNativePlugins
+	t.Cleanup(func() { deployNativePlugins = oldDeploy })
+	deployNativePlugins = func() ([]string, []string, error) {
+		return []string{"spacebunny.lua"}, []string{"spacebunny.lua"}, nil
+	}
+	fetchMRC = func(manifestID string) (string, error) { return "mrc-1", nil }
+
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:       620,
+		AppName:     "Portal 2",
+		DepotKeys:   map[int]string{621: strings.Repeat("a", 64)},
+		ManifestIDs: map[int]string{621: "999"},
+		AutoInstall: true,
+		ConfigPath:  filepath.Join(tmpHome, "config.yaml"),
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.PipeSent {
+		t.Fatal("install must be blocked until Steam reloads changed plugins")
+	}
+	issues := strings.Join(res.AssuranceIssues, "\n")
+	if !strings.Contains(issues, "restart Steam") {
+		t.Fatalf("expected restart issue, got %q", issues)
+	}
+	data, err := os.ReadFile(pipePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("no command should be written to the pipe, got %q", data)
+	}
+}
+
+func TestPerformHandoffSendsInstallOnceWithoutRetry(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+	stubHealthyAssurance(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+	pipePath := newTestPipe(t)
+
+	fetchMRC = func(manifestID string) (string, error) { return "mrc-1", nil }
+	oldRetry := retryInstall
+	t.Cleanup(func() { retryInstall = oldRetry })
+	retries := 0
+	retryInstall = func(string, int, time.Duration, ...string) { retries++ }
+
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:       620,
+		AppName:     "Portal 2",
+		DepotKeys:   map[int]string{621: strings.Repeat("a", 64)},
+		ManifestIDs: map[int]string{621: "999"},
+		AutoInstall: true,
+		ConfigPath:  filepath.Join(tmpHome, "config.yaml"),
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if !res.PipeSent || len(res.AssuranceIssues) > 0 {
+		t.Fatalf("expected install to be sent with no issues, got %+v", res)
+	}
+	if retries != 0 {
+		t.Fatalf("successful install must not schedule a retry, got %d", retries)
+	}
+	data, err := os.ReadFile(pipePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != "install|620|0\n" {
+		t.Fatalf("expected one install command, got %q", got)
+	}
+}
+
+func TestPerformHandoffRetriesFailedInstall(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+	stubHealthyAssurance(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+	_ = newTestPipe(t)
+
+	fetchMRC = func(manifestID string) (string, error) { return "mrc-1", nil }
+	oldInstall := installApp
+	oldRetry := retryInstall
+	t.Cleanup(func() {
+		installApp = oldInstall
+		retryInstall = oldRetry
+	})
+	installApp = func(int, int, ...string) error { return fmt.Errorf("write failed") }
+	retries := 0
+	retryInstall = func(string, int, time.Duration, ...string) { retries++ }
+
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:       620,
+		AppName:     "Portal 2",
+		DepotKeys:   map[int]string{621: strings.Repeat("a", 64)},
+		ManifestIDs: map[int]string{621: "999"},
+		AutoInstall: true,
+		ConfigPath:  filepath.Join(tmpHome, "config.yaml"),
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if res.PipeSent {
+		t.Fatal("PipeSent must be false when the install command failed")
+	}
+	if retries != 1 {
+		t.Fatalf("expected one retry after a failed install, got %d", retries)
+	}
+}
+
+func TestPerformHandoffPreservesDLCData(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	mgr.SetDLCData(620, map[int]string{621: "Cached DLC", 622: "Cached DLC 2"})
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := appstate.Upsert(appstate.Record{
+		AppID: 620,
+		Achievements: appstate.AchievementState{
+			CheckedAppIDs: []int{620, 623},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := PerformHandoff(HandoffOptions{AppID: 620, AppName: "Portal 2", ConfigPath: cfgPath})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	wantIDs := []int{621, 622, 623}
+	if len(res.DLCAppIDs) != len(wantIDs) {
+		t.Fatalf("expected merged DLC IDs %v, got %v", wantIDs, res.DLCAppIDs)
+	}
+	for _, id := range wantIDs {
+		if !containsAppID(res.DLCAppIDs, id) {
+			t.Fatalf("expected DLC %d in result, got %v", id, res.DLCAppIDs)
+		}
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlcData := install.ParseSLSConfig(string(content)).GetDLCData(620)
+	if len(dlcData) != len(wantIDs) || dlcData[621] != "Cached DLC" || dlcData[622] != "Cached DLC 2" {
+		t.Fatalf("unexpected DlcData after handoff: %+v:\n%s", dlcData, content)
+	}
+}
+
+func TestCleanZeroDepotACFWhitespaceVariants(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	steamRoot := filepath.Join(tmpHome, "steam")
+	t.Setenv("STEAM_DIR", steamRoot)
+	steamApps := filepath.Join(steamRoot, "steamapps")
+	if err := os.MkdirAll(steamApps, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	zeroACF := `"AppState"
+{
+  "appid" "620"
+  "StateFlags" "4"
+  "SizeOnDisk" "0"
+  "BytesToDownload" "0"
+  "InstalledDepots"
+  {
+  }
+}`
+	zeroPath := filepath.Join(steamApps, "appmanifest_620.acf")
+	if err := os.WriteFile(zeroPath, []byte(zeroACF), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !CleanZeroDepotACF(620) {
+		t.Fatal("expected whitespace-variant zero-depot ACF to be cleaned")
+	}
+	if _, err := os.Stat(zeroPath); !os.IsNotExist(err) {
+		t.Fatalf("zero-depot ACF was not removed: %v", err)
+	}
+
+	activeACF := `"AppState"
+{
+  "appid" "621"
+  "StateFlags" "4"
+  "SizeOnDisk" "0"
+  "BytesToDownload" "1048576"
+  "InstalledDepots"
+  {
+  }
+}`
+	activePath := filepath.Join(steamApps, "appmanifest_621.acf")
+	if err := os.WriteFile(activePath, []byte(activeACF), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if CleanZeroDepotACF(621) {
+		t.Fatal("active download must not be cleaned as a zero-depot install")
+	}
+	if _, err := os.Stat(activePath); err != nil {
+		t.Fatalf("active ACF should not be deleted: %v", err)
+	}
+}
+
 func TestResolveMRCIDsRunsLookupsConcurrently(t *testing.T) {
 	oldFetchMRC := fetchMRC
 	t.Cleanup(func() { fetchMRC = oldFetchMRC })
@@ -654,11 +966,11 @@ func TestPerformHandoffOverlapsMetadataSources(t *testing.T) {
 		case <-time.After(2 * time.Second):
 		}
 	}
-	fetchHubcapPackage = func(appID int, apiKey string) (*metadata.HubcapPackage, error) {
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
 		waitForPeer()
 		return &metadata.HubcapPackage{AppID: appID}, nil
 	}
-	fetchLuaToolsManifest = func(appID int) (*metadata.LuaToolsManifest, error) {
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
 		waitForPeer()
 		return &metadata.LuaToolsManifest{AppID: appID}, nil
 	}
@@ -821,5 +1133,59 @@ func TestPerformHandoffAppliesImportedPins(t *testing.T) {
 	}
 	if got, ok := ks.GetManifestID(621); !ok || got != "111" {
 		t.Fatalf("key store ManifestIds[621] = %q (ok=%v)", got, ok)
+	}
+}
+
+func TestPerformHandoffPassesIgnoreMetadataBudget(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test_key")
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+	})
+
+	hubcapIgnore := false
+	luaIgnore := false
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		hubcapIgnore = ignoreBudget
+		return &metadata.HubcapPackage{AppID: appID}, nil
+	}
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		luaIgnore = ignoreBudget
+		return &metadata.LuaToolsManifest{AppID: appID}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	_, err := PerformHandoff(HandoffOptions{
+		AppID:                620,
+		AppName:              "Test Game",
+		ConfigPath:           cfgPath,
+		IgnoreMetadataBudget: true,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if !hubcapIgnore || !luaIgnore {
+		t.Fatalf("ignore-budget flag not propagated: hubcap=%t lua.tools=%t", hubcapIgnore, luaIgnore)
+	}
+}
+
+func TestIgnoreMetadataBudgetFromEnv(t *testing.T) {
+	t.Setenv("STM_METADATA_IGNORE_BUDGET", "")
+	if IgnoreMetadataBudgetFromEnv() {
+		t.Fatal("empty env must not ignore the budget")
+	}
+	t.Setenv("STM_METADATA_IGNORE_BUDGET", "1")
+	if !IgnoreMetadataBudgetFromEnv() {
+		t.Fatal("non-empty env must ignore the budget")
 	}
 }

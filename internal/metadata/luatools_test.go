@@ -325,3 +325,175 @@ func TestFetchLuaToolsManifestWorksWithoutSession(t *testing.T) {
 		t.Fatalf("unexpected no-session fallback: lua=%d community=%d manifest=%+v", luaToolsCalls, communityCalls, manifest)
 	}
 }
+
+func TestFetchLuaToolsManifestUsesStaleWhenBudgetExhausted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	oldClient := luaToolsHTTPClient
+	t.Cleanup(func() { luaToolsHTTPClient = oldClient })
+
+	key := strings.Repeat("a", 64)
+	path := manifestCachePath(620)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`addappid(620, 1, "`+key+`")`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	writeRefreshBudget(t, map[string]int{providerLuaTools: DailyRefreshLimit})
+
+	luaToolsCalls := 0
+	communityCalls := 0
+	luaToolsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status := http.StatusInternalServerError
+		body := "unexpected request"
+		if req.URL.Host == "lua.tools" {
+			luaToolsCalls++
+		} else {
+			communityCalls++
+			status = http.StatusNotFound
+			body = "missing"
+		}
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+
+	manifest, err := FetchLuaToolsManifest(620)
+	if err != nil {
+		t.Fatalf("FetchLuaToolsManifest failed: %v", err)
+	}
+	if !manifest.Stale || !strings.Contains(manifest.Warning, "budget exhausted") {
+		t.Fatalf("expected stale budget warning, got %+v", manifest)
+	}
+	if manifest.DepotKeys[620] != key {
+		t.Fatalf("unexpected stale manifest: %+v", manifest)
+	}
+	if luaToolsCalls != 0 || communityCalls != 1 {
+		t.Fatalf("unexpected calls: lua=%d community=%d", luaToolsCalls, communityCalls)
+	}
+}
+
+func TestFetchLuaToolsManifestUsesStaleOnRateLimit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	oldClient := luaToolsHTTPClient
+	oldSleep := luaToolsSleep
+	t.Cleanup(func() {
+		luaToolsHTTPClient = oldClient
+		luaToolsSleep = oldSleep
+	})
+	luaToolsSleep = func(time.Duration) {}
+
+	key := strings.Repeat("b", 64)
+	path := manifestCachePath(620)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`addappid(620, 1, "`+key+`")`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	luaToolsCalls := 0
+	luaToolsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status := http.StatusTooManyRequests
+		body := "rate limited"
+		if req.URL.Host == "maniluahub.com" {
+			status = http.StatusNotFound
+			body = "missing"
+		} else {
+			luaToolsCalls++
+		}
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+
+	manifest, err := FetchLuaToolsManifest(620)
+	if err != nil {
+		t.Fatalf("FetchLuaToolsManifest failed: %v", err)
+	}
+	if !manifest.Stale || !strings.Contains(manifest.Warning, "stale lua.tools cache") {
+		t.Fatalf("expected stale rate-limit warning, got %+v", manifest)
+	}
+	if manifest.DepotKeys[620] != key {
+		t.Fatalf("unexpected stale manifest: %+v", manifest)
+	}
+	if luaToolsCalls != 3 {
+		t.Fatalf("expected three lua.tools attempts, got %d", luaToolsCalls)
+	}
+}
+
+func TestFetchLuaToolsManifestIgnoringBudget(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	oldClient := luaToolsHTTPClient
+	t.Cleanup(func() { luaToolsHTTPClient = oldClient })
+
+	oldKey := strings.Repeat("a", 64)
+	freshKey := strings.Repeat("c", 64)
+	path := manifestCachePath(620)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`addappid(620, 1, "`+oldKey+`")`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	writeRefreshBudget(t, map[string]int{providerLuaTools: DailyRefreshLimit})
+
+	luaToolsCalls := 0
+	luaToolsHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status := http.StatusOK
+		body := `addappid(620, 1, "` + freshKey + `")`
+		if req.URL.Host == "lua.tools" {
+			luaToolsCalls++
+		} else {
+			status = http.StatusNotFound
+			body = "missing"
+		}
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})}
+
+	manifest, err := FetchLuaToolsManifestIgnoringBudget(620)
+	if err != nil {
+		t.Fatalf("FetchLuaToolsManifestIgnoringBudget failed: %v", err)
+	}
+	if manifest.Stale || manifest.Warning != "" {
+		t.Fatalf("expected fresh manifest, got %+v", manifest)
+	}
+	if manifest.DepotKeys[620] != freshKey {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+	if luaToolsCalls != 1 {
+		t.Fatalf("expected one lua.tools request, got %d", luaToolsCalls)
+	}
+	if counts := RefreshBudgetCounts(); counts[providerLuaTools] != DailyRefreshLimit {
+		t.Fatalf("ignoring budget should not change counts: %+v", counts)
+	}
+}

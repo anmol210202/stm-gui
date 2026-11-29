@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -201,5 +202,171 @@ func TestHubcapKeyNeverAppearsInErrors(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), key) {
 		t.Fatalf("error leaked Hubcap key: %s", err.Error())
+	}
+}
+
+func hubcapTestArchive(t *testing.T, keyHex string) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	lua, err := zw.Create("620.lua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(lua, "addappid(620, 1, %q)\nsetManifestid(620, \"1234567890\", 1024)\n", keyHex); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := zw.Create("620_1234567890.manifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifest.Write([]byte("manifest-bytes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archive.Bytes()
+}
+
+func writeStaleHubcapCache(t *testing.T, appID int, key string, archive []byte) {
+	t.Helper()
+	data, err := json.Marshal(hubcapCacheEntry{
+		FetchedAt:   time.Now().Add(-48 * time.Hour).Unix(),
+		KeyHash:     hubcapKeyHash(key),
+		HasManifest: true,
+		Archive:     archive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := hubcapCachePath(appID, key)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFetchHubcapPackageUsesStaleWhenBudgetExhausted(t *testing.T) {
+	const key = "test_key"
+	const keyHex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	t.Setenv("HOME", t.TempDir())
+
+	writeStaleHubcapCache(t, 620, key, hubcapTestArchive(t, keyHex))
+	writeRefreshBudget(t, map[string]int{providerHubcap: DailyRefreshLimit})
+
+	origBase := HubcapBaseURL
+	origClient := httpClient
+	t.Cleanup(func() {
+		HubcapBaseURL = origBase
+		httpClient = origClient
+	})
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	HubcapBaseURL = server.URL + "/api/v1"
+	httpClient = server.Client()
+
+	pkg, err := FetchHubcapPackage(620, key)
+	if err != nil {
+		t.Fatalf("FetchHubcapPackage failed: %v", err)
+	}
+	if !pkg.Stale || !strings.Contains(pkg.Warning, "budget exhausted") {
+		t.Fatalf("expected stale budget warning, got %+v", pkg)
+	}
+	if pkg.DepotKeys[620] != keyHex {
+		t.Fatalf("unexpected stale package: %+v", pkg)
+	}
+	if requests != 0 {
+		t.Fatalf("budget exhaustion should avoid Hubcap requests, got %d", requests)
+	}
+}
+
+func TestFetchHubcapPackageUsesStaleOnRateLimit(t *testing.T) {
+	const key = "test_key"
+	const keyHex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	t.Setenv("HOME", t.TempDir())
+
+	writeStaleHubcapCache(t, 620, key, hubcapTestArchive(t, keyHex))
+
+	origBase := HubcapBaseURL
+	origClient := httpClient
+	t.Cleanup(func() {
+		HubcapBaseURL = origBase
+		httpClient = origClient
+	})
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		http.Error(w, "Daily limit reached", http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	HubcapBaseURL = server.URL + "/api/v1"
+	httpClient = server.Client()
+
+	pkg, err := FetchHubcapPackage(620, key)
+	if err != nil {
+		t.Fatalf("FetchHubcapPackage failed: %v", err)
+	}
+	if !pkg.Stale || !strings.Contains(pkg.Warning, "daily limit reached") {
+		t.Fatalf("expected stale rate-limit warning, got %+v", pkg)
+	}
+	if pkg.DepotKeys[620] != keyHex {
+		t.Fatalf("unexpected stale package: %+v", pkg)
+	}
+	if requests != 1 {
+		t.Fatalf("expected one Hubcap request, got %d", requests)
+	}
+}
+
+func TestFetchHubcapPackageIgnoringBudget(t *testing.T) {
+	const key = "test_key"
+	const keyHex = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	t.Setenv("HOME", t.TempDir())
+
+	writeStaleHubcapCache(t, 620, key, hubcapTestArchive(t, keyHex))
+	writeRefreshBudget(t, map[string]int{providerHubcap: DailyRefreshLimit})
+
+	archive := hubcapTestArchive(t, keyHex)
+	origBase := HubcapBaseURL
+	origClient := httpClient
+	t.Cleanup(func() {
+		HubcapBaseURL = origBase
+		httpClient = origClient
+	})
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if strings.HasSuffix(r.URL.Path, "/status/620") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"status":"ok","manifest_file_exists":true}`)
+			return
+		}
+		_, _ = w.Write(archive)
+	}))
+	defer server.Close()
+	HubcapBaseURL = server.URL + "/api/v1"
+	httpClient = server.Client()
+
+	pkg, err := FetchHubcapPackageIgnoringBudget(620, key)
+	if err != nil {
+		t.Fatalf("FetchHubcapPackageIgnoringBudget failed: %v", err)
+	}
+	if pkg.Stale || pkg.Warning != "" {
+		t.Fatalf("expected fresh package, got %+v", pkg)
+	}
+	if pkg.DepotKeys[620] != keyHex {
+		t.Fatalf("unexpected package: %+v", pkg)
+	}
+	if requests != 2 {
+		t.Fatalf("expected fresh Hubcap fetch, got %d requests", requests)
+	}
+	if counts := RefreshBudgetCounts(); counts[providerHubcap] != DailyRefreshLimit {
+		t.Fatalf("ignoring budget should not change counts: %+v", counts)
 	}
 }

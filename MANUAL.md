@@ -185,10 +185,12 @@ The TUI has five tabs:
 | `l` | one-click Discord browser login for lua.tools |
 | `c` | six-character Discord `/login` code |
 | `t` | paste an existing lua.tools access token |
-| `C` | clear and refetch Hubcap and lua.tools caches |
+| `B` | toggle ignoring the local metadata budget for add/repair |
 | `r` | refresh the current view |
 
 When you are entering a value, `Enter` saves and `Esc` cancels.
+
+Metadata caches are revalidated lazily during add/repair for the selected AppID only. Each provider is capped at 20 revalidations per day, and stale cache data is reused when a refresh fails or the cap is reached.
 
 **Global**
 
@@ -371,9 +373,9 @@ Cache root is `~/.local/state/stm/cache`. Note that it is fixed, not moved by `X
 
 Hubcap keys cache by AppID plus a hash of the API key, so changing keys does not reuse someone else's answer. Negative "no manifest" results are cached too.
 
-LuaTools retries on rate limits, then tries a community mirror. If a refresh fails, the last cached file is used as a fallback — that is a feature. `STM_LUATOOLS_NO_CACHE` disables both the fresh read and the stale fallback, so only use it when you want a clean failure.
+Nothing refetches on a timer, and there is no global "refresh cache" key. Expiry means the next add/repair for that AppID may revalidate it. Hubcap and LuaTools are limited to 20 revalidations per provider per day, tracked in `refresh_budget.json`; this leaves headroom under the providers' 25/day limit. If a refresh fails, or the local budget is exhausted, the last cached entry is reused with a warning. LuaTools also retries on rate limits and then tries a community mirror.
 
-TUI `C` clears the `hubcap/` and `luatools/` directories and refetches the AppIDs it knows about. It does not touch `keys.json`.
+`STM_HUBCAP_NO_CACHE` and `STM_LUATOOLS_NO_CACHE` bypass fresh reads and stale fallback for a single run. To ignore only the local budget while keeping stale fallback, set `STM_METADATA_IGNORE_BUDGET` for a CLI command or press `B` in TUI Settings; the TUI toggle applies to subsequent add/repair actions in that session. Run `stm doctor` to see cache freshness and today's revalidation counts without fetching anything.
 
 For a one-off timing trace of the add/handoff phases:
 
@@ -485,6 +487,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STM_MANIFEST_URL` | Override remote manifest URL |
 | `STM_HUBCAP_NO_CACHE` | Any non-empty value bypasses Hubcap cache reads |
 | `STM_LUATOOLS_NO_CACHE` | Any non-empty value bypasses LuaTools cache and stale fallback |
+| `STM_METADATA_IGNORE_BUDGET` | Any non-empty value ignores the local 20/day metadata budget for that command |
 | `STM_HANDOFF_TIMING` | Any non-empty value writes `/tmp/stm-handoff-timing.log` |
 | `STM_NO_SELF_UPDATE` | Exactly `1` disables self-update |
 | `STEAMLESS_CLI` | Explicit Steamless CLI path |
@@ -530,7 +533,7 @@ The code must be exactly six characters after trim and uppercase. Get a fresh on
 The CloudRedirect hook is missing or its architecture does not match the running Steam. Reinstall CloudRedirect with `stm install` and restart Steam.
 
 **Metadata looks stale or wrong**
-Bump the caches. In the TUI, press `C` in Settings. From the shell, use `STM_HUBCAP_NO_CACHE=1` or `STM_LUATOOLS_NO_CACHE=1` for a single run.
+There is no global cache bump. Run `stm doctor` to inspect freshness and budget use. To force one AppID, use `STM_HUBCAP_NO_CACHE=1` or `STM_LUATOOLS_NO_CACHE=1` with that app's `stm add`/repair command; this consumes provider quota.
 
 **Steam update broke the hook**
 Run `stm doctor --fix`, then restart Steam. If it still fails, `stm install` re-applies the managed components. `stm rollback` restores the previous snapshot if an update made things worse.

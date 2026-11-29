@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"stm/internal/appstate"
 	"stm/internal/config"
 	"stm/internal/handoff"
+	"stm/internal/install"
+	"stm/internal/metadata"
 	"stm/internal/ui"
 )
 
@@ -376,6 +379,17 @@ func TestIsLuaImportPath(t *testing.T) {
 }
 
 func TestPrepareLuaImportBuildVariantLocksPins(t *testing.T) {
+	oldFetch := fetchAppDetails
+	t.Cleanup(func() { fetchAppDetails = oldFetch })
+	fetchAppDetails = func(appID int) (*metadata.GameInfo, error) {
+		return &metadata.GameInfo{
+			AppID:     appID,
+			Name:      "Portal 2",
+			DLCAppIDs: []int{1001},
+			DLCNames:  map[int]string{1001: "Store DLC"},
+		}, nil
+	}
+
 	key := strings.Repeat("a", 64)
 	path := filepath.Join(t.TempDir(), "620_12345.lua")
 	content := `addappid(620, 1, "` + key + `")
@@ -397,8 +411,11 @@ setManifestid(621, "111")
 	if !prepared.opts.PreservePins || prepared.opts.PinnedManifests[621] != "111" {
 		t.Fatalf("build variant must lock active pins: %+v", prepared.opts)
 	}
-	if len(prepared.dlcs) != 1 || prepared.dlcs[0] != 999 {
-		t.Fatalf("unexpected DLCs: %v", prepared.dlcs)
+	if len(prepared.dlcs) != 2 || prepared.dlcs[0] != 999 || prepared.dlcs[1] != 1001 {
+		t.Fatalf("expected Lua and Store DLCs to be merged, got %v", prepared.dlcs)
+	}
+	if prepared.dlcNames[1001] != "Store DLC" || prepared.opts.DLCDetails[1001] != "Store DLC" {
+		t.Fatalf("expected Store DLC names to be preserved: %+v", prepared)
 	}
 	if !strings.Contains(prepared.note, "build 12345") || !strings.Contains(prepared.note, "lock on") {
 		t.Fatalf("unexpected import note %q", prepared.note)
@@ -413,5 +430,48 @@ setManifestid(621, "111")
 	}
 	if !strings.Contains(unlocked.note, "lock off") {
 		t.Fatalf("unexpected unlocked note %q", unlocked.note)
+	}
+}
+
+func TestLookupAppMetadataFallsBackWhenStoreHasNoDLCs(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+
+	cfgPath, err := handoff.ResolveConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	mgr.SetDLCData(620, map[int]string{621: "Cached DLC"})
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := appstate.Upsert(appstate.Record{
+		AppID: 620,
+		Achievements: appstate.AchievementState{
+			CheckedAppIDs: []int{620, 622},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchAppDetails
+	t.Cleanup(func() { fetchAppDetails = oldFetch })
+	fetchAppDetails = func(appID int) (*metadata.GameInfo, error) {
+		return &metadata.GameInfo{AppID: appID, Name: "Store Name"}, nil
+	}
+
+	name, ids, names := lookupAppMetadata(620)
+	if name != "Store Name" {
+		t.Fatalf("expected Store name, got %q", name)
+	}
+	if len(ids) != 2 || ids[0] != 621 || ids[1] != 622 {
+		t.Fatalf("expected cached DLC IDs, got %v", ids)
+	}
+	if names[621] != "Cached DLC" || names[622] != "App 622" {
+		t.Fatalf("unexpected DLC names: %+v", names)
 	}
 }

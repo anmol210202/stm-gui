@@ -24,12 +24,26 @@ import (
 )
 
 var (
-	fetchHubcapPackage    = metadata.FetchHubcapPackage
-	fetchLuaToolsManifest = metadata.FetchLuaToolsManifest
-	fetchMRC              = metadata.FetchMRC
-	deployNativePlugins   = nativeplugins.EnsureDeployed
-	checkSaves            = assurance.CheckSaves
-	ensureAchievements    = assurance.EnsureAchievements
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		if ignoreBudget {
+			return metadata.FetchHubcapPackageIgnoringBudget(appID, apiKey)
+		}
+		return metadata.FetchHubcapPackage(appID, apiKey)
+	}
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		if ignoreBudget {
+			return metadata.FetchLuaToolsManifestIgnoringBudget(appID)
+		}
+		return metadata.FetchLuaToolsManifest(appID)
+	}
+	fetchMRC            = metadata.FetchMRC
+	deployNativePlugins = nativeplugins.EnsureDeployedWithChanges
+	checkSaves          = assurance.CheckSaves
+	ensureAchievements  = assurance.EnsureAchievements
+	steamRunning        = steam.IsSteamRunning
+	reloadLua           = slsapi.ReloadLua
+	installApp          = slsapi.InstallApp
+	retryInstall        = slsapi.RetrySendCommandAsync
 
 	acfStateFlagsRe      = regexp.MustCompile(`"StateFlags"\s+"(\d+)"`)
 	acfSizeOnDiskRe      = regexp.MustCompile(`"SizeOnDisk"\s+"(\d+)"`)
@@ -75,32 +89,36 @@ func (t *phaseTimer) close() {
 
 // HandoffOptions configures the handoff operation for an application.
 type HandoffOptions struct {
-	AppID              int
-	AppName            string
-	DLCAppIDs          []int
-	DLCDetails         map[int]string
-	DepotKeys          map[int]string
-	ManifestIDs        map[int]string
-	AppTokens          map[int]string
-	LibraryIndex       int
-	AutoInstall        bool
-	ConfigPath         string
-	ImportSource       string
-	PinnedManifests    map[int]string
-	PreservePins       bool
-	LocalManifestFiles map[int][]byte
+	AppID                int
+	AppName              string
+	DLCAppIDs            []int
+	DLCDetails           map[int]string
+	DepotKeys            map[int]string
+	ManifestIDs          map[int]string
+	AppTokens            map[int]string
+	LibraryIndex         int
+	AutoInstall          bool
+	ConfigPath           string
+	ImportSource         string
+	PinnedManifests      map[int]string
+	PreservePins         bool
+	LocalManifestFiles   map[int][]byte
+	IgnoreMetadataBudget bool
 }
 
 // HandoffResult contains the outcome of the handoff operation.
 type HandoffResult struct {
 	AppID             int            `json:"appid"`
 	AppName           string         `json:"app_name"`
+	DLCAppIDs         []int          `json:"dlc_app_ids,omitempty"`
+	DLCSources        map[string]int `json:"dlc_sources,omitempty"`
 	DLCsAdded         int            `json:"dlcs_added"`
 	KeysAdded         int            `json:"keys_added"`
 	ManifestsAdded    int            `json:"manifests_added"`
 	ManifestsSeeded   int            `json:"manifests_seeded"`
 	MRCsResolved      int            `json:"mrcs_resolved"`
 	PluginsDeployed   int            `json:"plugins_deployed"`
+	PluginsChanged    int            `json:"plugins_changed,omitempty"`
 	HubcapStatus      string         `json:"hubcap_status,omitempty"`
 	MetadataWarning   string         `json:"metadata_warning,omitempty"`
 	SavesReady        bool           `json:"saves_ready"`
@@ -111,6 +129,11 @@ type HandoffResult struct {
 	PipeSent          bool           `json:"pipe_sent"`
 	AutoInstall       bool           `json:"auto_install"`
 	LibraryIndex      int            `json:"library_index"`
+}
+
+// IgnoreMetadataBudgetFromEnv reports whether the local metadata budget should be ignored.
+func IgnoreMetadataBudgetFromEnv() bool {
+	return os.Getenv("STM_METADATA_IGNORE_BUDGET") != ""
 }
 
 // ResolveConfigFile finds or creates the primary SLSsteam config.yaml.
@@ -174,6 +197,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	if opts.AppTokens == nil {
 		opts.AppTokens = make(map[int]string)
 	}
+	storeDLCIDs := append([]int(nil), opts.DLCAppIDs...)
 	pinConflicts := applyPinnedManifests(&opts)
 
 	CleanZeroDepotACF(opts.AppID)
@@ -185,7 +209,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 	timer.mark("resolve config")
 
-	deployedPlugins, err := deployNativePlugins()
+	deployedPlugins, changedPlugins, err := deployNativePlugins()
 	if err != nil {
 		return nil, fmt.Errorf("failed deploying native download plugins: %w", err)
 	}
@@ -203,6 +227,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	manifestsSeeded, hubcapStatus := resolveDepotMetadata(&opts)
 	timer.mark("depot metadata")
 	luaResult := <-luaCh
+	luaDLCIDs := append([]int(nil), luaResult.opts.DLCAppIDs...)
 	mergeHandoffOptions(&opts, luaResult.opts)
 	metadataWarning := luaResult.warning
 	if len(pinConflicts) > 0 {
@@ -225,6 +250,8 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	mgr.SetScalar("DisableUpdates", "yes")
 	mgr.SetScalar("DisableCloud", "no")
 
+	dlcSources := mergeDLCSources(&opts, mgr, storeDLCIDs, luaDLCIDs)
+
 	mgr.AddAppID("AdditionalApps", opts.AppID)
 
 	dlcsAdded := 0
@@ -236,11 +263,9 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	mgr.SyncUnlockedAppIDs()
 
 	dlcNames := dlcDetailsFor(opts.AppID, opts.DLCAppIDs, opts.DLCDetails)
-	if len(opts.DLCDetails) == 0 {
-		for dlcID, name := range metadata.ResolveDLCNamesFromAppInfo(opts.DLCAppIDs) {
-			if name != "" {
-				dlcNames[dlcID] = name
-			}
+	for dlcID, name := range metadata.ResolveDLCNamesFromAppInfo(opts.DLCAppIDs) {
+		if name != "" && strings.HasPrefix(dlcNames[dlcID], "App ") {
+			dlcNames[dlcID] = name
 		}
 	}
 	mgr.SetDLCData(opts.AppID, dlcNames)
@@ -326,6 +351,10 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	assuranceIssues := append([]string{}, achievementStatus.Issues...)
 	if opts.AutoInstall {
 		assuranceIssues = append(assuranceIssues, saveStatus.Issues...)
+		assuranceIssues = append(assuranceIssues, installPrerequisiteIssues(opts, mrcs, manifestsSeeded)...)
+		if len(changedPlugins) > 0 && steamRunning() {
+			assuranceIssues = append(assuranceIssues, "restart Steam to load updated native plugins before auto-install")
+		}
 	}
 
 	pipeSent := false
@@ -334,22 +363,31 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		if libraryIdx < 0 {
 			libraryIdx = 0
 		}
-		_ = slsapi.ReloadLua()
-		err = slsapi.InstallApp(opts.AppID, libraryIdx)
-		pipeSent = (err == nil)
-		slsapi.RetrySendCommandAsync(fmt.Sprintf("install|%d|%d", opts.AppID, libraryIdx), 6, 2*time.Second)
+		if err := reloadLua(); err != nil {
+			assuranceIssues = append(assuranceIssues, fmt.Sprintf("could not reload native plugins: %v", err))
+		} else {
+			command := fmt.Sprintf("install|%d|%d", opts.AppID, libraryIdx)
+			err = installApp(opts.AppID, libraryIdx)
+			pipeSent = (err == nil)
+			if err != nil {
+				retryInstall(command, 6, 2*time.Second)
+			}
+		}
 	}
 	timer.mark("pipe handoff")
 
 	return &HandoffResult{
 		AppID:             opts.AppID,
 		AppName:           opts.AppName,
+		DLCAppIDs:         append([]int(nil), opts.DLCAppIDs...),
+		DLCSources:        dlcSources,
 		DLCsAdded:         dlcsAdded,
 		KeysAdded:         keysAdded,
 		ManifestsAdded:    manifestsAdded,
 		ManifestsSeeded:   manifestsSeeded,
 		MRCsResolved:      len(mrcs),
 		PluginsDeployed:   len(deployedPlugins),
+		PluginsChanged:    len(changedPlugins),
 		HubcapStatus:      hubcapStatus,
 		MetadataWarning:   metadataWarning,
 		SavesReady:        !opts.AutoInstall || saveStatus.Ready,
@@ -425,10 +463,11 @@ func resolveLuaToolsMetadata(opts *HandoffOptions) string {
 	if !metadata.LuaToolsSessionAvailable() {
 		return ""
 	}
-	manifest, err := fetchLuaToolsManifest(opts.AppID)
+	manifest, err := fetchLuaToolsManifest(opts.AppID, opts.IgnoreMetadataBudget)
 	if err != nil {
 		return fmt.Sprintf("lua.tools metadata unavailable: %v", err)
 	}
+	warning := manifest.Warning
 
 	mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, manifest.DepotKeys, manifest.ManifestIDs)
 	for appID, token := range manifest.AppTokens {
@@ -447,7 +486,7 @@ func resolveLuaToolsMetadata(opts *HandoffOptions) string {
 			opts.DLCAppIDs = append(opts.DLCAppIDs, appID)
 		}
 	}
-	return ""
+	return warning
 }
 
 func resolveMRCIDs(manifestIDs map[int]string, known map[string]string) map[string]string {
@@ -520,7 +559,7 @@ func saveDepotMetadata(appID int, appName string, depotKeys, manifestIDs map[int
 
 	keysAdded := 0
 	for depotID, keyHex := range depotKeys {
-		if depotID <= 0 || keyHex == "" {
+		if depotID <= 0 || !validDepotKey(keyHex) {
 			continue
 		}
 		if _, exists := ks.GetDepotKey(depotID); !exists {
@@ -557,7 +596,7 @@ func resolveDepotMetadata(opts *HandoffOptions) (int, string) {
 		return copyLocalManifests(opts.ManifestIDs), "skipped (no API key)"
 	}
 
-	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey)
+	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey, opts.IgnoreMetadataBudget)
 	status := ""
 	if err != nil {
 		status = fmt.Sprintf("unavailable: %v", err)
@@ -566,6 +605,12 @@ func resolveDepotMetadata(opts *HandoffOptions) (int, string) {
 	} else {
 		mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, pkg.DepotKeys, pkg.ManifestIDs)
 		status = fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(pkg.DepotKeys), len(pkg.ManifestIDs))
+	}
+	if pkg != nil && pkg.Warning != "" {
+		if status != "" {
+			status += "; "
+		}
+		status += pkg.Warning
 	}
 
 	preseedDepotCache()
@@ -621,6 +666,12 @@ func steamAppsDirs() []string {
 	return result
 }
 
+func zeroDepotACFContent(content string) bool {
+	return acfNumber(content, acfStateFlagsRe) == 4 &&
+		acfNumber(content, acfSizeOnDiskRe) == 0 &&
+		acfNumber(content, acfBytesToDownloadRe) == 0
+}
+
 // CleanZeroDepotACF removes stale or corrupt appmanifest_<appid>.acf files that have 0 mounted depots
 // or SizeOnDisk: 0 when the game was fake-installed.
 func CleanZeroDepotACF(appID int) bool {
@@ -633,16 +684,9 @@ func CleanZeroDepotACF(appID int) bool {
 	for _, dir := range steamAppsDirs() {
 		acfPath := filepath.Join(dir, acfName)
 		data, err := os.ReadFile(acfPath)
-		if err == nil {
-			content := string(data)
-			isEmptyDepots := strings.Contains(content, "\"InstalledDepots\"\n\t{\n\t}") ||
-				strings.Contains(content, "\"InstalledDepots\"\n\t{\n\t\t}") ||
-				!strings.Contains(content, "\"InstalledDepots\"")
-			isZeroSize := strings.Contains(content, "\"SizeOnDisk\"\t\t\"0\"")
-			if isEmptyDepots || isZeroSize {
-				_ = os.Remove(acfPath)
-				cleaned = true
-			}
+		if err == nil && zeroDepotACFContent(string(data)) {
+			_ = os.Remove(acfPath)
+			cleaned = true
 		}
 		dlDir := filepath.Join(dir, "downloading", strconv.Itoa(appID))
 		if fi, err := os.Stat(dlDir); err == nil && fi.IsDir() {
@@ -1022,6 +1066,92 @@ func dlcDetailsFor(parentID int, appIDs []int, names map[int]string) map[int]str
 		details[appID] = name
 	}
 	return details
+}
+
+func mergeDLCSources(opts *HandoffOptions, mgr *install.SLSConfigManager, storeIDs, luaIDs []int) map[string]int {
+	configured := mgr.GetDLCData(opts.AppID)
+	stateIDs := []int{}
+	if record, ok, err := appstate.Get(opts.AppID); err == nil && ok {
+		for _, id := range record.Achievements.CheckedAppIDs {
+			if id > 0 && id != opts.AppID {
+				stateIDs = append(stateIDs, id)
+			}
+		}
+	}
+
+	storeSet := make(map[int]bool, len(storeIDs))
+	for _, id := range storeIDs {
+		if id > 0 && id != opts.AppID {
+			storeSet[id] = true
+		}
+	}
+	luaUnique := 0
+	luaSet := make(map[int]bool, len(luaIDs))
+	for _, id := range luaIDs {
+		if id <= 0 || id == opts.AppID || storeSet[id] || luaSet[id] {
+			continue
+		}
+		luaSet[id] = true
+		luaUnique++
+	}
+
+	names := cloneIntStringMap(opts.DLCDetails)
+	seen := make(map[int]bool, len(storeIDs)+len(luaIDs)+len(configured)+len(stateIDs))
+	ids := make([]int, 0, len(seen))
+	add := func(id int, name string) {
+		if id <= 0 || id == opts.AppID || seen[id] {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+		if strings.TrimSpace(names[id]) == "" && strings.TrimSpace(name) != "" {
+			names[id] = strings.TrimSpace(name)
+		}
+	}
+	for _, id := range storeIDs {
+		add(id, names[id])
+	}
+	for _, id := range luaIDs {
+		add(id, names[id])
+	}
+	for id, name := range configured {
+		add(id, name)
+	}
+	for _, id := range stateIDs {
+		add(id, configured[id])
+	}
+
+	sort.Ints(ids)
+	opts.DLCAppIDs = ids
+	opts.DLCDetails = names
+	return map[string]int{
+		"store":  len(storeSet),
+		"lua":    luaUnique,
+		"config": len(configured),
+		"state":  len(stateIDs),
+		"final":  len(ids),
+	}
+}
+
+func installPrerequisiteIssues(opts HandoffOptions, mrcs map[string]string, manifestsSeeded int) []string {
+	var issues []string
+	usableDepots := 0
+	for depotID, manifestID := range opts.ManifestIDs {
+		manifestID = strings.TrimSpace(manifestID)
+		if depotID <= 0 || manifestID == "" {
+			continue
+		}
+		if validDepotKey(opts.DepotKeys[depotID]) || hasDepotManifest(depotID, manifestID) {
+			usableDepots++
+		}
+	}
+	if usableDepots == 0 {
+		issues = append(issues, "no download-ready depot: a depot needs a manifest ID plus a decryption key or cached manifest file")
+	}
+	if len(mrcs) == 0 && manifestsSeeded == 0 {
+		issues = append(issues, "no manifest request code was resolved and no manifest file was seeded")
+	}
+	return issues
 }
 
 func cloneHandoffOptions(opts *HandoffOptions) *HandoffOptions {

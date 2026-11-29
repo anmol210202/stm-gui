@@ -37,23 +37,34 @@ func PluginDir() string {
 
 // EnsureDeployed writes the pinned plugin set to the AceSLS plugin directory.
 func EnsureDeployed() ([]string, error) {
+	deployed, _, err := EnsureDeployedWithChanges()
+	return deployed, err
+}
+
+// EnsureDeployedWithChanges writes the pinned plugin set and reports files that changed.
+func EnsureDeployedWithChanges() ([]string, []string, error) {
 	dir := PluginDir()
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("create plugin directory: %w", err)
+		return nil, nil, fmt.Errorf("create plugin directory: %w", err)
 	}
 
+	changed := make([]string, 0, len(Plugins))
 	for _, name := range retiredInterceptors {
-		_ = os.Remove(filepath.Join(dir, name))
+		path := filepath.Join(dir, name)
+		if _, err := os.Lstat(path); err == nil {
+			_ = os.Remove(path)
+			changed = append(changed, name)
+		}
 	}
 
 	deployed := make([]string, 0, len(Plugins))
 	for _, plugin := range Plugins {
 		data, err := assets.ReadFile("assets/" + plugin.File)
 		if err != nil {
-			return nil, fmt.Errorf("read embedded plugin %s: %w", plugin.File, err)
+			return nil, nil, fmt.Errorf("read embedded plugin %s: %w", plugin.File, err)
 		}
 		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != plugin.SHA256 {
-			return nil, fmt.Errorf("embedded plugin %s failed checksum verification", plugin.File)
+			return nil, nil, fmt.Errorf("embedded plugin %s failed checksum verification", plugin.File)
 		}
 
 		target := filepath.Join(dir, plugin.File)
@@ -66,31 +77,32 @@ func EnsureDeployed() ([]string, error) {
 
 		tmp, err := os.CreateTemp(dir, "."+plugin.File+".tmp")
 		if err != nil {
-			return nil, fmt.Errorf("create temp file for %s: %w", plugin.File, err)
+			return nil, nil, fmt.Errorf("create temp file for %s: %w", plugin.File, err)
 		}
 		tmpName := tmp.Name()
 		if _, err := tmp.Write(data); err != nil {
 			_ = tmp.Close()
 			_ = os.Remove(tmpName)
-			return nil, fmt.Errorf("write plugin %s: %w", plugin.File, err)
+			return nil, nil, fmt.Errorf("write plugin %s: %w", plugin.File, err)
 		}
 		if err := tmp.Chmod(0644); err != nil {
 			_ = tmp.Close()
 			_ = os.Remove(tmpName)
-			return nil, fmt.Errorf("chmod plugin %s: %w", plugin.File, err)
+			return nil, nil, fmt.Errorf("chmod plugin %s: %w", plugin.File, err)
 		}
 		if err := tmp.Close(); err != nil {
 			_ = os.Remove(tmpName)
-			return nil, fmt.Errorf("close plugin %s: %w", plugin.File, err)
+			return nil, nil, fmt.Errorf("close plugin %s: %w", plugin.File, err)
 		}
 		if err := os.Rename(tmpName, target); err != nil {
 			_ = os.Remove(tmpName)
-			return nil, fmt.Errorf("install plugin %s: %w", plugin.File, err)
+			return nil, nil, fmt.Errorf("install plugin %s: %w", plugin.File, err)
 		}
 		deployed = append(deployed, plugin.File)
+		changed = append(changed, plugin.File)
 	}
 
-	return deployed, nil
+	return deployed, changed, nil
 }
 
 // Verify checks that every pinned plugin is installed with the expected hash.

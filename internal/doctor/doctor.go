@@ -10,6 +10,7 @@ import (
 	"stm/internal/assurance"
 	"stm/internal/cheevo"
 	"stm/internal/install"
+	"stm/internal/metadata"
 	"stm/internal/nativeplugins"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
@@ -127,6 +128,12 @@ func RunDoctor() int {
 	} else {
 		ui.Pass(fmt.Sprintf("%sNative Download Plugins:%s Pinned AceSLS plugin set deployed", ui.Bold, ui.Reset))
 	}
+
+	metadataStatus := metadata.MetadataStatusSnapshot()
+	ui.Info(fmt.Sprintf("%sMetadata Cache:%s Hubcap %d fresh/%d stale, lua.tools %d fresh/%d stale", ui.Bold, ui.Reset,
+		metadataStatus.Hubcap.Fresh, metadataStatus.Hubcap.Stale, metadataStatus.LuaTools.Fresh, metadataStatus.LuaTools.Stale))
+	ui.Info(fmt.Sprintf("%sMetadata Budget:%s Hubcap %d/%d, lua.tools %d/%d revalidations today", ui.Bold, ui.Reset,
+		metadataStatus.HubcapRequests, metadata.DailyRefreshLimit, metadataStatus.LuaToolsRequests, metadata.DailyRefreshLimit))
 
 	if slsapi.IsPipeAvailable() {
 		ui.Pass(fmt.Sprintf("%sSLSsteam API File:%s Available at %s", ui.Bold, ui.Reset, slsapi.GetPipePath()))
