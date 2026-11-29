@@ -2,6 +2,14 @@
 
 Notable changes to `stm`, newest first. Patch releases before v3.0.0 are visible in the git tags.
 
+## v3.5.0 — Armada
+
+This release hardens native installs and replaces timed metadata refreshes with lazy, per-AppID validation. Adds now refuse zero-depot or queued-only installs, clean stale ACF state after a failed download, and require a Steam restart when native plugins change. DLC IDs are merged from Steam Store, lua.tools, existing `DlcData`, and checked app IDs without reintroducing appinfo DLC discovery.
+
+Hubcap and lua.tools are revalidated only when that AppID is added or repaired. Each provider is limited to 20 local revalidations per day, and stale cache data is reused on refresh failure or quota exhaustion. `STM_METADATA_IGNORE_BUDGET` bypasses the local budget for one CLI command; `B` in TUI Settings toggles it for the session. `stm doctor` reports cache freshness and today's revalidation counts without fetching anything.
+
+AceSLS components are unchanged from v3.4.0. Stale-cache warnings are surfaced in handoff output, but no cache can invent missing manifest IDs or keys.
+
 ## v3.4.0 — Armada
 
 This minor release adds `stm cloud auth <gdrive|onedrive>`. It performs the CloudRedirect OAuth flow directly from `stm`, writes the provider token file, and removes the dependency on the old in-game cloud menu for first-time cloud setup.
