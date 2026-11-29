@@ -27,6 +27,7 @@ func setupTUITestEnv(t *testing.T) string {
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "runtime"))
 	t.Setenv("STEAM_API_KEY", "")
 	t.Setenv("HUBCAP_API_KEY", "")
+	t.Setenv("LUATOOLS_TOKEN", "")
 	return tmp
 }
 
@@ -142,6 +143,48 @@ func TestTUIInitialStateAndTabs(t *testing.T) {
 	}
 	if !strings.Contains(hubcapSaved.View(), "ACTIVE (") {
 		t.Fatalf("expected Hubcap key to be shown as configured")
+	}
+}
+
+func TestTUILuaToolsTokenInput(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	if !strings.Contains(m.View(), "lua.tools Session") {
+		t.Fatalf("expected settings view to show lua.tools session status")
+	}
+	if !strings.Contains(m.View(), "[l] to set lua.tools access token") {
+		t.Fatalf("expected settings view to offer lua.tools token setup")
+	}
+
+	newM, _ := m.Update(runeKey('l'))
+	input := newM.(model)
+	if input.inputtingKey != "luatools" {
+		t.Fatalf("expected inputtingKey to be luatools, got %s", input.inputtingKey)
+	}
+	if input.settingsInput.EchoMode != textinput.EchoPassword {
+		t.Fatalf("expected lua.tools token input to be masked")
+	}
+
+	token := "luatools-access-token"
+	input.settingsInput.SetValue(token)
+	newSaved, cmd := input.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	saved := newSaved.(model)
+	if cmd != nil {
+		t.Fatalf("expected no command after saving lua.tools token")
+	}
+	if saved.inputtingKey != "" {
+		t.Fatalf("expected inputtingKey to be cleared after saving lua.tools token, got %s", saved.inputtingKey)
+	}
+	if got, _, _ := config.GetLuaToolsSession(); got != token {
+		t.Fatalf("expected lua.tools token to persist, got %q", got)
+	}
+	if strings.Contains(saved.View(), token) {
+		t.Fatalf("expected saved lua.tools token to be masked in settings view")
+	}
+	if !strings.Contains(saved.View(), "ACTIVE (") {
+		t.Fatalf("expected lua.tools session to be shown as configured")
 	}
 }
 

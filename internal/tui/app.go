@@ -31,6 +31,7 @@ import (
 const (
 	defaultSeparatorWidth    = 72
 	settingsInputPlaceholder = "Paste API key..."
+	luaToolsLumenSession     = "available via Lumen session"
 )
 
 type tabIndex int
@@ -91,6 +92,7 @@ type model struct {
 	// Settings & Key Cache
 	hubcapKey     string
 	steamAPIKey   string
+	luaToolsToken string
 	cachedKeys    int
 	settingsInput textinput.Model
 	inputtingKey  string
@@ -115,15 +117,16 @@ type handoffDoneMsg struct {
 type namesResolvedMsg map[int]string
 
 type refreshDoneMsg struct {
-	apps        []int
-	names       map[int]string
-	states      map[int]appstate.Record
-	status      slsapi.SystemStatus
-	hubcapKey   string
-	steamAPIKey string
-	cachedKeys  int
-	full        bool
-	err         error
+	apps          []int
+	names         map[int]string
+	states        map[int]appstate.Record
+	status        slsapi.SystemStatus
+	hubcapKey     string
+	steamAPIKey   string
+	luaToolsToken string
+	cachedKeys    int
+	full          bool
+	err           error
 }
 
 type cloudStatusDoneMsg struct {
@@ -217,6 +220,7 @@ func initialModel() model {
 		systemStatus:    slsapi.GetSystemStatus(),
 		hubcapKey:       config.GetHubcapKey(),
 		steamAPIKey:     config.GetSteamAPIKey(),
+		luaToolsToken:   luaToolsSessionValue(),
 		cachedKeys:      cachedKeys,
 		libraryViewport: viewport.New(0, 13),
 		searchViewport:  viewport.New(0, 20),
@@ -322,6 +326,14 @@ func maskSecret(value string) string {
 		return value
 	}
 	return string(runes[:4]) + "..." + string(runes[len(runes)-4:])
+}
+
+func luaToolsSessionValue() string {
+	token, _, _ := config.GetLuaToolsSession()
+	if token == "" && metadata.LuaToolsSessionAvailable() {
+		return luaToolsLumenSession
+	}
+	return token
 }
 
 func systemStatusSet(st slsapi.SystemStatus) bool {
@@ -582,15 +594,16 @@ func refreshLibraryCmd() tea.Cmd {
 			}
 		}
 		return refreshDoneMsg{
-			apps:        apps,
-			names:       names,
-			states:      states,
-			status:      status,
-			hubcapKey:   config.GetHubcapKey(),
-			steamAPIKey: config.GetSteamAPIKey(),
-			cachedKeys:  keys,
-			full:        true,
-			err:         err,
+			apps:          apps,
+			names:         names,
+			states:        states,
+			status:        status,
+			hubcapKey:     config.GetHubcapKey(),
+			steamAPIKey:   config.GetSteamAPIKey(),
+			luaToolsToken: luaToolsSessionValue(),
+			cachedKeys:    keys,
+			full:          true,
+			err:           err,
 		}
 	}
 }
@@ -847,6 +860,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.full || msg.steamAPIKey != "" {
 			m.steamAPIKey = msg.steamAPIKey
 		}
+		if msg.full || msg.luaToolsToken != "" {
+			m.luaToolsToken = msg.luaToolsToken
+		}
 		if msg.full || msg.cachedKeys > 0 {
 			m.cachedKeys = msg.cachedKeys
 		}
@@ -1093,6 +1109,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.steamAPIKey = val
 					m.statusMsg = "✓ Steam Web API key saved; generating achievement schemas..."
 					cmd = generateAchievementSchemasCmd(val)
+				case "luatools":
+					if val != "" {
+						if err := config.SetLuaToolsSession(val, "", 0); err != nil {
+							m.statusMsg = fmt.Sprintf("Failed to save lua.tools access token: %v", err)
+							return m, nil
+						}
+						m.luaToolsToken = val
+						m.statusMsg = "✓ lua.tools access token saved successfully!"
+					}
 				}
 				clearSettingsInput(&m)
 				return m, cmd
@@ -1212,6 +1237,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.settingsInput.SetValue("")
 				m.settingsInput.EchoMode = textinput.EchoNormal
 				m.settingsInput.Placeholder = "Paste Hubcap API key..."
+				m.settingsInput.Focus()
+				return m, nil
+			}
+
+		case "l":
+			if m.activeTab == tabSettings && !m.searchInput.Focused() {
+				m.inputtingKey = "luatools"
+				m.settingsInput.SetValue("")
+				m.settingsInput.EchoMode = textinput.EchoPassword
+				m.settingsInput.Placeholder = "Paste lua.tools access token..."
 				m.settingsInput.Focus()
 				return m, nil
 			}
@@ -1848,7 +1883,17 @@ func (m model) renderSettingsView() string {
 	if m.hubcapKey != "" {
 		hubcapStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.hubcapKey) + ")")
 	}
-	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Hubcap Manifest API:"), hubcapStatus))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Hubcap Manifest API:"), hubcapStatus))
+
+	luaToolsStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
+	if m.luaToolsToken != "" {
+		if m.luaToolsToken == luaToolsLumenSession {
+			luaToolsStatus = StyleBadgeSuccess.Render("ACTIVE (Lumen session)")
+		} else {
+			luaToolsStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.luaToolsToken) + ")")
+		}
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("lua.tools Session:"), luaToolsStatus))
 
 	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
 
@@ -1868,11 +1913,21 @@ func (m model) renderSettingsView() string {
 		return b.String()
 	}
 
+	if m.inputtingKey == "luatools" {
+		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter lua.tools Access Token:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Copy your access token from https://lua.tools") + "\n\n")
+		b.WriteString("  " + m.settingsInput.View() + "\n\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Save token   [Esc] Cancel") + "\n")
+		return b.String()
+	}
+
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("  Actions & Quick Setup:") + "\n")
 	b.WriteString("  • Press [w] to set Steam Web API key (achievement schemas).\n")
 	b.WriteString("  • Press [h] to set Hubcap API key (from hubcapmanifest.com).\n")
+	b.WriteString("  • Press [l] to set lua.tools access token (manifest metadata).\n")
 	b.WriteString("  • Or use terminal: 'stm cheevo set-key <KEY>'\n")
 	b.WriteString("                     'stm config set hubcap_key <KEY>'\n")
+	b.WriteString("                     'stm config set luatools_token <TOKEN>'\n")
 
 	return b.String()
 }
@@ -1893,7 +1948,7 @@ func (m model) renderFooter() string {
 		if m.inputtingKey != "" {
 			keys = "[Enter] Save   [Esc] Cancel"
 		} else {
-			keys = "[Tab] Switch Tabs   [w] Set Steam API Key   [h] Set Hubcap Key   [r] Refresh   [q] Quit"
+			keys = "[Tab] Switch Tabs   [w] Set Steam API Key   [h] Set Hubcap Key   [l] Set lua.tools Token   [r] Refresh   [q] Quit"
 		}
 	}
 	return StyleHelp.Render(keys)
