@@ -1,9 +1,39 @@
 package metadata
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestDefaultKeyStorePathRespectsXDGStateHome(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "xdg-state")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", state)
+
+	want := filepath.Join(state, "stm", "cache", "keys.json")
+	if got := DefaultKeyStorePath(); got != want {
+		t.Fatalf("expected %s, got %s", want, got)
+	}
+	ks, err := LoadKeyStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.SetDepotKey(620, strings.Repeat("a", 64))
+	if err := ks.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("keystore was not written to XDG state home: %v", err)
+	}
+
+	t.Setenv("XDG_STATE_HOME", "relative-state")
+	if got, want := DefaultKeyStorePath(), filepath.Join(home, ".local/state/stm/cache/keys.json"); got != want {
+		t.Fatalf("expected %s, got %s", want, got)
+	}
+}
 
 func TestKeyStoreOperations(t *testing.T) {
 	tmpDir := t.TempDir()

@@ -6,14 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"stm/internal/paths"
 )
 
 func cacheRoot() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.Getenv("HOME")
-	}
-	return filepath.Join(home, ".local", "state", "stm", "cache")
+	return filepath.Join(paths.StateHome(), "stm", "cache")
 }
 
 func hubcapManifestCacheDir() string {

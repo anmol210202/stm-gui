@@ -683,8 +683,32 @@ func (m *SLSConfigManager) GetAppIDs(section string) []int {
 	return res
 }
 
-// SyncUnlockedAppIDs mirrors unlocked IDs across AdditionalApps and AppIds.
+func (m *SLSConfigManager) useWhiteList() bool {
+	value, ok := m.GetScalar("UseWhitelist")
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "yes", "true", "1", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// SyncUnlockedAppIDs keeps AdditionalApps authoritative in blacklist mode.
+// Mirroring an unlocked parent into AppIds would exclude its DLC children.
 func (m *SLSConfigManager) SyncUnlockedAppIDs() int {
+	if !m.useWhiteList() {
+		removed := 0
+		for _, appID := range m.GetAppIDs("AdditionalApps") {
+			if m.RemoveAppID("AppIds", appID) {
+				removed++
+			}
+		}
+		return removed
+	}
+
 	added := 0
 	for _, appID := range m.GetAppIDs("AppIds") {
 		if m.AddAppID("AdditionalApps", appID) {
@@ -907,11 +931,13 @@ func (m *SLSConfigManager) readDLCData() map[int]map[int]string {
 	data := make(map[int]map[int]string)
 	inSection := false
 	parentID := 0
+	parentIndent := -1
 
 	for _, e := range m.elements {
 		if e.typ == elemMapHeader || e.typ == elemScalar {
 			inSection = e.typ == elemMapHeader && strings.EqualFold(e.key, "DlcData")
 			parentID = 0
+			parentIndent = -1
 			continue
 		}
 		if !inSection || e.typ != elemMapEntry || !strings.EqualFold(e.parent, "DlcData") {
@@ -921,7 +947,11 @@ func (m *SLSConfigManager) readDLCData() map[int]map[int]string {
 		if err != nil || id <= 0 {
 			continue
 		}
-		if yamlIndent(e.raw) <= 2 {
+		indent := yamlIndent(e.raw)
+		if parentIndent < 0 {
+			parentIndent = indent
+		}
+		if indent <= parentIndent {
 			parentID = id
 			if _, ok := data[id]; !ok {
 				data[id] = make(map[int]string)

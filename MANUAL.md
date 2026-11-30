@@ -1,7 +1,7 @@
 Steam Tool Manager (`stm`) manual
 ---------------------------------
 
-This is the long version. The [README](README.md) is the short pitch; this file is for the person who wants to know what the commands actually touch, why a check failed, and which knob to turn. It is written for Linux and Steam Deck, from a normal user account. No root needed.
+This is the long version. The [README](README.md) is the short pitch; this file is for the person who wants to know what the commands actually touch, why a check failed, and which knob to turn. It is written for Linux x86-64, including Steam Deck, from a normal user account. No root needed.
 
 If you only read one section, read [The ordinary workflow](#the-ordinary-workflow) and [When something goes wrong](#when-something-goes-wrong).
 
@@ -17,7 +17,7 @@ If you only read one section, read [The ordinary workflow](#the-ordinary-workflo
 * [Config, keys, and where things live](#config-keys-and-where-things-live)
 * [Saves, achievements, and the release gates](#saves-achievements-and-the-release-gates)
 * [Caches and refresh behavior](#caches-and-refresh-behavior)
-* [DRM, 7z, and other awkward corners](#drm-7z-and-other-awkward-corners)
+* [7z and other awkward corners](#7z-and-other-awkward-corners)
 * [Command reference](#command-reference)
 * [Hidden and folded commands](#hidden-and-folded-commands)
 * [Environment variables](#environment-variables)
@@ -36,9 +36,9 @@ What `stm` does itself:
 * talks to Steam Store, Hubcap, and lua.tools for metadata;
 * locks game versions from static `.lua` files without executing Lua;
 * checks that saves and achievements are genuinely ready before calling an install complete;
-* optionally drives CloudRedirect, SLS-AH achievement schemas, and Steamless.
+* optionally drives CloudRedirect and SLS-AH achievement schemas.
 
-CloudRedirect, SLS-AH, Hubcap, Steamless, and Store search are add-ons. They are useful, but they are not part of the AceSLS hook and the core hook does not depend on them.
+CloudRedirect, SLS-AH, Hubcap, and Store search are add-ons. They are useful, but they are not part of the AceSLS hook and the core hook does not depend on them.
 
 The baseline SLSsteam config that `stm` enforces is:
 
@@ -58,18 +58,18 @@ curl -fsSL https://gitlab.com/stmproject/stm/-/raw/master/install.sh | sh
 stm install
 ```
 
-The shell installer downloads the verified binary from the `binaries` branch. `stm install` then handles the AceSLS component from the `components` mirror and the managed launchers.
+The shell installer downloads the verified binary from the `binaries` branch. `stm install` then handles the AceSLS and CloudRedirect components from the `components` mirror and the managed launchers.
 
-No root is required, but the installer does write a few files outside `~/.local` so GUI sessions can find the wrapper:
+No root is required, but the installer does write a few files outside `~/.local/bin` so GUI sessions can find the wrapper:
 
-* `~/.config/environment.d/60-stm.conf` puts `~/.local/bin` on `PATH`;
-* `~/.bashrc`, `~/.profile`, and `~/.zshrc` get the same `PATH` edit;
+* `$XDG_CONFIG_HOME/environment.d/60-stm.conf` puts `~/.local/bin` on `PATH`;
+* `~/.bashrc`, `~/.profile`, and `$ZDOTDIR/.zshrc` get the same `PATH` edit;
 * `~/.zfunc` is created for zsh completion;
-* on SteamOS, a systemd user drop-in covers Gaming Mode.
+* on SteamOS, a systemd user drop-in covers Gaming Mode when the SteamOS launcher is detected.
 
-You need an external `7z` on `PATH` for AceSLS archives. `stm` verifies the archive listing before extracting it, rejects path traversal, and checks the pinned SHA-256. If `7z` is missing, install fails loudly instead of pretending.
+You need a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`) for AceSLS archives. `stm` verifies the archive listing before extracting it, rejects path traversal, and checks the pinned SHA-256. If none is available, install fails loudly instead of pretending.
 
-32-bit installs are no longer supported. `stm install --32` is a hard error. Use `--64` only if you need to force the 64-bit path.
+Only x86-64 Linux is supported. `stm install --32` is a hard error. Use `--64` only if you need to force the 64-bit path.
 
 After installing, run:
 
@@ -96,7 +96,7 @@ From the TUI you can search the Store, add a game, watch its install state, chec
 stm search "Hollow Knight"
 stm add 367520 --install
 stm verify 367520
-stm post 367520 --drm --shortcuts
+stm post 367520 --shortcuts
 ```
 
 What these do, in order:
@@ -104,9 +104,9 @@ What these do, in order:
 1. `search` asks the Steam Store and shows AppIDs and DLCs.
 2. `add` registers the AppID, fetches depot keys and manifest codes, writes the native SLS config, and can send the install command to Steam.
 3. `verify` checks install, saves, and achievements and exits non-zero if a gate fails.
-4. `post` runs optional work that is nicer after Steam has finished downloading: Steamless unpacking and shortcut refresh.
+4. `post` refreshes the managed Steam shortcuts after Steam has finished downloading.
 
-One important rule: `stm add --install` does not claim success for a zero-depot install or for a command that was merely queued. It waits for Steam to acknowledge the native install command, then checks the gates. If the download is still running when you want to do DRM or shortcuts, run `stm post <appid>` later.
+One important rule: `stm add --install` does not claim success for a zero-depot install or for a command that was merely queued. It waits for Steam to acknowledge the native install command, then checks the gates. If the download is still running when you want to refresh shortcuts, run `stm post <appid>` later.
 
 ### Words you will see
 
@@ -149,9 +149,8 @@ The TUI has five tabs:
 * `d` or `Delete` — remove the app from managed config.
 * `v` — verify the app.
 * `R` — repair the app.
-* `p` — run post-install tasks.
+* `p` — refresh managed Steam shortcuts.
 * `g` — generate achievement schema.
-* `u` — unpack SteamStub DRM.
 
 **Search / Add**
 
@@ -167,7 +166,6 @@ The TUI has five tabs:
 * `Enter` or `i` — add and install in Steam.
 * `a` — unlock in the library only.
 * `g` — generate achievements.
-* `u` — unpack DRM.
 * `Esc` — back.
 
 **Cloud Saves**
@@ -221,7 +219,7 @@ Flags:
 
 Without `--install`, the game is unlocked in the Steam library and you click Install yourself. With `--install`, `stm` waits for Steam to accept and start the native install, then checks saves and achievements. A queued-only install is not success.
 
-`--post` is ignored unless `--install` was used, because DRM unpacking before the files exist does not help anyone. If the download is still running, run `stm post <appid>` when it finishes.
+`--post` is ignored unless `--install` was used. If the download is still running, run `stm post <appid>` when it finishes.
 
 The add command prints a summary in stages:
 
@@ -285,31 +283,31 @@ stm config unset luatools_token
 | Canonical key | Aliases | Notes |
 | :--- | :--- | :--- |
 | `hubcap_key` | `hubcap`, `hubcap_api_key` | Env override: `HUBCAP_API_KEY` |
-| `steam_api_key` | `steam_key`, `steam` | Env override: `STEAM_API_KEY`; also read from `~/.config/SLSsteam/.env` |
+| `steam_api_key` | `steam_key`, `steam` | Env override: `STEAM_API_KEY`; also read from `$XDG_CONFIG_HOME/SLSsteam/.env` |
 | `luatools_token` | `luatools`, `lua_tools_token` | Advanced raw-token fallback; no auto-refresh |
 
 `unset` writes an empty value; it does not remove the JSON field. Unknown keys are rejected. Values are trimmed.
 
-Paths:
+Paths use the XDG base directories. Defaults are shown; an absolute `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, or `XDG_STATE_HOME` relocates the matching root. Relative XDG values are ignored.
 
 | Path | What lives there |
 | :--- | :--- |
-| `~/.local/share/stm/state.json` | Architecture and key state |
-| `~/.local/share/stm/apps.json` | Managed app list |
-| `~/.local/share/stm/snapshots/` | Install/config snapshots, with `latest` |
+| `$XDG_DATA_HOME/stm/state.json` | Architecture and key state |
+| `$XDG_DATA_HOME/stm/apps.json` | Managed app list |
+| `$XDG_DATA_HOME/stm/snapshots/` | Install/config snapshots, with `latest` |
 | `$XDG_CONFIG_HOME/stm/manifest.json` | Local manifest override |
-| `~/.config/SLSsteam/config.yaml` | Native hook config |
-| `~/.local/share/SLSsteam/` | Official AceSLS files |
+| `$XDG_CONFIG_HOME/SLSsteam/config.yaml` | Native hook config |
+| `$XDG_DATA_HOME/SLSsteam/` | Official AceSLS files |
 | `~/.local/bin/steam` | Managed launcher |
-| `~/.local/share/CloudRedirect/` | CloudRedirect library and CLI |
-| `~/.config/CloudRedirect/` | CloudRedirect config and storage |
+| `$XDG_DATA_HOME/CloudRedirect/` | CloudRedirect library and CLI |
+| `$XDG_CONFIG_HOME/CloudRedirect/` | CloudRedirect config and storage |
 | `~/.SLSsteam.log` | Hook log |
-| `~/.local/state/stm/cache/` | Metadata caches |
+| `$XDG_STATE_HOME/stm/cache/` | Metadata caches |
 | `/tmp/SLSsteam.API` | API pipe |
 
 If `state.json` is missing or corrupt, `stm` treats the architecture as `unmanaged` and carries on. It does not crash.
 
-The remote manifest normally comes from the GitLab raw URL. `STM_MANIFEST_URL` overrides it. A local manifest override under `~/.config/stm/manifest.json` is also honored.
+The remote manifest normally comes from the GitLab raw URL. `STM_MANIFEST_URL` overrides it. A local manifest override under `$XDG_CONFIG_HOME/stm/manifest.json` is also honored.
 
 ### CloudRedirect login
 
@@ -320,9 +318,9 @@ stm cloud auth gdrive
 stm cloud auth onedrive
 ```
 
-`stm` binds a loopback callback, generates a PKCE challenge, prints the authorization URL, opens the default browser, waits up to five minutes, exchanges the code for a refresh token, and writes `~/.config/CloudRedirect/tokens_<provider>.json` with mode `0600`. It also updates `provider` and `token_paths` in `~/.config/CloudRedirect/config.json` without dropping fields it does not own.
+`stm` binds a loopback callback, generates a PKCE challenge, prints the authorization URL, opens the default browser, waits up to five minutes, exchanges the code for a refresh token, and writes `$XDG_CONFIG_HOME/CloudRedirect/tokens_<provider>.json` with mode `0600`. It records the signed-in service as `remote_provider` and keeps the hook on `provider: "local"` so Steam never waits on the network. `token_paths` and unrelated config fields are preserved.
 
-If `xdg-open` cannot raise a browser, the URL is printed before the wait starts. Paste it into a browser on the same machine; the callback listener is local. OneDrive's registered client requires port `53682`, so that port must be free. Google Drive uses an available loopback port.
+`stm` tries `xdg-open`, `gio open`, and `open` in that order. If no opener works, the URL is already printed before the wait starts. Paste it into a browser on the same machine; the callback listener is local. OneDrive's registered client requires port `53682`, so that port must be free. Google Drive uses an available loopback port.
 
 Verify the result with:
 
@@ -338,17 +336,16 @@ This is the part people most often misread. Saves and achievements are not cosme
 
 **Saves** require:
 
-* CloudRedirect config available;
-* `stats_sync_enabled`, `sync_achievements`, and `sync_playtime` enabled;
-* CloudRedirect status available and CLI installed;
-* CloudRedirect authenticated;
 * SLS config present and `DisableCloud: no`;
 * the CloudRedirect hook present and matching the running architecture;
+* a usable local save cache, even when no provider is configured;
 * if Steam is running, the hooks injected into it.
 
-Steam being fully stopped is a warning, not a failure. A first-run CloudRedirect entry may be published only after the first Steam exit; that is a warning too.
+CloudRedirect's native provider is kept at `local`; saves are served from `$XDG_CONFIG_HOME/CloudRedirect/storage` immediately, and stm uploads to `remote_provider` only after the game exits. Cloud authentication, CLI availability, and provider status are warnings when no remote provider is configured; they become failures once `remote_provider` is set and background sync is expected. Achievement and playtime sync is opt-in via `stm cloud stats on`; leaving it off avoids the `stats.json` retry storms that can stall Steam startup and the store.
 
-**Achievements** require schema and stats stub files for the app and its DLCs under `~/.local/share/Steam/appcache/stats/`. Missing schemas add an issue and a hint that a Steam Web API key is needed. Apps with no achievements are skipped as warnings rather than failures.
+Steam being fully stopped is a warning, not a failure. Post-exit uploads are queued to `$XDG_DATA_HOME/stm/cloud-sync-queue.json` and drained by a bounded background worker, so a slow provider no longer holds Steam open.
+
+**Achievements**: system-wide `stm doctor` reports schema status only when a Steam Web API key is configured, and stays quiet without one. Per-app `verify`, `add --install`, and `doctor --fix <appid>` still check schema and stats-stub files for the target app and ask for a key when generation is needed. Apps with no achievements are skipped as warnings rather than failures.
 
 Where the gates are enforced:
 
@@ -357,13 +354,13 @@ Where the gates are enforced:
 | `stm add --install` | Hard failure if gates fail; no success claim |
 | `stm verify <appid>` | Exits 1 if install, saves, or achievements fail |
 | `stm doctor --fix <appid>` | Exits 1 while any app issue remains |
-| `stm doctor` | Save issues are hard; missing achievements here are informational |
+| `stm doctor` | Save issues are hard; achievement output appears only when an API key is configured |
 
-That last row is deliberate. `doctor` checks the whole system, so it tells you about missing schemas without treating every unmanaged app as an emergency. The per-app commands are stricter.
+That last row is deliberate. `doctor` checks the whole system, so with a key it tells you about missing schemas without treating every unmanaged app as an emergency. Without a key, it omits achievement output entirely. The per-app commands are stricter.
 
 ### Caches and refresh behavior
 
-Cache root is `~/.local/state/stm/cache`. Note that it is fixed, not moved by `XDG_DATA_HOME`.
+Cache root is `$XDG_STATE_HOME/stm/cache`, which defaults to `~/.local/state/stm/cache`.
 
 | Source | Path | Lifetime | Bypass |
 | :--- | :--- | :--- | :--- |
@@ -385,27 +382,9 @@ STM_HANDOFF_TIMING=1 stm add 367520
 
 That writes `/tmp/stm-handoff-timing.log`. It is off by default.
 
-### DRM, 7z, and other awkward corners
+### 7z and other awkward corners
 
-**7z** is required for AceSLS extraction. `stm` uses `7z l -slt` to inspect entries before extraction, rejects backslashes, NUL bytes, absolute paths, and `..` traversal, then uses `7z x`. A missing or broken `7z` gives "unable to inspect archive". A failed extraction gives "7z extraction failed".
-
-**Steamless** is optional, for SteamStub DRM handling:
-
-```
-stm drm check 367520
-stm drm unpack 367520
-stm drm restore 367520
-```
-
-Resolution order for the CLI:
-
-1. `$STEAMLESS_CLI`;
-2. `~/.local/share/SLSsteam/steamless-bin/Steamless.CLI.exe`;
-3. `~/.local/share/SLSsteam/tools/steamless-bin/...`;
-4. `~/.local/share/SLSsteam/steamstub-bypass/...`;
-5. `PATH` entries named `Steamless.CLI.exe`, `Steamless.CLI`, or `steamless`.
-
-`.exe` needs Wine (`$WINE` or `wine` on `PATH`). `.dll` uses `dotnet`. Native binaries run directly. `unpack` writes a `.bak` if one does not exist, expects Steamless to produce `.unpacked.exe`, then replaces the original and restores permissions. `restore` puts the `.bak` back. Restart Steam after unpacking.
+A `7z`-compatible extractor is required for AceSLS extraction. `stm` tries `7z`, `7za`, and `7zz` in that order. It uses `l -slt` to inspect entries before extraction, rejects backslashes, NUL bytes, absolute paths, and `..` traversal, then uses `x`. If none is available, stm reports that no compatible extractor was found. A failed extraction names the extractor that was used.
 
 **LuaTools login** in TUI Settings has three paths:
 
@@ -423,16 +402,15 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm search <title>` | Steam Store title/DLC search |
 | `stm add <appid\|file.lua\|bundle.zip>` | Register or import; see flags above |
 | `stm plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements; default language `english` |
-| `stm post <appid> [--drm] [--shortcuts]` | If any flag is given, only that task runs |
+| `stm post <appid> [--shortcuts]` | Refresh managed Steam shortcuts |
 | `stm remove <appid>` | Remove from managed config |
-| `stm list` | List managed/unlocked games |
+| `stm list` | List managed games |
 | `stm verify <appid>` | Hard install/save/achievement check |
 | `stm config get\|set\|unset ...` | Three supported keys only |
-| `stm cloud status\|list\|auth\|sync` | Browser sign-in for `gdrive`/`onedrive`; `cloud` alone means status |
+| `stm cloud status\|list\|auth\|sync\|stats\|ready` | Browser sign-in, save sync, optional stats toggle, offline hook mode |
 | `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
-| `stm install [--64]` | Deploy AceSLS and managed launchers |
+| `stm install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
 | `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
-| `stm drm check\|unpack\|restore <AppID\|path>` | Steamless handling |
 | `stm report [--logs [count]] [--copy] [--output path]` | Sanitized support bundle; log tail defaults to 50 lines |
 | `stm update` | Self-update, unless `STM_NO_SELF_UPDATE=1` |
 | `stm launch [--foreground] [steam args...]` | Managed wrapper; extra args go to Steam |
@@ -445,7 +423,8 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 * `cloud sync [AppID...] [--account ID]`;
 * `--all` and explicit AppIDs cannot be combined;
 * `--account` requires a non-empty value;
-* status/auth/scan calls time out after 8s, sync/publish after 60s.
+* status/auth/scan calls time out after 8s, explicit sync/publish after 180s;
+* background post-exit publishes are capped at 45s per attempt and retried from disk.
 
 `cheevo` details:
 
@@ -468,18 +447,20 @@ These still work, but they are hidden from help and completions because they are
 | `snapshot`, `backup` | still callable; creates an install/config snapshot |
 | `rollback`, `restore` | still callable; restores the latest snapshot |
 | `purge`, `uninstall` | still callable; full local removal |
+| `launch-hook`, `on-launch` | still callable; internal launch watcher |
 
 `stm install` auto-snapshots before changing the install, which is why `snapshot`/`rollback` were kept rather than deleted.
 
-Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check-app` → `verify`, `cfg` → `config`, `doc`/`check` → `doctor`, `upgrade` → `update`, `achievements`/`achievement` → `cheevo`, `steamless` → `drm`, `troubleshoot`/`support` → `report`, `autocomplete` → `completion`, `on-launch` → `launch-hook`, `-v`/`--version` → `version`, `-h`/`--help` → `help`.
+Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check-app` → `verify`, `cfg` → `config`, `doc`/`check` → `doctor`, `upgrade` → `update`, `achievements`/`achievement` → `cheevo`, `troubleshoot`/`support` → `report`, `autocomplete` → `completion`, `on-launch` → `launch-hook`, `-v`/`--version` → `version`, `-h`/`--help` → `help`.
 
 ### Environment variables
 
 | Variable | Purpose |
 | :--- | :--- |
-| `HOME` | Base for nearly every path |
-| `XDG_DATA_HOME` | STM data root; default `~/.local/share` |
-| `XDG_CONFIG_HOME` | Config root; default `~/.config` |
+| `HOME` | Base for paths not covered by an XDG variable |
+| `XDG_DATA_HOME` | Absolute data root for components, generated launchers, and stm state; default `~/.local/share` |
+| `XDG_CONFIG_HOME` | Absolute config root for SLSsteam, CloudRedirect, and environment.d; default `~/.config` |
+| `ZDOTDIR` | zsh profile directory; default `HOME` |
 | `STEAM_DIR` | Explicit Steam directory; otherwise several standard locations are probed |
 | `STEAM_API_KEY` | Override stored Steam Web API key |
 | `HUBCAP_API_KEY` | Override stored Hubcap key |
@@ -490,8 +471,8 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STM_METADATA_IGNORE_BUDGET` | Any non-empty value ignores the local 20/day metadata budget for that command |
 | `STM_HANDOFF_TIMING` | Any non-empty value writes `/tmp/stm-handoff-timing.log` |
 | `STM_NO_SELF_UPDATE` | Exactly `1` disables self-update |
-| `STEAMLESS_CLI` | Explicit Steamless CLI path |
-| `WINE` | Wine binary for `Steamless.CLI.exe`; default `wine` on `PATH` |
+| `STM_CLOUDREDIRECT` | CloudRedirect hook gate: `off` skips, `on`/`auto` follows readiness, `force` injects a 64-bit hook and overrides disable gates |
+| `XDG_STATE_HOME` | Absolute state root for metadata caches and `stm purge`; default `~/.local/state` |
 | `PATH` | Must contain `~/.local/bin` before system Steam paths |
 
 `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `DISPLAY`, and `WAYLAND_DISPLAY` are only recorded in support reports.
@@ -515,22 +496,19 @@ Then match the symptom:
 Steam did not accept the install command. Check that the API pipe exists, that Steam was restarted after plugins were deployed, and that `stm doctor` is clean. A queued-only install is not success; retry with `stm add <appid> --install`.
 
 **"Saves: CloudRedirect is not ready"**
-Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud status`. CloudRedirect must be authenticated and the hook architecture must match. First-time entries may only appear after Steam exits once.
+Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud ready`. The hook must be present and 64-bit; SLS config must have `DisableCloud: no`. The managed `local-only` mode serves saves from disk immediately; sign in with `stm cloud auth <provider>` when you want queued uploads to reach that provider.
 
 **"Achievement schema or stats files are missing"**
-Set a Steam Web API key with `stm config set steam_api_key <key>` or TUI Settings `w`, then `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings.
+Set a Steam Web API key with `stm config set steam_api_key <key>` or TUI Settings `w`, then `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings. With no key configured, `stm doctor` intentionally skips achievement checks.
 
 **"Unable to inspect archive"**
-`7z` is missing or broken. Install it and make sure it is on `PATH`.
-
-**"Steamless CLI not found"**
-Set `STEAMLESS_CLI`, install Steamless under `~/.local/share/SLSsteam/steamless-bin`, or put a supported executable on `PATH`. `.exe` needs Wine.
+No `7z`-compatible extractor is available. Install `7z`, `7za`, or `7zz` and make sure it is on `PATH`.
 
 **"Invalid lua.tools login code"**
 The code must be exactly six characters after trim and uppercase. Get a fresh one from the lua.tools Discord bot `/login`. If it is expired, generate another.
 
-**"Cloud Saves hidden!"**
-The CloudRedirect hook is missing or its architecture does not match the running Steam. Reinstall CloudRedirect with `stm install` and restart Steam.
+**"CloudRedirect hook skipped"**
+`stm cloud ready` reported `unavailable` or `stm doctor` reported an architecture mismatch. Reinstall CloudRedirect with `stm install` and restart Steam. A local-only CloudRedirect still needs a usable 64-bit hook to serve saves; remote login is only required for queued uploads.
 
 **Metadata looks stale or wrong**
 There is no global cache bump. Run `stm doctor` to inspect freshness and budget use. To force one AppID, use `STM_HUBCAP_NO_CACHE=1` or `STM_LUATOOLS_NO_CACHE=1` with that app's `stm add`/repair command; this consumes provider quota.
@@ -549,7 +527,7 @@ No. Import is a static text parser. It reads `addappid`, `setManifestid`, and `a
 No. It deploys official AceSLS releases unmodified and configures them through native files.
 
 **Do I need CloudRedirect?**
-Not for the core hook. It is required only if you want the save/release-gate guarantees around `add --install` and `verify`.
+Not for the core hook. The CloudRedirect local hook/cache is required for the save/release gate in `add --install` and `verify`; a remote provider and login are optional and only needed for queued uploads.
 
 **Can I still play games without importing a `.lua`?**
 Yes. `stm add <appid>` fetches metadata from Steam Store, Hubcap, and lua.tools. `.lua` import is for build locking and for cases where you already have a known-good build file.
@@ -561,7 +539,7 @@ Only depots with an active pin are frozen. Unpinned DLC depots are allowed to up
 AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm add`, TUI installs, and `stm doctor --fix <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm doctor --fix <parent-appid>` for the game, then fully restart Steam.
 
 **Why is `doctor` calmer about achievements than `verify`?**
-`doctor` checks the whole machine and treats missing schemas as informational. `verify` checks one app and is strict. Both are intentional.
+Without a Steam Web API key, `doctor` omits achievement output because achievements were not opted into. With a key, it treats missing schemas as informational. `verify` checks one app and is strict when achievements are used.
 
 **Is there a release page?**
 Releases are published through the `binaries` and `components` branches plus tags. There is no GitLab release page to scrape.

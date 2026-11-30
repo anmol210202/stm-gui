@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"stm/internal/paths"
 	"stm/internal/steam"
+	"stm/internal/wrapper"
 )
 
 var findRealSteamBinary = steam.FindRealSteamBinary
@@ -21,7 +23,7 @@ func writeOfficialWrapper(slsDir, realSteam string) error {
 		return err
 	}
 
-	content := fmt.Sprintf("#!/bin/sh\nLD_AUDIT=\"$HOME/.local/share/SLSsteam/SLSsteam.so\" exec %s \"$@\"\n", shellQuote(realSteam))
+	content := fmt.Sprintf("#!/bin/sh\n%s\nLD_AUDIT=\"$STM_DATA_HOME/SLSsteam/SLSsteam.so\" exec %s \"$@\"\n", wrapper.XDGRuntimeSetup, shellQuote(realSteam))
 	tmpPath := filepath.Join(pathDir, "steam.stm.tmp")
 	if err := os.WriteFile(tmpPath, []byte(content), 0755); err != nil {
 		return err
@@ -43,7 +45,7 @@ func EnsureOfficialSLSWrappers(home string) error {
 	if err != nil {
 		return err
 	}
-	return writeOfficialWrapper(slsInstallDir(home), realSteam)
+	return writeOfficialWrapper(paths.SLSsteamInstallDir(), realSteam)
 }
 
 // VerifyOfficialSLSWrapper checks that path/steam only performs the upstream LD_AUDIT handoff.

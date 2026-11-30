@@ -13,19 +13,25 @@ import (
 
 	"stm/internal/assets"
 	"stm/internal/metadata"
+	"stm/internal/paths"
 )
 
 // Cloud provider listings can spend several seconds per curl retry, so the
 // one-minute ceiling made routine syncs fail on slower networks.
 const longCommandTimeout = 180 * time.Second
 
-// CloudConfig represents ~/.config/CloudRedirect/config.json configuration.
+const statsDefaultsMarker = "stm_stats_defaults_v1"
+
+// CloudConfig represents CloudRedirect's config.json configuration.
 type CloudConfig struct {
 	Provider         string            `json:"provider"`
+	RemoteProvider   string            `json:"remote_provider,omitempty"`
 	StatsSyncEnabled bool              `json:"stats_sync_enabled"`
 	SyncAchievements bool              `json:"sync_achievements"`
 	SyncPlaytime     bool              `json:"sync_playtime"`
+	TokenPath        string            `json:"token_path,omitempty"`
 	TokenPaths       map[string]string `json:"token_paths,omitempty"`
+	SyncPath         string            `json:"sync_path,omitempty"`
 }
 
 // CloudApp represents an application with cloud save data.
@@ -90,13 +96,10 @@ func runCLI(timeout time.Duration, cli string, args ...string) ([]byte, error) {
 // ResolveCLIPath returns the candidate path for cloud_redirect_cli.
 // If the binary is not found on disk, it automatically extracts the embedded 64-bit binary.
 func ResolveCLIPath() string {
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "."
-	}
+	installDir := paths.CloudRedirectInstallDir()
 	candidates := []string{
-		filepath.Join(home, ".local/share/CloudRedirect/cloud_redirect_cli"),
-		filepath.Join(home, ".local/bin/cloud_redirect_cli"),
+		filepath.Join(installDir, "cloud_redirect_cli"),
+		filepath.Join(paths.Home(), ".local/bin/cloud_redirect_cli"),
 	}
 	for _, c := range candidates {
 		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
@@ -104,10 +107,9 @@ func ResolveCLIPath() string {
 		}
 	}
 
-	// Auto-extract from embedded assets into ~/.local/share/CloudRedirect
-	destDir := filepath.Join(home, ".local/share/CloudRedirect")
-	if err := assets.ExtractCloudRedirect("x86_64", destDir); err == nil {
-		target := filepath.Join(destDir, "cloud_redirect_cli")
+	// Auto-extract from embedded assets into the CloudRedirect install directory.
+	if err := assets.ExtractCloudRedirect("x86_64", installDir); err == nil {
+		target := filepath.Join(installDir, "cloud_redirect_cli")
 		if fi, err := os.Stat(target); err == nil && !fi.IsDir() {
 			return target
 		}
@@ -118,11 +120,7 @@ func ResolveCLIPath() string {
 
 // ResolveCloudRoot returns the CloudRedirect config root expected by cloud_redirect_cli.
 func ResolveCloudRoot() string {
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "."
-	}
-	return filepath.Join(home, ".config/CloudRedirect")
+	return paths.CloudRedirectConfigDir()
 }
 
 // ResolveStorageRoot returns the CloudRedirect local storage directory.
@@ -130,20 +128,17 @@ func ResolveStorageRoot() string {
 	return filepath.Join(ResolveCloudRoot(), "storage")
 }
 
-// GetCloudConfig loads the configuration from ~/.config/CloudRedirect/config.json.
+// GetCloudConfig loads the configuration from CloudRedirect's config root.
 func GetCloudConfig() (*CloudConfig, error) {
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "."
-	}
-	cfgFile := filepath.Join(home, ".config/CloudRedirect/config.json")
+	cfgFile := filepath.Join(ResolveCloudRoot(), "config.json")
 	data, err := os.ReadFile(cfgFile)
 	if err != nil {
 		defaultCfg := &CloudConfig{
-			Provider:         "gdrive",
-			StatsSyncEnabled: true,
-			SyncAchievements: true,
-			SyncPlaytime:     true,
+			Provider:         "local",
+			RemoteProvider:   "gdrive",
+			StatsSyncEnabled: false,
+			SyncAchievements: false,
+			SyncPlaytime:     false,
 		}
 		if os.IsNotExist(err) {
 			return defaultCfg, nil
@@ -156,18 +151,85 @@ func GetCloudConfig() (*CloudConfig, error) {
 		return nil, fmt.Errorf("malformed CloudRedirect config: %w", err)
 	}
 	if cfg.Provider == "" {
-		cfg.Provider = "gdrive"
+		cfg.Provider = "local"
+		if cfg.RemoteProvider == "" {
+			cfg.RemoteProvider = "gdrive"
+		}
 	}
 	return &cfg, nil
 }
 
-// SaveCloudConfig saves the configuration to ~/.config/CloudRedirect/config.json.
-func SaveCloudConfig(cfg *CloudConfig) error {
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "."
+func IsLocalProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", "local", "folder":
+		return true
+	default:
+		return false
 	}
-	cfgDir := filepath.Join(home, ".config/CloudRedirect")
+}
+
+// CloudSyncProvider returns the provider used by stm's background publish and
+// explicit sync commands. CloudRedirect itself runs with provider "local" so
+// Steam's save RPCs never wait on the network.
+func CloudSyncProvider(cfg *CloudConfig) string {
+	if cfg == nil {
+		cfg, _ = GetCloudConfig()
+	}
+	if cfg == nil {
+		return ""
+	}
+	if cfg.RemoteProvider != "" {
+		return strings.ToLower(strings.TrimSpace(cfg.RemoteProvider))
+	}
+	if IsLocalProvider(cfg.Provider) {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(cfg.Provider))
+}
+
+// ProviderTokenPath resolves the credential file for a provider without
+// contacting the provider.
+func ProviderTokenPath(cfg *CloudConfig, provider string) string {
+	if cfg == nil || provider == "" {
+		return ""
+	}
+	configDir := ResolveCloudRoot()
+	if path := cfg.TokenPaths[provider]; path != "" {
+		return resolveConfigPath(configDir, path)
+	}
+	if cfg.TokenPath != "" && (cfg.Provider == provider || cfg.RemoteProvider == provider || cfg.Provider == "") {
+		return resolveConfigPath(configDir, cfg.TokenPath)
+	}
+	return filepath.Join(configDir, "tokens_"+provider+".json")
+}
+
+func resolveConfigPath(configDir, path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(configDir, path)
+}
+
+// CloudSyncAvailable reports whether stm can publish queued saves without
+// making CloudRedirect's in-process hook do provider work.
+func CloudSyncAvailable() bool {
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		return false
+	}
+	provider := CloudSyncProvider(cfg)
+	if provider == "" {
+		return false
+	}
+	path := ProviderTokenPath(cfg, provider)
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+// SaveCloudConfig saves the configuration to CloudRedirect's config root.
+func SaveCloudConfig(cfg *CloudConfig) error {
+	cfgDir := ResolveCloudRoot()
 	_ = os.MkdirAll(cfgDir, 0755)
 	cfgFile := filepath.Join(cfgDir, "config.json")
 
@@ -176,6 +238,104 @@ func SaveCloudConfig(cfg *CloudConfig) error {
 		return err
 	}
 	return os.WriteFile(cfgFile, data, 0644)
+}
+
+// EnsureConfigDefaults keeps CloudRedirect's local save cache available without
+// enabling the expensive achievement and playtime sync path. Unknown fields are
+// preserved, and the first managed rewrite is backed up.
+func EnsureConfigDefaults() error {
+	cfgDir := ResolveCloudRoot()
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(cfgDir, "storage"), 0755); err != nil {
+		return err
+	}
+	cfgFile := filepath.Join(cfgDir, "config.json")
+
+	cfgMap := map[string]interface{}{}
+	data, err := os.ReadFile(cfgFile)
+	if err == nil {
+		_ = json.Unmarshal(data, &cfgMap)
+	} else if !os.IsNotExist(err) {
+		return err
+	} else {
+		cfgMap["provider"] = "local"
+		cfgMap["remote_provider"] = "gdrive"
+	}
+
+	changed := false
+	provider, _ := cfgMap["provider"].(string)
+	if !IsLocalProvider(provider) {
+		if _, ok := cfgMap["remote_provider"].(string); !ok || cfgMap["remote_provider"] == "" {
+			cfgMap["remote_provider"] = provider
+			changed = true
+		}
+		cfgMap["provider"] = "local"
+		changed = true
+	}
+	if provider, ok := cfgMap["remote_provider"].(string); ok && strings.EqualFold(strings.TrimSpace(provider), "local") {
+		cfgMap["remote_provider"] = ""
+		changed = true
+	}
+	migratedStats, _ := cfgMap[statsDefaultsMarker].(bool)
+	for _, key := range []string{"stats_sync_enabled", "sync_achievements", "sync_playtime"} {
+		enabled, ok := cfgMap[key].(bool)
+		if !ok || (!migratedStats && enabled) {
+			cfgMap[key] = false
+			changed = true
+		}
+	}
+	if !migratedStats {
+		cfgMap[statsDefaultsMarker] = true
+		changed = true
+	}
+
+	out, err := json.MarshalIndent(cfgMap, "", "  ")
+	if err != nil {
+		return err
+	}
+	if !changed && string(data) == string(out) {
+		return nil
+	}
+	if len(data) > 0 {
+		backup := cfgFile + ".bak"
+		if _, err := os.Stat(backup); os.IsNotExist(err) {
+			_ = os.WriteFile(backup, data, 0644)
+		}
+	}
+	return os.WriteFile(cfgFile, out, 0644)
+}
+
+// SetStatsSync explicitly enables or disables CloudRedirect's optional
+// achievement and playtime synchronization without dropping config fields.
+func SetStatsSync(enabled bool) error {
+	if err := EnsureConfigDefaults(); err != nil {
+		return err
+	}
+
+	cfgFile := filepath.Join(ResolveCloudRoot(), "config.json")
+
+	cfgMap := map[string]interface{}{}
+	if data, err := os.ReadFile(cfgFile); err == nil {
+		if err := json.Unmarshal(data, &cfgMap); err != nil {
+			return fmt.Errorf("malformed CloudRedirect config: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	} else {
+		cfgMap["provider"] = "local"
+		cfgMap["remote_provider"] = "gdrive"
+	}
+	for _, key := range []string{"stats_sync_enabled", "sync_achievements", "sync_playtime"} {
+		cfgMap[key] = enabled
+	}
+
+	out, err := json.MarshalIndent(cfgMap, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(cfgFile, out, 0644)
 }
 
 // ParseLastJSON extracts the last valid JSON line from tool output.
@@ -280,7 +440,10 @@ func ListCloudApps(provider string) ([]CloudApp, string, error) {
 // GetCloudStatus aggregates the complete status of the cloud saves integration.
 func GetCloudStatus() (*CloudStatus, error) {
 	cfg, _ := GetCloudConfig()
-	provider := cfg.Provider
+	provider := CloudSyncProvider(cfg)
+	if provider == "" {
+		provider = cfg.Provider
+	}
 	cli := ResolveCLIPath()
 	cliInstalled := false
 	if fi, err := os.Stat(cli); err == nil && !fi.IsDir() {
@@ -319,7 +482,10 @@ func SyncRemoteApp(appID int, accountID ...string) (*SyncResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	provider := cfg.Provider
+	provider := CloudSyncProvider(cfg)
+	if provider == "" {
+		return nil, fmt.Errorf("no remote cloud provider configured")
+	}
 
 	cli := ResolveCLIPath()
 	if _, err := os.Stat(cli); os.IsNotExist(err) {
@@ -390,7 +556,10 @@ func SyncAllRemoteApps(accountID ...string) ([]*SyncResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	provider := cfg.Provider
+	provider := CloudSyncProvider(cfg)
+	if provider == "" {
+		return nil, fmt.Errorf("no remote cloud provider configured")
+	}
 
 	apps, acct, err := ListCloudApps(provider)
 	if err != nil {
@@ -448,6 +617,10 @@ func discoverLocalAccountID(appID int) string {
 }
 
 func discoverAccountID(provider string, appID int) string {
+	if local := discoverLocalAccountID(appID); local != "" {
+		return local
+	}
+
 	apps, accountID, err := ListCloudApps(provider)
 	if err == nil {
 		for _, app := range apps {
@@ -460,10 +633,14 @@ func discoverAccountID(provider string, appID int) string {
 		}
 	}
 
-	return discoverLocalAccountID(appID)
+	return ""
 }
 
 func PublishLocalApp(appID int, accountID string) (*PublishResult, error) {
+	return PublishLocalAppWithTimeout(appID, accountID, longCommandTimeout)
+}
+
+func PublishLocalAppWithTimeout(appID int, accountID string, timeout time.Duration) (*PublishResult, error) {
 	if appID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", appID)
 	}
@@ -472,7 +649,10 @@ func PublishLocalApp(appID int, accountID string) (*PublishResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	provider := cfg.Provider
+	provider := CloudSyncProvider(cfg)
+	if provider == "" {
+		return nil, fmt.Errorf("no remote cloud provider configured")
+	}
 
 	cli := ResolveCLIPath()
 	if _, err := os.Stat(cli); os.IsNotExist(err) {
@@ -486,7 +666,7 @@ func PublishLocalApp(appID int, accountID string) (*PublishResult, error) {
 		}
 	}
 
-	out, err := runCLI(longCommandTimeout, cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveCloudRoot())
+	out, err := runCLI(timeout, cli, "publish-full-manifest", provider, accountID, strconv.Itoa(appID), ResolveCloudRoot())
 	rawJSON := ParseLastJSON(string(out))
 
 	name := metadata.ResolveAppName(appID)

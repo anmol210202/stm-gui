@@ -19,7 +19,6 @@ var AllCommands = []string{
 	"doctor",
 	"install",
 	"cheevo",
-	"drm",
 	"report",
 	"update",
 	"launch",
@@ -38,7 +37,7 @@ func GenBashCompletion() string {
 # Bash completion script for stm (Steam Tool Manager)
 # Install:
 #   eval "$(stm completion bash)"
-#   or save to ~/.local/share/bash-completion/completions/stm
+#   or save to "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/stm"
 
 _stm_completions() {
     local cur prev words cword
@@ -60,7 +59,7 @@ _stm_completions() {
             return 0
             ;;
         cloud)
-            COMPREPLY=($(compgen -W "status list sync help --all --account" -- "$cur"))
+            COMPREPLY=($(compgen -W "status list auth sync stats ready help --all --account" -- "$cur"))
             return 0
             ;;
         completion)
@@ -99,12 +98,6 @@ _stm_completions() {
             COMPREPLY=($(compgen -W "--key --api-key --lang --force -f" -- "$cur"))
             return 0
             ;;
-        drm)
-            if [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "check unpack restore help" -- "$cur"))
-                return 0
-            fi
-            ;;
     esac
 
     COMPREPLY=()
@@ -139,7 +132,7 @@ _stm() {
                 'search:Search Steam Store for games and DLCs'
                 'add:Unlock a game in the Steam library'
                 'plan:Preview depots, DLCs, saves and achievements for an app'
-                'post:Run optional post-install tasks (DRM, shortcuts)'
+                'post:Refresh managed Steam shortcuts'
                 'remove:Remove an unlocked game'
                 'list:List unlocked games'
                 'verify:Verify install, saves and achievements for an app'
@@ -148,7 +141,6 @@ _stm() {
                 'doctor:Check hooks, API pipe and ELF architecture'
                 'install:Deploy AceSLS/SLSsteam and CloudRedirect'
                 'cheevo:Generate achievement schemas (SLS-AH)'
-                'drm:Detect and unpack SteamStub DRM'
                 'report:Generate a support bundle or print logs'
                 'update:Check for and install stm updates'
                 'launch:Launch Steam via the managed wrapper'
@@ -165,7 +157,7 @@ _stm() {
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]'
                     ;;
                 cloud)
-                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'sync[Sync cloud saves]' 'help[Show cloud usage]'
+                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
                     _arguments '--all[Sync all cloud saves]' '--account[Override CloudRedirect account ID]:account:'
                     ;;
                 completion)
@@ -220,11 +212,6 @@ _stm() {
                             '-f[Overwrite existing schemas]'
                     fi
                     ;;
-                drm)
-                    if (( CURRENT == 1 )); then
-                        _values 'drm action' 'check[Report packed executables]' 'unpack[Back up and unpack in place]' 'restore[Restore original executables]' 'help[Show DRM usage]'
-                    fi
-                    ;;
             esac
             ;;
     esac
@@ -238,7 +225,7 @@ _stm "$@"
 func GenFishCompletion() string {
 	return `# Fish completion script for stm (Steam Tool Manager)
 # Install:
-#   stm completion fish > ~/.config/fish/completions/stm.fish
+#   stm completion fish > "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/stm.fish"
 
 complete -c stm -f
 
@@ -256,7 +243,6 @@ complete -c stm -n "__fish_use_subcommand" -a cloud -d "Manage CloudRedirect sav
 complete -c stm -n "__fish_use_subcommand" -a doctor -d "Check hooks, API pipe and ELF architecture"
 complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
 complete -c stm -n "__fish_use_subcommand" -a cheevo -d "Generate achievement schemas (SLS-AH)"
-complete -c stm -n "__fish_use_subcommand" -a drm -d "Detect and unpack SteamStub DRM"
 complete -c stm -n "__fish_use_subcommand" -a report -d "Generate a support bundle or print logs"
 complete -c stm -n "__fish_use_subcommand" -a update -d "Check for and install stm updates"
 complete -c stm -n "__fish_use_subcommand" -a launch -d "Launch Steam via managed wrapper"
@@ -266,7 +252,7 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth sync help"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth sync stats ready help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
 complete -c stm -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
@@ -290,6 +276,5 @@ complete -c stm -n "__fish_seen_subcommand_from cheevo" -l key -r -d "Steam Web 
 complete -c stm -n "__fish_seen_subcommand_from cheevo" -l api-key -r -d "Steam Web API key"
 complete -c stm -n "__fish_seen_subcommand_from cheevo" -l lang -r -d "Schema language"
 complete -c stm -n "__fish_seen_subcommand_from cheevo" -l force -s f -d "Overwrite existing schemas"
-complete -c stm -n "__fish_seen_subcommand_from drm" -a "check unpack restore help"
 `
 }

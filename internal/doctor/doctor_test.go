@@ -1,8 +1,11 @@
 package doctor
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -47,29 +50,36 @@ func setupHealthyAceSLSEnv(t *testing.T) (string, string) {
 	t.Helper()
 
 	tempHome := t.TempDir()
+	dataHome := filepath.Join(tempHome, ".local/share")
+	configHome := filepath.Join(tempHome, ".config")
 	t.Setenv("HOME", tempHome)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(tempHome, ".local/share"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tempHome, ".config"))
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	return tempHome, setupHealthyAceSLSEnvAt(t, tempHome, dataHome, configHome)
+}
 
-	steamRoot := filepath.Join(tempHome, ".local/share/Steam")
+func setupHealthyAceSLSEnvAt(t *testing.T, tempHome, dataHome, configHome string) string {
+	t.Helper()
+
+	steamRoot := filepath.Join(dataHome, "Steam")
 	t.Setenv("STEAM_DIR", steamRoot)
 	if err := os.MkdirAll(filepath.Join(steamRoot, "package"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	writeTestELF(t, filepath.Join(steamRoot, "steamrt64/steamclient.so"), 2)
 
-	slsDir := filepath.Join(tempHome, ".local/share/SLSsteam")
+	slsDir := filepath.Join(dataHome, "SLSsteam")
 	writeTestAceSLSHook(t, filepath.Join(slsDir, "SLSsteam.so"))
 	shimPath := filepath.Join(slsDir, "path/steam")
 	if err := os.MkdirAll(filepath.Dir(shimPath), 0755); err != nil {
 		t.Fatal(err)
 	}
-	shim := "#!/bin/sh\nLD_AUDIT=\"$HOME/.local/share/SLSsteam/SLSsteam.so\" exec /usr/bin/steam \"$@\"\n"
+	shim := "#!/bin/sh\n" + wrapper.XDGRuntimeSetup + "\nLD_AUDIT=\"$STM_DATA_HOME/SLSsteam/SLSsteam.so\" exec /usr/bin/steam \"$@\"\n"
 	if err := os.WriteFile(shimPath, []byte(shim), 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	cloudDir := filepath.Join(tempHome, ".local/share/CloudRedirect")
+	cloudDir := filepath.Join(dataHome, "CloudRedirect")
 	writeTestELF(t, filepath.Join(cloudDir, "cloud_redirect.so"), 2)
 	cliPath := filepath.Join(cloudDir, "cloud_redirect_cli")
 	cliScript := "#!/bin/sh\ncase \"$1\" in\n  auth-status) echo '{\"authenticated\":true,\"token_path\":\"/tmp/token\"}' ;;\n  scan-all) echo '{\"success\":true,\"apps\":[{\"account_id\":\"1\",\"app_id\":\"620\"}]}' ;;\n  *) echo '{}' ;;\nesac\n"
@@ -77,7 +87,7 @@ func setupHealthyAceSLSEnv(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 
-	cloudCfgDir := filepath.Join(tempHome, ".config/CloudRedirect")
+	cloudCfgDir := filepath.Join(configHome, "CloudRedirect")
 	if err := os.MkdirAll(cloudCfgDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +96,7 @@ func setupHealthyAceSLSEnv(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 
-	cfgDir := filepath.Join(tempHome, ".config/SLSsteam")
+	cfgDir := filepath.Join(configHome, "SLSsteam")
 	if err := os.MkdirAll(cfgDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +108,7 @@ func setupHealthyAceSLSEnv(t *testing.T) (string, string) {
 		t.Fatalf("EnsureDeployed failed: %v", err)
 	}
 
-	pipePath := filepath.Join(t.TempDir(), "SLSsteam.API")
+	pipePath := filepath.Join(tempHome, "SLSsteam.API")
 	if err := syscall.Mkfifo(pipePath, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +120,7 @@ func setupHealthyAceSLSEnv(t *testing.T) (string, string) {
 	}
 	t.Setenv("PATH", wrapper.GetLocalBinDir()+":"+os.Getenv("PATH"))
 
-	return tempHome, cfgPath
+	return cfgPath
 }
 
 func withSteamNotRunning(t *testing.T) {
@@ -118,6 +128,42 @@ func withSteamNotRunning(t *testing.T) {
 	orig := steam.IsSteamRunning
 	steam.IsSteamRunning = func() bool { return false }
 	t.Cleanup(func() { steam.IsSteamRunning = orig })
+}
+
+func captureDoctorOutput(t *testing.T, run func() int) (string, int) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdout
+	os.Stdout = w
+	issues := run()
+	os.Stdout = orig
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(data), issues
+}
+
+func writeInstalledAppManifest(t *testing.T, appID int) {
+	t.Helper()
+	steamDir := os.Getenv("STEAM_DIR")
+	steamapps := filepath.Join(steamDir, "steamapps")
+	if err := os.MkdirAll(steamapps, 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(steamapps, fmt.Sprintf("appmanifest_%d.acf", appID))
+	if err := os.WriteFile(manifest, []byte("{\"AppState\":{\"appid\":\"620\"}}"), 0644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRunDoctorEmptyEnvironment(t *testing.T) {
@@ -141,6 +187,89 @@ func TestRunDoctorHealthyAceSLSSetup(t *testing.T) {
 
 	if issues := RunDoctor(); issues != 0 {
 		t.Errorf("expected 0 issues in configured environment, got %d", issues)
+	}
+}
+
+func TestRunDoctorSkipsAchievementOutputWithoutAPIKey(t *testing.T) {
+	setupHealthyAceSLSEnv(t)
+	withSteamNotRunning(t)
+	t.Setenv("STEAM_API_KEY", "")
+	writeInstalledAppManifest(t, 620)
+
+	out, issues := captureDoctorOutput(t, RunDoctor)
+	if issues != 0 {
+		t.Errorf("expected 0 issues, got %d", issues)
+	}
+	for _, unwanted := range []string{"Achievement Schemas", "achievement and playtime sync is enabled"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("doctor should omit %q without an API key:\n%s", unwanted, out)
+		}
+	}
+}
+
+func TestRunDoctorReportsAchievementSchemasWithAPIKey(t *testing.T) {
+	setupHealthyAceSLSEnv(t)
+	withSteamNotRunning(t)
+	t.Setenv("STEAM_API_KEY", strings.Repeat("a", 32))
+	writeInstalledAppManifest(t, 620)
+
+	out, issues := captureDoctorOutput(t, RunDoctor)
+	if issues != 0 {
+		t.Errorf("expected 0 issues, got %d", issues)
+	}
+	if !strings.Contains(out, "Achievement Schemas") {
+		t.Errorf("doctor should still report schemas when an API key is configured:\n%s", out)
+	}
+}
+
+func TestRunDoctorUsesCustomXDGPaths(t *testing.T) {
+	tempHome := t.TempDir()
+	dataHome := filepath.Join(tempHome, "xdg-data")
+	configHome := filepath.Join(tempHome, "xdg-config")
+	t.Setenv("HOME", tempHome)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	setupHealthyAceSLSEnvAt(t, tempHome, dataHome, configHome)
+	withSteamNotRunning(t)
+
+	out, issues := captureDoctorOutput(t, RunDoctor)
+	if issues != 0 {
+		t.Errorf("expected 0 issues with custom XDG roots, got %d:\n%s", issues, out)
+	}
+	if !strings.Contains(out, filepath.Join(dataHome, "SLSsteam/path/steam")) {
+		t.Errorf("doctor did not report the XDG dataHome wrapper:\n%s", out)
+	}
+}
+
+func TestRunDoctorSteamOSDropinUsesInjectedLauncherPath(t *testing.T) {
+	tempHome, _ := setupHealthyAceSLSEnv(t)
+	withSteamNotRunning(t)
+	original := wrapper.SteamOSLauncherPath
+	t.Cleanup(func() { wrapper.SteamOSLauncherPath = original })
+
+	launcher := filepath.Join(tempHome, "steam-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	wrapper.SteamOSLauncherPath = launcher
+	dropin := filepath.Join(tempHome, ".config/systemd/user/steam-launcher.service.d/60-stm.conf")
+
+	out, issues := captureDoctorOutput(t, RunDoctor)
+	if issues == 0 {
+		t.Error("expected missing SteamOS dropin to be flagged")
+	}
+	if !strings.Contains(out, dropin) {
+		t.Errorf("doctor did not report dropin at %s:\n%s", dropin, out)
+	}
+	if err := wrapper.DeploySteamOSLauncherDropin(); err != nil {
+		t.Fatalf("DeploySteamOSLauncherDropin failed: %v", err)
+	}
+	if _, err := os.Stat(dropin); err != nil {
+		t.Fatalf("expected dropin at %s: %v", dropin, err)
+	}
+	out, issues = captureDoctorOutput(t, RunDoctor)
+	if issues != 0 {
+		t.Errorf("expected 0 issues after deploying dropin, got %d:\n%s", issues, out)
 	}
 }
 

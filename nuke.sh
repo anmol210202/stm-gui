@@ -7,9 +7,26 @@ if [ -z "$HOME" ]; then
     exit 1
 fi
 
-CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+CONFIG_HOME="${XDG_CONFIG_HOME:-}"
+case "$CONFIG_HOME" in
+    /*) ;;
+    *) CONFIG_HOME="$HOME/.config" ;;
+esac
+DATA_HOME="${XDG_DATA_HOME:-}"
+case "$DATA_HOME" in
+    /*) ;;
+    *) DATA_HOME="$HOME/.local/share" ;;
+esac
+STATE_HOME="${XDG_STATE_HOME:-}"
+case "$STATE_HOME" in
+    /*) ;;
+    *) STATE_HOME="$HOME/.local/state" ;;
+esac
+ZDOT_DIR="${ZDOTDIR:-}"
+case "$ZDOT_DIR" in
+    /*) ;;
+    *) ZDOT_DIR="$HOME" ;;
+esac
 BIN_DIR="$HOME/.local/bin"
 STEAM_DIR="${STEAM_DIR:-}"
 
@@ -191,7 +208,7 @@ remove_file "$dropin"
 rmdir -- "${dropin%/*}" 2>/dev/null || true
 
 say "Removing shell PATH edits and completions..."
-for profile in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.xprofile" "$HOME/.zshrc"; do
+for profile in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.xprofile" "$ZDOT_DIR/.zshrc"; do
     strip_stm_path "$profile"
 done
 remove_file "$DATA_HOME/bash-completion/completions/stm"

@@ -211,6 +211,12 @@ func fetchAppDetails(appID int) (*GameInfo, error) {
 	}, nil
 }
 
+// IsPlaceholderDLCName reports whether a name is empty or the generic "App N" fallback.
+func IsPlaceholderDLCName(appID int, name string) bool {
+	trimmed := strings.TrimSpace(name)
+	return trimmed == "" || strings.EqualFold(trimmed, fmt.Sprintf("App %d", appID))
+}
+
 // ResolveDLCNamesFromAppInfo resolves DLC titles from Steam's local appinfo cache.
 func ResolveDLCNamesFromAppInfo(appIDs []int) map[int]string {
 	names := make(map[int]string, len(appIDs))

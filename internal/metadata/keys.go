@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+
+	"stm/internal/paths"
 )
 
 // KeyStore manages local depot decryption keys and manifest IDs.
@@ -24,11 +26,7 @@ type KeyStore struct {
 
 // DefaultKeyStorePath returns the standard persistent cache path.
 func DefaultKeyStorePath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "/tmp/stm_keys.json"
-	}
-	return filepath.Join(home, ".local", "state", "stm", "cache", "keys.json")
+	return filepath.Join(paths.StateHome(), "stm", "cache", "keys.json")
 }
 
 // LoadKeyStore loads or initializes the depot keys cache.
@@ -173,6 +171,7 @@ func ResolveAppName(appID int) string {
 
 	manifestFile := fmt.Sprintf("appmanifest_%d.acf", appID)
 	candidates := []string{
+		filepath.Join(paths.DataHome(), "Steam", "steamapps", manifestFile),
 		filepath.Join(home, ".local", "share", "Steam", "steamapps", manifestFile),
 		filepath.Join(home, ".steam", "steam", "steamapps", manifestFile),
 		filepath.Join(home, ".steam", "debian-installation", "steamapps", manifestFile),

@@ -11,7 +11,7 @@ func TestTranslateLuaFileLockPolicy(t *testing.T) {
 	key := strings.Repeat("a", 64)
 	content := `addappid(620, 1, "` + key + `")
 addappid(621, 1, "` + key + `")
-addappid(999)
+addappid(999) -- Store DLC
 setManifestid(621, "111")
 addtoken(620, 987654321)
 `
@@ -29,6 +29,9 @@ addtoken(620, 987654321)
 	}
 	if len(unlocked.DepotKeys) != 2 || len(unlocked.ExtraAppIDs) != 1 || unlocked.ExtraAppIDs[0] != 999 {
 		t.Fatalf("unexpected translated depots: %+v", unlocked)
+	}
+	if unlocked.ExtraAppNames[999] != "Store DLC" {
+		t.Fatalf("unexpected translated DLC names: %+v", unlocked.ExtraAppNames)
 	}
 	if got := unlocked.AppTokens[620]; got != "987654321" {
 		t.Fatalf("unexpected translated token %q", got)

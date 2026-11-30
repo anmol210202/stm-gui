@@ -244,6 +244,24 @@ func TestDoPurgeUsesXDGPathsAndPreservesUnrelatedConfig(t *testing.T) {
 	}
 }
 
+func TestResolvePurgePathsIgnoresRelativeXDG(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "relative-config")
+	t.Setenv("XDG_DATA_HOME", "relative-data")
+	t.Setenv("XDG_STATE_HOME", "relative-state")
+
+	got, err := resolvePurgePaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.configHome != filepath.Join(home, ".config") ||
+		got.dataHome != filepath.Join(home, ".local/share") ||
+		got.stateHome != filepath.Join(home, ".local/state") {
+		t.Fatalf("unexpected purge paths: %+v", got)
+	}
+}
+
 func configStateDir(home string) string {
 	return filepath.Join(home, ".local/share/stm")
 }

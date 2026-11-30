@@ -147,8 +147,8 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 	mgr := install.ParseSLSConfig(string(content))
 	appIDs := mgr.GetAppIDs("AppIds")
 	for _, id := range []int{620, 621, 622} {
-		if !containsAppID(appIDs, id) {
-			t.Fatalf("handoff must mirror %d into AppIds, got %v", id, appIDs)
+		if containsAppID(appIDs, id) {
+			t.Fatalf("handoff must not add %d to blacklist AppIds, got %v", id, appIDs)
 		}
 	}
 	dlcData := mgr.GetDLCData(620)
@@ -211,6 +211,69 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 	}
 	if ids := install.ParseSLSConfig(string(contentAfter)).GetAppIDs("AppIds"); containsAppID(ids, 620) {
 		t.Fatalf("expected app 620 to be removed from AppIds, got %v", ids)
+	}
+}
+
+func TestResolveConfigFileUsesXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	want := filepath.Join(xdgConfig, "SLSsteam", "config.yaml")
+	got, err := ResolveConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("expected config path %s, got %s", want, got)
+	}
+	data, err := os.ReadFile(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "API: yes") {
+		t.Fatalf("initial config was not created in XDG config dir: %s", data)
+	}
+}
+
+func TestCopyLocalManifestsUsesXDGManifestDirs(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	xdgData := filepath.Join(home, "xdg-data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("STEAM_DIR", "")
+
+	sourceDir := filepath.Join(xdgData, "SLSsteam", "manifests")
+	targetDir := filepath.Join(xdgConfig, "SLSsteam", "manifests")
+	if err := os.MkdirAll(sourceDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifestName := "620_123.manifest"
+	if err := os.WriteFile(filepath.Join(sourceDir, manifestName), []byte("manifest"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if copied := copyLocalManifests(map[int]string{620: "123"}); copied < 1 {
+		t.Fatalf("expected manifest to be seeded, got %d", copied)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, manifestName)); err != nil {
+		t.Fatalf("manifest was not copied into XDG config dir: %v", err)
+	}
+	found := false
+	for _, dir := range depotCacheDirs() {
+		if dir == targetDir {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("depot cache dirs omit %s: %v", targetDir, depotCacheDirs())
 	}
 }
 
@@ -792,6 +855,9 @@ func TestPerformHandoffPreservesDLCData(t *testing.T) {
 	mgr := install.ParseSLSConfig("")
 	mgr.EnsureStandardSchema()
 	mgr.SetDLCData(620, map[int]string{621: "Cached DLC", 622: "Cached DLC 2"})
+	for _, id := range []int{620, 621, 622} {
+		mgr.AddAppID("AppIds", id)
+	}
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -822,9 +888,70 @@ func TestPerformHandoffPreservesDLCData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dlcData := install.ParseSLSConfig(string(content)).GetDLCData(620)
+	mgr = install.ParseSLSConfig(string(content))
+	if ids := mgr.GetAppIDs("AppIds"); len(ids) != 0 {
+		t.Fatalf("blacklist AppIds must not contain unlocked apps after handoff: %v", ids)
+	}
+	dlcData := mgr.GetDLCData(620)
 	if len(dlcData) != len(wantIDs) || dlcData[621] != "Cached DLC" || dlcData[622] != "Cached DLC 2" {
 		t.Fatalf("unexpected DlcData after handoff: %+v:\n%s", dlcData, content)
+	}
+}
+
+func TestMergeDLCSourcesPrefersSpecificNames(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+
+	opts := HandoffOptions{
+		AppID:      620,
+		DLCAppIDs:  []int{621},
+		DLCDetails: map[int]string{621: "App 621"},
+	}
+	mgr := install.ParseSLSConfig("")
+	mgr.SetDLCData(620, map[int]string{621: "Cached DLC"})
+
+	mergeDLCSources(&opts, mgr, []int{621}, nil)
+	if got := opts.DLCDetails[621]; got != "Cached DLC" {
+		t.Fatalf("specific DLC name did not replace placeholder: %q", got)
+	}
+}
+
+func TestResolveLuaToolsMetadataAddsDLCNames(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("LUATOOLS_TOKEN", "token")
+
+	old := fetchLuaToolsManifest
+	t.Cleanup(func() { fetchLuaToolsManifest = old })
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		return &metadata.LuaToolsManifest{
+			AppID:         appID,
+			ExtraAppIDs:   []int{621},
+			ExtraAppNames: map[int]string{621: "Lua DLC"},
+		}, nil
+	}
+
+	opts := HandoffOptions{AppID: 620, DLCDetails: map[int]string{621: "App 621"}}
+	resolveLuaToolsMetadata(&opts)
+	if got := opts.DLCDetails[621]; got != "Lua DLC" {
+		t.Fatalf("lua.tools DLC name was not applied: %q", got)
+	}
+}
+
+func TestMergeHandoffOptionsReplacesPlaceholderDLCName(t *testing.T) {
+	dst := &HandoffOptions{
+		AppTokens:  map[int]string{},
+		DLCDetails: map[int]string{621: "App 621"},
+	}
+	src := &HandoffOptions{
+		AppTokens:  map[int]string{},
+		DLCDetails: map[int]string{621: "Lua DLC"},
+	}
+
+	mergeHandoffOptions(dst, src)
+	if got := dst.DLCDetails[621]; got != "Lua DLC" {
+		t.Fatalf("specific DLC name did not replace placeholder: %q", got)
 	}
 }
 

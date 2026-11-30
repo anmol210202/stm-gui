@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"stm/internal/paths"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 	"stm/internal/ui"
@@ -64,25 +65,18 @@ func DoPurge() error {
 }
 
 func resolvePurgePaths() (purgePaths, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return purgePaths{}, fmt.Errorf("cannot purge without a home directory")
-	}
+	home := paths.Home()
 	if !filepath.IsAbs(home) {
-		return purgePaths{}, fmt.Errorf("home directory must be an absolute path")
+		return purgePaths{}, fmt.Errorf("cannot purge without an absolute home directory")
 	}
 
-	configHome, err := purgeBaseDir("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if err != nil {
-		return purgePaths{}, err
-	}
-	dataHome, err := purgeBaseDir("XDG_DATA_HOME", filepath.Join(home, ".local/share"))
-	if err != nil {
-		return purgePaths{}, err
-	}
-	stateHome, err := purgeBaseDir("XDG_STATE_HOME", filepath.Join(home, ".local/state"))
-	if err != nil {
-		return purgePaths{}, err
+	configHome := paths.ConfigHome()
+	dataHome := paths.DataHome()
+	stateHome := paths.StateHome()
+	for _, dir := range []string{configHome, dataHome, stateHome} {
+		if !filepath.IsAbs(dir) || filepath.Clean(dir) == string(os.PathSeparator) {
+			return purgePaths{}, fmt.Errorf("XDG base directories must be absolute non-root paths")
+		}
 	}
 
 	return purgePaths{
@@ -92,17 +86,6 @@ func resolvePurgePaths() (purgePaths, error) {
 		stateHome:  stateHome,
 		binDir:     filepath.Join(home, ".local/bin"),
 	}, nil
-}
-
-func purgeBaseDir(name, fallback string) (string, error) {
-	value := os.Getenv(name)
-	if value == "" {
-		value = fallback
-	}
-	if !filepath.IsAbs(value) || filepath.Clean(value) == string(os.PathSeparator) {
-		return "", fmt.Errorf("%s must be an absolute non-root path", name)
-	}
-	return filepath.Clean(value), nil
 }
 
 func safePurgePath(path, home string) error {

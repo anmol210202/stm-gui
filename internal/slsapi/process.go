@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"stm/internal/paths"
 )
 
 // SystemStatus holds diagnostic information about Steam, AceSLS, and IPC.
@@ -55,11 +57,7 @@ func FindSteamPIDs() ([]int, error) {
 
 // CheckSLSsteamInjected inspects process maps for the AceSLS hook.
 func CheckSLSsteamInjected(pids []int) bool {
-	home, err := os.UserHomeDir()
-	hook := []byte("SLSsteam.so")
-	if err == nil && home != "" {
-		hook = []byte(filepath.Join(home, ".local", "share", "SLSsteam", "SLSsteam.so"))
-	}
+	hook := []byte(filepath.Join(paths.SLSsteamInstallDir(), "SLSsteam.so"))
 	for _, pid := range pids {
 		data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "maps"))
 		if err != nil {
@@ -117,14 +115,7 @@ func CheckFileWatcherHealthy(logPath string) bool {
 
 // ResolveSLSConfigDir returns the active AceSLS config directory.
 func ResolveSLSConfigDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.Getenv("HOME")
-	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "SLSsteam")
-	}
-	return filepath.Join(home, ".config", "SLSsteam")
+	return filepath.Join(paths.ConfigHome(), "SLSsteam")
 }
 
 // GetSystemStatus queries the complete diagnostic state.

@@ -11,6 +11,13 @@ import (
 	"time"
 )
 
+func setLegacyCloudHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+}
+
 // Helper for mocking execCommand in tests
 func fakeExecCommand(exitCode int, output string) func(context.Context, string, ...string) *exec.Cmd {
 	return func(ctx context.Context, command string, args ...string) *exec.Cmd {
@@ -85,14 +92,14 @@ func TestParseLastJSON(t *testing.T) {
 
 func TestCloudConfigLoadAndSave(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	cfg, err := GetCloudConfig()
 	if err != nil {
 		t.Fatalf("expected default config when file is missing, got error: %v", err)
 	}
-	if cfg.Provider != "gdrive" {
-		t.Fatalf("expected default provider gdrive, got %s", cfg.Provider)
+	if cfg.Provider != "local" || cfg.RemoteProvider != "gdrive" {
+		t.Fatalf("expected local-first default config, got %+v", cfg)
 	}
 
 	cfg.Provider = "onedrive"
@@ -115,7 +122,7 @@ func TestCloudConfigLoadAndSave(t *testing.T) {
 
 func TestResolvePaths(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	expectedCloudRoot := filepath.Join(tmp, ".config/CloudRedirect")
 	if ResolveCloudRoot() != expectedCloudRoot {
@@ -133,9 +140,51 @@ func TestResolvePaths(t *testing.T) {
 	}
 }
 
+func TestCloudPathsRespectXDG(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	xdgData := filepath.Join(home, "xdg-data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+
+	wantRoot := filepath.Join(xdgConfig, "CloudRedirect")
+	if got := ResolveCloudRoot(); got != wantRoot {
+		t.Fatalf("expected cloud root %s, got %s", wantRoot, got)
+	}
+	if got, want := ResolveStorageRoot(), filepath.Join(wantRoot, "storage"); got != want {
+		t.Fatalf("expected storage root %s, got %s", want, got)
+	}
+	wantCLI := filepath.Join(xdgData, "CloudRedirect", "cloud_redirect_cli")
+	if got := ResolveCLIPath(); got != wantCLI {
+		t.Fatalf("expected cli path %s, got %s", wantCLI, got)
+	}
+
+	cfg := &CloudConfig{Provider: "local", RemoteProvider: "gdrive", TokenPaths: map[string]string{"gdrive": "tokens_gdrive.json"}}
+	if err := SaveCloudConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ProviderTokenPath(cfg, "gdrive"), filepath.Join(wantRoot, "tokens_gdrive.json"); got != want {
+		t.Fatalf("expected token path %s, got %s", want, got)
+	}
+	if err := EnsureConfigDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wantRoot, "storage")); err != nil {
+		t.Fatalf("storage was not created in XDG config root: %v", err)
+	}
+	if err := SetStatsSync(true); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := GetCloudConfig()
+	if err != nil || !loaded.StatsSyncEnabled {
+		t.Fatalf("stats sync was not written to XDG config root: %+v err=%v", loaded, err)
+	}
+}
+
 func TestGetAuthStatusAndListCloudApps(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	// Create dummy CLI file so os.Stat passes
 	cliFile := filepath.Join(tmp, ".local/share/CloudRedirect/cloud_redirect_cli")
@@ -173,7 +222,7 @@ func TestGetAuthStatusAndListCloudApps(t *testing.T) {
 
 func TestSyncRemoteApp(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	cliFile := filepath.Join(tmp, ".local/share/CloudRedirect/cloud_redirect_cli")
 	_ = os.MkdirAll(filepath.Dir(cliFile), 0755)
@@ -206,7 +255,7 @@ func TestSyncRemoteApp(t *testing.T) {
 
 func TestPublishLocalAppDiscoversLocalAccount(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	cliFile := filepath.Join(tmp, ".local/share/CloudRedirect/cloud_redirect_cli")
 	_ = os.MkdirAll(filepath.Dir(cliFile), 0755)
@@ -248,7 +297,7 @@ func TestPublishLocalAppDiscoversLocalAccount(t *testing.T) {
 
 func TestGetCloudStatusAndSyncAll(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	cliFile := filepath.Join(tmp, ".local/share/CloudRedirect/cloud_redirect_cli")
 	_ = os.MkdirAll(filepath.Dir(cliFile), 0755)
@@ -279,7 +328,7 @@ func TestGetCloudStatusAndSyncAll(t *testing.T) {
 
 func TestGetAuthStatusCommandTimeout(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 
 	cliFile := filepath.Join(tmp, ".local/share/CloudRedirect/cloud_redirect_cli")
 	if err := os.MkdirAll(filepath.Dir(cliFile), 0755); err != nil {
@@ -303,5 +352,169 @@ func TestGetAuthStatusCommandTimeout(t *testing.T) {
 	_, _, err := GetAuthStatus("gdrive")
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("expected CLI timeout error, got %v", err)
+	}
+}
+
+func TestEnsureConfigDefaultsDisablesStatsAndPreservesProvider(t *testing.T) {
+	tmp := t.TempDir()
+	setLegacyCloudHome(t, tmp)
+	cfgDir := filepath.Join(tmp, ".config/CloudRedirect")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(cfgDir, "config.json")
+	initial := []byte(`{"provider":"onedrive","token_paths":{"onedrive":"/tmp/token.json"},"stats_sync_enabled":true,"custom":7}`)
+	if err := os.WriteFile(cfgFile, initial, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureConfigDefaults(); err != nil {
+		t.Fatalf("EnsureConfigDefaults failed: %v", err)
+	}
+	data, err := os.ReadFile(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{`"provider": "local"`, `"remote_provider": "onedrive"`, `"stats_sync_enabled": false`, `"custom": 7`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected %q in config, got %s", want, text)
+		}
+	}
+	if _, err := os.Stat(cfgFile + ".bak"); err != nil {
+		t.Fatalf("expected config backup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "storage")); err != nil {
+		t.Fatalf("expected local storage root: %v", err)
+	}
+	if !strings.Contains(text, `"stm_stats_defaults_v1": true`) {
+		t.Fatalf("expected stats migration marker, got %s", text)
+	}
+}
+
+func TestEnsureConfigDefaultsPreservesExplicitStats(t *testing.T) {
+	tmp := t.TempDir()
+	setLegacyCloudHome(t, tmp)
+	cfgDir := filepath.Join(tmp, ".config/CloudRedirect")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfgFile := filepath.Join(cfgDir, "config.json")
+	initial := []byte(`{"provider":"local","remote_provider":"gdrive","stats_sync_enabled":true,"sync_achievements":true,"sync_playtime":true,"stm_stats_defaults_v1":true}`)
+	if err := os.WriteFile(cfgFile, initial, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := EnsureConfigDefaults(); err != nil {
+		t.Fatalf("EnsureConfigDefaults failed: %v", err)
+	}
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.StatsSyncEnabled || !cfg.SyncAchievements || !cfg.SyncPlaytime {
+		t.Fatalf("explicit stats opt-in was lost: %+v", cfg)
+	}
+}
+
+func TestSetStatsSyncCreatesFreshConfig(t *testing.T) {
+	tmp := t.TempDir()
+	setLegacyCloudHome(t, tmp)
+
+	if err := SetStatsSync(true); err != nil {
+		t.Fatalf("SetStatsSync failed: %v", err)
+	}
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Provider != "local" || cfg.RemoteProvider != "gdrive" || !cfg.StatsSyncEnabled || !cfg.SyncAchievements || !cfg.SyncPlaytime {
+		t.Fatalf("unexpected fresh config: %+v", cfg)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, ".config/CloudRedirect/storage")); err != nil {
+		t.Fatalf("expected local storage root: %v", err)
+	}
+
+	if err := EnsureConfigDefaults(); err != nil {
+		t.Fatalf("EnsureConfigDefaults failed: %v", err)
+	}
+	cfg, err = GetCloudConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.StatsSyncEnabled || !cfg.SyncAchievements || !cfg.SyncPlaytime {
+		t.Fatalf("stats opt-in did not survive config maintenance: %+v", cfg)
+	}
+}
+
+func TestSetStatsSync(t *testing.T) {
+	tmp := t.TempDir()
+	setLegacyCloudHome(t, tmp)
+	cfgDir := filepath.Join(tmp, ".config/CloudRedirect")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"provider":"gdrive"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SetStatsSync(true); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := GetCloudConfig()
+	if err != nil || !cfg.StatsSyncEnabled || !cfg.SyncAchievements || !cfg.SyncPlaytime {
+		t.Fatalf("expected stats enabled, got %+v err=%v", cfg, err)
+	}
+	if err := SetStatsSync(false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = GetCloudConfig()
+	if err != nil || cfg.StatsSyncEnabled || cfg.SyncAchievements || cfg.SyncPlaytime {
+		t.Fatalf("expected stats disabled, got %+v err=%v", cfg, err)
+	}
+}
+
+func TestCloudSyncProviderUsesRemoteProvider(t *testing.T) {
+	cfg := &CloudConfig{Provider: "local", RemoteProvider: "onedrive"}
+	if got := CloudSyncProvider(cfg); got != "onedrive" {
+		t.Fatalf("expected onedrive, got %q", got)
+	}
+	cfg.RemoteProvider = ""
+	if got := CloudSyncProvider(cfg); got != "" {
+		t.Fatalf("expected no remote provider, got %q", got)
+	}
+	cfg = &CloudConfig{Provider: "gdrive"}
+	if got := CloudSyncProvider(cfg); got != "gdrive" {
+		t.Fatalf("expected legacy gdrive provider, got %q", got)
+	}
+}
+
+func TestPublishQueueDedupesAndRecordsAttempts(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	if err := QueuePublish(200900); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueuePublish(200900); err != nil {
+		t.Fatal(err)
+	}
+	items, err := PendingPublishes()
+	if err != nil || len(items) != 1 || items[0].AppID != 200900 {
+		t.Fatalf("expected one queued app, got %+v err=%v", items, err)
+	}
+
+	if err := RecordPublishResult(200900, false, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	items, err = PendingPublishes()
+	if err != nil || len(items) != 1 || items[0].Attempts != 1 || items[0].LastError != "timeout" {
+		t.Fatalf("expected retry state, got %+v err=%v", items, err)
+	}
+	if err := RecordPublishResult(200900, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	items, err = PendingPublishes()
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected empty queue, got %+v err=%v", items, err)
 	}
 }

@@ -16,6 +16,7 @@ func TestParseLuaToolsManifest(t *testing.T) {
 	content := `-- addappid(777, 1, "` + strings.Repeat("0", 64) + `")
 addappid(620, 1, "` + key + `")
 addappid(621, 1, "MISSING_KEY")
+-- Portal 2 - DLC One (AppID: 999)
 addappid(999)
 setManifestid(621, "1234567890123456789", 1024)
 addtoken(620, 987654321)
@@ -42,6 +43,9 @@ addtoken(620, 987654321)
 	}
 	if len(manifest.ExtraAppIDs) != 1 || manifest.ExtraAppIDs[0] != 999 {
 		t.Fatalf("unexpected extra app IDs: %v", manifest.ExtraAppIDs)
+	}
+	if got := manifest.ExtraAppNames[999]; got != "Portal 2 - DLC One" {
+		t.Fatalf("unexpected extra app name: %q", got)
 	}
 }
 

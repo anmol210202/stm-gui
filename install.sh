@@ -21,6 +21,12 @@ case "$ARCH" in
     ;;
 esac
 
+CONFIG_HOME="${XDG_CONFIG_HOME:-}"
+case "$CONFIG_HOME" in
+  /*) ;;
+  *) CONFIG_HOME="$HOME/.config" ;;
+esac
+
 BIN_DIR="$HOME/.local/bin"
 DEST="$BIN_DIR/stm"
 TMP_DEST="$DEST.tmp.$$"
@@ -98,7 +104,7 @@ mv -f "$TMP_DEST" "$DEST"
 printf "Successfully installed stm to %s\n" "$DEST"
 
 # 1. Automatically configure systemd user session & Gamescope environment
-ENV_DIR="$HOME/.config/environment.d"
+ENV_DIR="$CONFIG_HOME/environment.d"
 mkdir -p "$ENV_DIR"
 cat > "$ENV_DIR/60-stm.conf" << 'EOF'
 # Managed by stm (Steam Tool Manager)
@@ -121,17 +127,22 @@ for prof in "$HOME/.bashrc" "$HOME/.profile"; do
 done
 
 # 2. Prepare zsh completion support and keep ~/.zfunc available for _stm.
+ZDOT_DIR="${ZDOTDIR:-}"
+case "$ZDOT_DIR" in
+  /*) ;;
+  *) ZDOT_DIR="$HOME" ;;
+esac
 ZSH_AVAILABLE=0
-if command -v zsh >/dev/null 2>&1 || [ -f "$HOME/.zshrc" ] || [ -f "$HOME/.zshenv" ]; then
+if command -v zsh >/dev/null 2>&1 || [ -f "$ZDOT_DIR/.zshrc" ] || [ -f "$ZDOT_DIR/.zshenv" ]; then
   ZSH_AVAILABLE=1
   mkdir -p "$HOME/.zfunc"
-  if [ ! -f "$HOME/.zshrc" ]; then
-    : > "$HOME/.zshrc"
+  if [ ! -f "$ZDOT_DIR/.zshrc" ]; then
+    : > "$ZDOT_DIR/.zshrc"
   fi
 fi
 
 if [ "$ZSH_AVAILABLE" -eq 1 ]; then
-  prof="$HOME/.zshrc"
+  prof="$ZDOT_DIR/.zshrc"
   if ! path_mentions_local_bin "$prof"; then
     printf "\n# Added by Steam Tool Manager (stm)\n%s\n" "$ADD_PATH_LINE" >> "$prof"
   fi

@@ -10,10 +10,10 @@ Steam Tool Manager (`stm`)
   <a href="https://gitlab.com/stmproject/stm/-/releases"><img src="https://img.shields.io/gitlab/v/release/stmproject/stm?style=for-the-badge&color=89b4fa&logo=gitlab" alt="Release"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge&color=cba6f7" alt="License: AGPL-3.0"/></a>
   <a href="https://golang.org"><img src="https://img.shields.io/badge/Go-1.24+-00ADD8?style=for-the-badge&logo=go" alt="Go 1.24+"/></a>
-  <a href="https://store.steampowered.com/steamos"><img src="https://img.shields.io/badge/SteamOS%20%7C%20Linux-Verified-a6e3a1?style=for-the-badge&logo=linux" alt="SteamOS Verified"/></a>
+  <a href="https://www.linux.org/"><img src="https://img.shields.io/badge/Linux%20x86--64-a6e3a1?style=for-the-badge&logo=linux" alt="Linux x86-64"/></a>
 </p>
 
-`stm` deploys the official [AceSLS SLSsteam](https://github.com/AceSLS/SLSsteam) hook on Linux and Steam Deck. `stm` itself lives at [stmproject/stm](https://gitlab.com/stmproject/stm); every SLSsteam component comes from AceSLS and is used unmodified.
+`stm` deploys the official [AceSLS SLSsteam](https://github.com/AceSLS/SLSsteam) hook on Linux x86-64, including Steam Deck. `stm` itself lives at [stmproject/stm](https://gitlab.com/stmproject/stm); every SLSsteam component comes from AceSLS and is used unmodified.
 
 The CLI is deliberately small. The TUI is there when you want to browse.
 
@@ -37,22 +37,22 @@ stm install
 
 The shell installer fetches a verified `stm` binary, then `stm install` deploys AceSLS SLSsteam and the managed launchers. It does not need root.
 
-It does write a few files outside `~/.local`, so it can put Steam on the right environment:
+It writes a few files outside `~/.local/bin` so GUI sessions can find the wrapper:
 
 | Path | Why |
 | :--- | :--- |
-| `~/.config/environment.d/60-stm.conf` | Exposes the managed environment to GUI sessions |
-| `~/.bashrc`, `~/.profile`, `~/.zshrc` | Adds `~/.local/bin` to `PATH` |
+| `$XDG_CONFIG_HOME/environment.d/60-stm.conf` | Exposes the managed environment to GUI sessions; defaults to `~/.config` |
+| `~/.bashrc`, `~/.profile`, `$ZDOTDIR/.zshrc` | Adds `~/.local/bin` to `PATH` |
 | `~/.zfunc` | zsh completion |
 
-Managed runtime paths:
+Managed runtime paths are XDG-aware. The defaults are shown below; set `XDG_DATA_HOME` or `XDG_CONFIG_HOME` to relocate them.
 
 | Path | Purpose |
 | :--- | :--- |
-| `~/.local/share/SLSsteam/` | Official AceSLS release files |
+| `$XDG_DATA_HOME/SLSsteam/` | Official AceSLS release files, usually `~/.local/share/SLSsteam/` |
 | `$XDG_CONFIG_HOME/SLSsteam/config.yaml` | SLSsteam config, usually `~/.config/SLSsteam/config.yaml` |
 | `/tmp/SLSsteam.API` | API pipe, present when `API: yes` is set |
-| `~/.config/SLSsteam/plugins/*.lua` | Optional Lua plugins loaded by SLSsteam |
+| `$XDG_CONFIG_HOME/SLSsteam/plugins/*.lua` | Optional Lua plugins loaded by SLSsteam |
 
 ### Quick start
 
@@ -78,14 +78,13 @@ If something looks off, do not guess. Start with `stm doctor`, then read [MANUAL
 | `stm search <title>` | Search the Steam Store by title |
 | `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua file, with optional version locking |
 | `stm plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements, and next actions |
-| `stm post <appid> [--drm] [--shortcuts]` | Run post-install DRM unpack and shortcut refresh |
+| `stm post <appid> [--shortcuts]` | Refresh managed Steam shortcuts after install |
 | `stm remove <appid>` | Remove an AppID from the managed config |
-| `stm list` | List games unlocked by STM/SLSsteam |
+| `stm list` | List games managed by STM/SLSsteam |
 | `stm verify <appid>` | Verify install, saves, and achievements for an app |
 | `stm config get\|set\|unset <key> [value]` | Manage local settings such as API keys |
-| `stm cloud status\|list\|auth\|sync` | Inspect, authenticate, and sync CloudRedirect saves |
+| `stm cloud status\|list\|auth\|sync\|stats\|ready` | Inspect, authenticate, sync saves, toggle stats, and check hook readiness |
 | `stm cheevo generate [AppID\|--all]` | Generate achievement schemas; `stm cheevo set-key <key>` configures the Steam Web API key |
-| `stm drm check\|unpack\|restore <AppID\|path>` | Detect, unpack, or restore SteamStub DRM handling |
 | `stm report [--copy\|--logs [count]]` | Generate a sanitized support report or print the log tail |
 | `stm completion <bash\|zsh\|fish>` | Print shell completion script |
 | `stm version [--credits]` | Print the installed version or component credits |
@@ -101,9 +100,9 @@ Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `roll
 * **Self-healing.** `stm doctor` detects drift and `stm doctor --fix` repairs it.
 * **Fails closed.** `add --install`, `verify`, and `doctor --fix <appid>` refuse to call success on zero-depot installs, broken saves, or missing achievement schemas.
 * **Build locking.** Static `.lua` import reads active `setManifestid` pins without executing Lua. `--lock` imports pins; `--no-lock` ignores them.
-* **Still optional.** CloudRedirect, SLS-AH, Hubcap, Steamless, and Store search are add-ons, not core hook requirements.
+* **Still optional.** CloudRedirect, SLS-AH, Hubcap, and Store search are add-ons, not core hook requirements.
 
-Extraction of AceSLS archives needs an external `7z` on `PATH`. Everything else is bundled in `stm`.
+Extraction of AceSLS archives needs a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`). Everything else is bundled in `stm`.
 
 ### Troubleshooting
 

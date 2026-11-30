@@ -53,6 +53,38 @@ func TestGenerateReport(t *testing.T) {
 	}
 }
 
+func TestGenerateReportUsesXDGPaths(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "xdg-data")
+	cfg := filepath.Join(home, "xdg-config")
+	t.Setenv("HOME", home)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+
+	slsSo := filepath.Join(data, "SLSsteam", "SLSsteam.so")
+	if err := os.MkdirAll(filepath.Dir(slsSo), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(slsSo, []byte("hook"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	crCfg := filepath.Join(cfg, "CloudRedirect", "config.json")
+	if err := os.MkdirAll(filepath.Dir(crCfg), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(crCfg, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := GenerateReport("2.0.0")
+	for _, want := range []string{slsSo, crCfg} {
+		if !strings.Contains(rep, want) {
+			t.Errorf("expected report to reference %s", want)
+		}
+	}
+}
+
 func TestPrintRecentLogs(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)

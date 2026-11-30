@@ -14,19 +14,104 @@ import (
 const maxLuaFileSize = 8 << 20
 
 var (
-	addAppRe = regexp.MustCompile(`addappid\s*\(\s*(\d+)(?:\s*,\s*(\d+))?(?:\s*,\s*["']([^"']*)["'])?\s*\)`)
-	pinRe    = regexp.MustCompile(`setManifestid\s*\(\s*(\d+)\s*,\s*["'](\d+)["'](?:\s*,\s*["']?(\d+)["']?)?\s*\)`)
-	legacyRe = regexp.MustCompile(`setManifestid\s*\(\s*["'](\d+)["'](?:\s*,\s*["']?(\d+)["']?)?\s*\)`)
-	tokenRe  = regexp.MustCompile(`addtoken\s*\(\s*(\d+)\s*,\s*["']?([^"'\s,\)]+)["']?\s*\)`)
-	keyRe    = regexp.MustCompile(`(?i)^[a-f0-9]{64}$`)
-	fileRe   = regexp.MustCompile(`^(\d+)(?:_(\d+))?$`)
+	addAppRe          = regexp.MustCompile(`addappid\s*\(\s*(\d+)(?:\s*,\s*(\d+))?(?:\s*,\s*["']([^"']*)["'])?\s*\)`)
+	pinRe             = regexp.MustCompile(`setManifestid\s*\(\s*(\d+)\s*,\s*["'](\d+)["'](?:\s*,\s*["']?(\d+)["']?)?\s*\)`)
+	legacyRe          = regexp.MustCompile(`setManifestid\s*\(\s*["'](\d+)["'](?:\s*,\s*["']?(\d+)["']?)?\s*\)`)
+	tokenRe           = regexp.MustCompile(`addtoken\s*\(\s*(\d+)\s*,\s*["']?([^"'\s,\)]+)["']?\s*\)`)
+	keyRe             = regexp.MustCompile(`(?i)^[a-f0-9]{64}$`)
+	fileRe            = regexp.MustCompile(`^(\d+)(?:_(\d+))?$`)
+	luaCommentRe      = regexp.MustCompile(`--\s*(.*)$`)
+	luaAppIDCommentRe = regexp.MustCompile(`(?i)\(?\bapp\s*id\s*[:=]\s*(\d+)\)?`)
 )
+
+// CommentAppNames extracts human-readable names for bare addappid entries from
+// trailing comments or preceding "AppID: N" comments.
+func CommentAppNames(content string) map[int]string {
+	names := make(map[int]string)
+	pending := make(map[int]string)
+
+	for _, raw := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "--") {
+			for _, id := range commentAppIDs(trimmed) {
+				if name := cleanCommentName(trimmed, id); name != "" {
+					pending[id] = name
+				}
+			}
+			continue
+		}
+
+		found := false
+		for _, match := range addAppRe.FindAllStringSubmatch(trimmed, -1) {
+			if match[2] != "" || match[3] != "" {
+				continue
+			}
+			id, err := strconv.Atoi(match[1])
+			if err != nil || id <= 0 {
+				continue
+			}
+			found = true
+			name := trailingCommentName(trimmed, id)
+			if name == "" {
+				name = pending[id]
+			}
+			if name != "" {
+				names[id] = name
+			}
+			delete(pending, id)
+		}
+		if !found {
+			pending = make(map[int]string)
+		}
+	}
+
+	return names
+}
+
+func commentAppIDs(comment string) []int {
+	ids := []int{}
+	for _, match := range luaAppIDCommentRe.FindAllStringSubmatch(comment, -1) {
+		id, err := strconv.Atoi(match[1])
+		if err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func trailingCommentName(line string, appID int) string {
+	match := luaCommentRe.FindStringSubmatch(line)
+	if match == nil {
+		return ""
+	}
+	return cleanCommentName(match[1], appID)
+}
+
+func cleanCommentName(comment string, appID int) string {
+	name := luaAppIDCommentRe.ReplaceAllString(comment, "")
+	name = strings.TrimSpace(strings.Trim(name, "()[]{} ,;:-"))
+	if isPlaceholderComment(name, appID) {
+		return ""
+	}
+	return name
+}
+
+func isPlaceholderComment(name string, appID int) bool {
+	if name == "" || strings.HasPrefix(name, "(") || strings.HasPrefix(name, "[") {
+		return true
+	}
+	return strings.EqualFold(name, fmt.Sprintf("App %d", appID))
+}
 
 // Entry is an addappid declaration. Disabled entries are preserved from
 // commented lines but are not applied.
 type Entry struct {
 	ID      int
 	Key     string
+	Name    string
 	Enabled bool
 	Line    int
 }
@@ -70,6 +155,7 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 		Tokens:     make(map[int]string),
 	}
 	f.AppID, f.BuildID = parseFileName(sourcePath)
+	commentNames := CommentAppNames(string(data))
 
 	var legacy []Pin
 	for lineNo, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
@@ -91,9 +177,14 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 				}
 				key = ""
 			}
+			name := ""
+			if !commented && key == "" {
+				name = commentNames[id]
+			}
 			f.Entries = append(f.Entries, Entry{
 				ID:      id,
 				Key:     key,
+				Name:    name,
 				Enabled: !commented,
 				Line:    lineNo + 1,
 			})
@@ -248,6 +339,18 @@ func (f *File) ExtraAppIDs() []int {
 		ids = append(ids, entry.ID)
 	}
 	return ids
+}
+
+// AppNames returns names for active bare addappid entries.
+func (f *File) AppNames() map[int]string {
+	names := make(map[int]string)
+	for _, entry := range f.Entries {
+		if !entry.Enabled || entry.Key != "" || entry.ID == f.AppID || entry.Name == "" {
+			continue
+		}
+		names[entry.ID] = entry.Name
+	}
+	return names
 }
 
 // AppTokens returns active app tokens.

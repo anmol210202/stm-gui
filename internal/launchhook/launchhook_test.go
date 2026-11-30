@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"stm/internal/cheevo"
-	"stm/internal/cloud"
+	"stm/internal/cloudready"
 	"stm/internal/config"
 	"stm/internal/steam"
 	"stm/internal/updater"
@@ -175,6 +175,25 @@ func TestCheckAndNotifyVersion(t *testing.T) {
 	}
 }
 
+func TestNotifyCloudHookModeDebounces(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tempHome, "data"))
+	recorder := withNotificationRecorder(t)
+
+	status := cloudready.Status{Mode: cloudready.LocalOnly, Reason: "no provider credentials configured"}
+	NotifyCloudHookMode(status)
+	if !recorder.contains("local-only mode") {
+		t.Fatalf("expected local-only notification, got %v", recorder.calls)
+	}
+
+	recorder.calls = nil
+	NotifyCloudHookMode(status)
+	if len(recorder.calls) != 0 {
+		t.Fatalf("expected debounced notification, got %v", recorder.calls)
+	}
+}
+
 func TestAcquireLock(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
@@ -268,6 +287,75 @@ func TestWatchGameLaunches(t *testing.T) {
 	<-watcherDone
 }
 
+func TestWatchGameLaunchesSkipsCloudSyncWhenRemoteUnavailable(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	recorder := withNotificationRecorder(t)
+
+	tempSteam := t.TempDir()
+	logsDir := filepath.Join(tempSteam, "logs")
+	_ = os.MkdirAll(logsDir, 0755)
+	logFile := filepath.Join(logsDir, "content_log.txt")
+	_ = os.WriteFile(logFile, []byte("[2026-11-23 18:00:00] AppID 100 state changed : None\n"), 0644)
+
+	polled := stubSteamRunningPoll(t)
+
+	origDelay := cloudSyncDelay
+	cloudSyncDelay = 5 * time.Millisecond
+	t.Cleanup(func() { cloudSyncDelay = origDelay })
+
+	origPollInterval := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = origPollInterval })
+
+	origQueue := queueCloudPublish
+	queued := make(chan int, 1)
+	queueCloudPublish = func(appID int) error {
+		queued <- appID
+		return nil
+	}
+	t.Cleanup(func() { queueCloudPublish = origQueue })
+	origHookMode := checkCloudHookMode
+	checkCloudHookMode = func() cloudready.Status { return cloudready.Status{Mode: cloudready.LocalOnly} }
+	t.Cleanup(func() { checkCloudHookMode = origHookMode })
+
+	stopCh := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		WatchGameLaunches(tempSteam, "", stopCh)
+		close(watcherDone)
+	}()
+
+	if !waitForSignal(polled, 2*time.Second) {
+		close(stopCh)
+		<-watcherDone
+		t.Fatal("launch hook did not start polling")
+	}
+	appendLogLine(logFile, "AppID 730 state changed : App Running ,")
+	if !waitForSignal(polled, 2*time.Second) {
+		close(stopCh)
+		<-watcherDone
+		t.Fatal("game launch event was not processed")
+	}
+
+	appendLogLine(logFile, "AppID 730 state changed : Fully Installed,")
+	select {
+	case appID := <-queued:
+		t.Fatalf("expected no queued sync when remote is unavailable, got %d", appID)
+	case <-time.After(250 * time.Millisecond):
+	}
+	if recorder.contains("Cloud save sync queued") {
+		t.Fatal("expected no queued sync notification when remote is unavailable")
+	}
+
+	close(stopCh)
+	<-watcherDone
+}
+
 func TestWatchGameLaunchesDoesNotModifyLaunchOptions(t *testing.T) {
 	withSilentNotifications(t)
 
@@ -328,7 +416,7 @@ func TestWatchGameLaunchesDoesNotModifyLaunchOptions(t *testing.T) {
 	}
 }
 
-func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
+func TestWatchGameLaunchesQueuesCloudSyncOnExit(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("STEAM_DIR", "")
@@ -353,13 +441,16 @@ func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
 	pollInterval = 5 * time.Millisecond
 	t.Cleanup(func() { pollInterval = origPollInterval })
 
-	origPublish := publishLocalCloudApp
-	published := make(chan int, 4)
-	publishLocalCloudApp = func(appID int, accountID string) (*cloud.PublishResult, error) {
-		published <- appID
-		return &cloud.PublishResult{Success: true, AppID: appID, AppName: "Mock Game", Message: "published"}, nil
+	origQueue := queueCloudPublish
+	queued := make(chan int, 4)
+	queueCloudPublish = func(appID int) error {
+		queued <- appID
+		return nil
 	}
-	t.Cleanup(func() { publishLocalCloudApp = origPublish })
+	t.Cleanup(func() { queueCloudPublish = origQueue })
+	origHookMode := checkCloudHookMode
+	checkCloudHookMode = func() cloudready.Status { return cloudready.Status{Mode: cloudready.Configured, CloudSyncReady: true} }
+	t.Cleanup(func() { checkCloudHookMode = origHookMode })
 
 	stopCh := make(chan struct{})
 	watcherDone := make(chan struct{})
@@ -382,14 +473,14 @@ func TestWatchGameLaunchesAutoSyncsCloudOnExit(t *testing.T) {
 
 	appendLogLine(logFile, "AppID 730 state changed : Fully Installed,")
 	select {
-	case appID := <-published:
+	case appID := <-queued:
 		if appID != 730 {
-			t.Fatalf("expected publish for AppID 730, got %d", appID)
+			t.Fatalf("expected queued publish for AppID 730, got %d", appID)
 		}
 	case <-time.After(2 * time.Second):
 		close(stopCh)
 		<-watcherDone
-		t.Fatal("expected cloud publish after game exit")
+		t.Fatal("expected cloud publish to be queued after game exit")
 	}
 
 	close(stopCh)

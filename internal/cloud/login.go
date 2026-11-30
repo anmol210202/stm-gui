@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"stm/internal/paths"
 )
 
 const (
@@ -360,11 +362,11 @@ type cloudTokenFile struct {
 }
 
 func configDir() (string, error) {
-	home := os.Getenv("HOME")
-	if home == "" {
+	dir := paths.CloudRedirectConfigDir()
+	if !filepath.IsAbs(dir) {
 		return "", errors.New("HOME is not set")
 	}
-	return filepath.Join(home, ".config", "CloudRedirect"), nil
+	return dir, nil
 }
 
 func resolveTokenPath(provider string) (string, error) {
@@ -379,9 +381,10 @@ func resolveTokenPath(provider string) (string, error) {
 	}
 
 	var cfg struct {
-		Provider   string            `json:"provider"`
-		TokenPath  string            `json:"token_path"`
-		TokenPaths map[string]string `json:"token_paths"`
+		Provider       string            `json:"provider"`
+		RemoteProvider string            `json:"remote_provider"`
+		TokenPath      string            `json:"token_path"`
+		TokenPaths     map[string]string `json:"token_paths"`
 	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &cfg); err != nil {
@@ -390,7 +393,7 @@ func resolveTokenPath(provider string) (string, error) {
 	}
 
 	candidate := cfg.TokenPaths[provider]
-	if candidate == "" && cfg.Provider == provider {
+	if candidate == "" && (cfg.Provider == provider || cfg.RemoteProvider == provider) {
 		candidate = cfg.TokenPath
 	}
 	if candidate == "" {
@@ -438,7 +441,7 @@ func setProviderConfig(provider, tokenPath string) error {
 
 	for _, key := range []string{"stats_sync_enabled", "sync_achievements", "sync_playtime"} {
 		if _, ok := raw[key]; !ok {
-			raw[key] = []byte("true")
+			raw[key] = []byte("false")
 		}
 	}
 
@@ -446,7 +449,18 @@ func setProviderConfig(provider, tokenPath string) error {
 	if err != nil {
 		return err
 	}
-	raw["provider"] = providerJSON
+	nativeProvider := ""
+	if rawProvider, ok := raw["provider"]; ok {
+		_ = json.Unmarshal(rawProvider, &nativeProvider)
+	}
+	if nativeProvider == "" || !IsLocalProvider(nativeProvider) {
+		localJSON, err := json.Marshal("local")
+		if err != nil {
+			return err
+		}
+		raw["provider"] = localJSON
+	}
+	raw["remote_provider"] = providerJSON
 
 	paths := map[string]json.RawMessage{}
 	if existing, ok := raw["token_paths"]; ok && string(existing) != "null" {
@@ -516,10 +530,21 @@ func defaultOpenBrowser(rawURL string) error {
 	if rawURL == "" {
 		return errors.New("empty authorization URL")
 	}
-	cmd := exec.Command("xdg-open", rawURL)
-	if err := cmd.Start(); err != nil {
-		return err
+	for _, candidate := range [][]string{
+		{"xdg-open", rawURL},
+		{"gio", "open", rawURL},
+		{"open", rawURL},
+	} {
+		if _, err := exec.LookPath(candidate[0]); err != nil {
+			continue
+		}
+		cmd := exec.Command(candidate[0], candidate[1:]...)
+		cmd.Stdout = io.Discard
+		cmd.Stderr = io.Discard
+		if err := cmd.Start(); err == nil {
+			go func() { _ = cmd.Wait() }()
+			return nil
+		}
 	}
-	_ = cmd.Process.Release()
-	return nil
+	return errors.New("no browser opener available")
 }

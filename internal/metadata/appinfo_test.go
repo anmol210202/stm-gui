@@ -13,6 +13,7 @@ func TestResolveAppNameFromAppInfo(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("STEAM_DIR", tmpDir)
+	t.Setenv("XDG_DATA_HOME", "")
 	writeTestAppInfo(t, tmpDir, map[int]string{
 		2441600: `Phantom Liberty: Quadra "Vigilante" Pre-Order Bonus`,
 	})
@@ -22,6 +23,19 @@ func TestResolveAppNameFromAppInfo(t *testing.T) {
 	}
 	if got := ResolveAppNameFromAppInfo(1091500); got != "" {
 		t.Fatalf("unexpected name for missing app: %q", got)
+	}
+}
+
+func TestResolveAppNameFromAppInfoUsesXDGDataHome(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "xdg-data")
+	t.Setenv("HOME", home)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", data)
+
+	writeTestAppInfo(t, filepath.Join(data, "Steam"), map[int]string{2441600: "XDG Game"})
+	if got := ResolveAppNameFromAppInfo(2441600); got != "XDG Game" {
+		t.Fatalf("unexpected name: %q", got)
 	}
 }
 
@@ -39,6 +53,7 @@ func TestFetchAppDetailsFallsBackToAppInfo(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("STEAM_DIR", tmpDir)
+	t.Setenv("XDG_DATA_HOME", "")
 	writeTestAppInfo(t, tmpDir, map[int]string{
 		2441600: `Phantom Liberty: Quadra "Vigilante" Pre-Order Bonus`,
 	})

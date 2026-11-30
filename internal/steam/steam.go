@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"stm/internal/paths"
 )
 
 func steamDirCandidates() []string {
@@ -28,7 +30,7 @@ func steamDirCandidates() []string {
 	}
 
 	add(os.Getenv("STEAM_DIR"))
-	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
+	if dataHome := paths.DataHome(); filepath.IsAbs(dataHome) {
 		add(filepath.Join(dataHome, "Steam"))
 	}
 	if home := os.Getenv("HOME"); home != "" {
@@ -97,10 +99,10 @@ func isAceSLSWrapperPath(home string, path string) bool {
 	if home == "" {
 		return false
 	}
-	if isWithinDir(path, filepath.Join(home, ".local/share/SLSsteam/path")) {
+	if isWithinDir(path, filepath.Join(paths.SLSsteamInstallDir(), "path")) {
 		return true
 	}
-	return filepath.Clean(path) == filepath.Join(home, ".local/bin/steam")
+	return filepath.Clean(path) == filepath.Join(paths.Home(), ".local/bin/steam")
 }
 
 // FindRealSteamBinary finds the original distro/system Steam executable
@@ -209,7 +211,10 @@ func DetectSteamArch(steamDir string) string {
 var aceSLSWrapperAudit = regexp.MustCompile(`(?m)LD_AUDIT\s*=\s*["']([^"']*SLSsteam\.so)["']`)
 
 func archFromAceSLSWrapper(home string) string {
-	wrapperDir := filepath.Join(home, ".local/share/SLSsteam/path")
+	if home == "" {
+		home = paths.Home()
+	}
+	wrapperDir := filepath.Join(paths.SLSsteamInstallDir(), "path")
 	for _, name := range []string{"steam", "steam-runtime", "steam-native"} {
 		data, err := os.ReadFile(filepath.Join(wrapperDir, name))
 		if err != nil {
@@ -219,7 +224,16 @@ func archFromAceSLSWrapper(home string) string {
 		if len(match) < 2 {
 			continue
 		}
-		hook := os.ExpandEnv(string(match[1]))
+		hook := os.Expand(string(match[1]), func(key string) string {
+			switch key {
+			case "HOME":
+				return home
+			case "XDG_DATA_HOME", "STM_DATA_HOME":
+				return paths.DataHome()
+			default:
+				return os.Getenv(key)
+			}
+		})
 		if strings.HasPrefix(hook, "~/") {
 			hook = filepath.Join(home, strings.TrimPrefix(hook, "~/"))
 		}
@@ -240,19 +254,16 @@ func archLabel(class int) string {
 // DetectActiveSteamArch reports the installed hook class, or the class referenced
 // by the official AceSLS wrapper currently in use, as "x86_64" or "i686".
 func DetectActiveSteamArch() string {
-	home := os.Getenv("HOME")
-	if home != "" {
-		for _, hook := range []string{
-			filepath.Join(home, ".local/share/SLSsteam/SLSsteam.so"),
-			filepath.Join(home, ".local/share/SLSsteam/bin/SLSsteam.so"),
-		} {
-			if class, err := DetectElfClass(hook); err == nil {
-				return archLabel(class)
-			}
+	for _, hook := range []string{
+		filepath.Join(paths.SLSsteamInstallDir(), "SLSsteam.so"),
+		filepath.Join(paths.SLSsteamInstallDir(), "bin/SLSsteam.so"),
+	} {
+		if class, err := DetectElfClass(hook); err == nil {
+			return archLabel(class)
 		}
-		if arch := archFromAceSLSWrapper(home); arch != "" {
-			return arch
-		}
+	}
+	if arch := archFromAceSLSWrapper(os.Getenv("HOME")); arch != "" {
+		return arch
 	}
 	return "unknown"
 }

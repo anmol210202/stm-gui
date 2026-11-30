@@ -22,7 +22,6 @@ import (
 	"stm/internal/cheevo"
 	"stm/internal/cloud"
 	"stm/internal/config"
-	"stm/internal/drm"
 	"stm/internal/handoff"
 	"stm/internal/install"
 	"stm/internal/metadata"
@@ -191,12 +190,6 @@ type appPostDoneMsg struct {
 	appID  int
 	result *postinstall.Result
 	err    error
-}
-
-type drmUnpackDoneMsg struct {
-	appID int
-	count int
-	err   error
 }
 
 func initialModel() model {
@@ -845,20 +838,9 @@ func postInstallAppCmd(appID int) tea.Cmd {
 	return func() tea.Msg {
 		result, err := postinstall.Run(postinstall.Options{
 			AppID:            appID,
-			UnpackDRM:        true,
 			RefreshShortcuts: true,
 		})
 		return appPostDoneMsg{appID: appID, result: result, err: err}
-	}
-}
-
-func drmUnpackCmd(appID int) tea.Cmd {
-	return func() tea.Msg {
-		results, err := drm.Unpack(strconv.Itoa(appID))
-		if err != nil {
-			return drmUnpackDoneMsg{appID: appID, err: err}
-		}
-		return drmUnpackDoneMsg{appID: appID, count: len(results)}
 	}
 }
 
@@ -1120,16 +1102,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = fmt.Sprintf("✓ %s", strings.Join(msg.result.Tasks, "; "))
 		} else {
 			m.statusMsg = fmt.Sprintf("✓ Post-install tasks completed for AppID %d", msg.appID)
-		}
-
-	case drmUnpackDoneMsg:
-		m.loading = false
-		if msg.err != nil {
-			m.statusMsg = fmt.Sprintf("DRM unpack failed: %v", msg.err)
-		} else if msg.count > 0 {
-			m.statusMsg = fmt.Sprintf("✓ Unpacked %d SteamStub executable(s) for AppID %d", msg.count, msg.appID)
-		} else {
-			m.statusMsg = "No SteamStub-packed executables found"
 		}
 
 	case cloudStatusDoneMsg:
@@ -1690,16 +1662,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
-		case "u":
-			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), drmUnpackCmd(m.activeDetails.AppID))
-			} else if m.activeTab == tabLibrary && !m.libSearchInput.Focused() {
-				apps := m.filteredLibraryApps()
-				if len(apps) > 0 && m.selectedLibIdx >= 0 && m.selectedLibIdx < len(apps) {
-					cmds = append(cmds, beginLoading(&m), drmUnpackCmd(apps[m.selectedLibIdx]))
-				}
-			}
-
 		case "d", "delete":
 			if m.activeTab == tabLibrary && !m.libSearchInput.Focused() {
 				apps := m.filteredLibraryApps()
@@ -1967,12 +1929,11 @@ func (m model) renderLibraryView() string {
 	if len(filtered) != total {
 		countStr = fmt.Sprintf("%d matched / %d total", len(filtered), total)
 	}
-	title := fmt.Sprintf("✦ Unlocked Games (%s)", countStr)
+	title := fmt.Sprintf("✦ Unlocked Content (%s)", countStr)
 	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(title) + "\n\n")
 	b.WriteString("  " + m.libSearchInput.View() + "\n\n")
 
 	b.WriteString(listBoxStyle().Render(m.libraryViewport.View()) + "\n\n")
-	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Press [u] to unpack SteamStub DRM on the selected game.") + "\n")
 	return b.String()
 }
 
@@ -2128,11 +2089,10 @@ func (m model) detailsContent() string {
 
 	btnInstall := StyleBadgeSuccess.Render(" [i / Enter] Install in Steam ")
 	btnUnlock := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#052238")).Background(ColorNeonCyan).Padding(0, 1).Render(" [a] Unlock in Library Only ")
-	btnDRM := StyleBadgeWarning.Render(" [u] Unpack SteamStub DRM ")
 	btnCheevo := StyleBadgeWarning.Render(" [g] Generate Achievements ")
 	btnBack := StyleTabInactive.Render(" [Esc] Back ")
 
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, btnInstall, "  ", btnUnlock, "  ", btnDRM, "  ", btnCheevo, "  ", btnBack) + "\n")
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, btnInstall, "  ", btnUnlock, "  ", btnCheevo, "  ", btnBack) + "\n")
 	return b.String()
 }
 
@@ -2373,12 +2333,12 @@ func (m model) renderSettingsView() string {
 func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [d] Remove   [q] Quit"
 	if m.inDetailsView {
-		keys = "[↑/↓] Scroll DLCs   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [u] DRM   [Space] DLCs   [Esc] Back   [q] Quit"
+		keys = "[↑/↓] Scroll DLCs   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Space] DLCs   [Esc] Back   [q] Quit"
 	} else if m.activeTab == tabLibrary {
 		if m.libSearchInput.Focused() {
 			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"
 		} else {
-			keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [/] Filter   [o] Sort   [Enter] Details   [v] Verify   [R] Repair   [p] Post   [g] Achievements   [u] Unpack DRM   [d] Remove   [q] Quit"
+			keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [/] Filter   [o] Sort   [Enter] Details   [v] Verify   [R] Repair   [p] Post   [g] Achievements   [d] Remove   [q] Quit"
 		}
 	} else if m.activeTab == tabCloud {
 		keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter/s] Sync   [r] Refresh   [q] Quit"

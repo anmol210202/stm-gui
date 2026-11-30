@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"stm/internal/config"
+	"stm/internal/paths"
 	"stm/internal/steam"
 	"stm/internal/wrapper"
 )
@@ -272,7 +274,7 @@ func TestSnapshotAndRollbackAceSLS(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tempHome, "data"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tempHome, "config"))
 
-	slsDir := slsInstallDir(tempHome)
+	slsDir := slsInstallDir()
 	configDir := slsConfigDir()
 	if err := os.MkdirAll(filepath.Join(slsDir, "path"), 0755); err != nil {
 		t.Fatal(err)
@@ -335,7 +337,7 @@ func TestFixEnvironment(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tempHome, "data"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tempHome, "config"))
 
-	slsDir := slsInstallDir(tempHome)
+	slsDir := slsInstallDir()
 	if err := os.MkdirAll(filepath.Join(slsDir, "bin"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +387,7 @@ func TestFixEnvironment(t *testing.T) {
 		t.Errorf("launcher was not deployed: %v", err)
 	}
 
-	crSo := filepath.Join(tempHome, ".local/share/CloudRedirect/cloud_redirect.so")
+	crSo := filepath.Join(paths.CloudRedirectInstallDir(), "cloud_redirect.so")
 	class, err := steam.DetectElfClass(crSo)
 	if err != nil || class != 64 {
 		t.Errorf("expected 64-bit CloudRedirect payload, got class=%d err=%v", class, err)
@@ -543,7 +545,8 @@ func TestEnsureCloudRedirectConfig(t *testing.T) {
 		t.Fatalf("EnsureCloudRedirectConfig failed: %v", err)
 	}
 
-	cfgPath := filepath.Join(tempHome, ".config/CloudRedirect/config.json")
+	cfgDir := filepath.Join(tempHome, "config", "CloudRedirect")
+	cfgPath := filepath.Join(cfgDir, "config.json")
 	data, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("failed to read config.json: %v", err)
@@ -552,8 +555,11 @@ func TestEnsureCloudRedirectConfig(t *testing.T) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatalf("failed to parse config.json: %v", err)
 	}
-	if cfg["stats_sync_enabled"] != true || cfg["sync_achievements"] != true || cfg["sync_playtime"] != true {
+	if cfg["stats_sync_enabled"] != false || cfg["sync_achievements"] != false || cfg["sync_playtime"] != false {
 		t.Errorf("unexpected CloudRedirect config: %v", cfg)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "storage")); err != nil {
+		t.Errorf("expected local save storage directory: %v", err)
 	}
 }
 
@@ -624,10 +630,134 @@ func TestWriteOfficialWrapper(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	if !strings.Contains(content, `LD_AUDIT="$HOME/.local/share/SLSsteam/SLSsteam.so" exec '/usr/lib/steam/steam' "$@"`) {
+	if !strings.Contains(content, wrapper.XDGRuntimeSetup) {
+		t.Fatalf("official wrapper does not resolve XDG data home at runtime: %s", content)
+	}
+	if !strings.Contains(content, `LD_AUDIT="$STM_DATA_HOME/SLSsteam/SLSsteam.so" exec '/usr/lib/steam/steam' "$@"`) {
 		t.Fatalf("unexpected official wrapper content: %s", content)
+	}
+	if strings.Contains(content, "$HOME/.local/share/SLSsteam") {
+		t.Fatalf("official wrapper has a hardcoded data home: %s", content)
 	}
 	if err := VerifyOfficialSLSWrapper(wrapperPath); err != nil {
 		t.Fatalf("VerifyOfficialSLSWrapper failed: %v", err)
+	}
+}
+
+func TestSLSInstallDirsUseXDGHome(t *testing.T) {
+	home := t.TempDir()
+	dataHome := filepath.Join(home, "data")
+	configHome := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+
+	if got, want := slsInstallDir(), filepath.Join(dataHome, "SLSsteam"); got != want {
+		t.Errorf("slsInstallDir() = %q, want %q", got, want)
+	}
+	if got, want := slsConfigDir(), filepath.Join(configHome, "SLSsteam"); got != want {
+		t.Errorf("slsConfigDir() = %q, want %q", got, want)
+	}
+
+	t.Setenv("XDG_DATA_HOME", "relative/data")
+	t.Setenv("XDG_CONFIG_HOME", "relative/config")
+	if got, want := slsInstallDir(), filepath.Join(home, ".local/share/SLSsteam"); got != want {
+		t.Errorf("slsInstallDir() with relative XDG = %q, want %q", got, want)
+	}
+	if got, want := slsConfigDir(), filepath.Join(home, ".config/SLSsteam"); got != want {
+		t.Errorf("slsConfigDir() with relative XDG = %q, want %q", got, want)
+	}
+}
+
+func TestFind7zBinaryFallback(t *testing.T) {
+	original := sevenZipLookPath
+	t.Cleanup(func() { sevenZipLookPath = original })
+
+	tried := make([]string, 0, 3)
+	sevenZipLookPath = func(name string) (string, error) {
+		tried = append(tried, name)
+		if name == "7za" {
+			return "/mock/bin/7za", nil
+		}
+		return "", fmt.Errorf("%s not found", name)
+	}
+	bin, err := find7zBinary()
+	if err != nil || bin != "/mock/bin/7za" {
+		t.Fatalf("find7zBinary() = %q, %v", bin, err)
+	}
+	if got, want := strings.Join(tried, ","), "7z,7za"; got != want {
+		t.Fatalf("looked up %q, want %q", got, want)
+	}
+
+	tried = nil
+	sevenZipLookPath = func(name string) (string, error) {
+		tried = append(tried, name)
+		return "", fmt.Errorf("%s not found", name)
+	}
+	if _, err := find7zBinary(); err == nil || !strings.Contains(err.Error(), "7zz") {
+		t.Fatalf("expected clear preflight error listing 7zz, got %v", err)
+	}
+	if got, want := strings.Join(tried, ","), "7z,7za,7zz"; got != want {
+		t.Fatalf("looked up %q, want %q", got, want)
+	}
+}
+
+func TestExtractArchiveUsesFallback7zBinary(t *testing.T) {
+	original := sevenZipLookPath
+	t.Cleanup(func() { sevenZipLookPath = original })
+
+	tmpDir := t.TempDir()
+	archivePath := filepath.Join(tmpDir, "archive.7z")
+	if err := os.WriteFile(archivePath, []byte("7z\xbc\xaf\x27\x1c"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := filepath.Join(tmpDir, "calls.log")
+	binPath := filepath.Join(tmpDir, "7za")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" >> \"$STM_TEST_LOG\"\nif [ \"$1\" = \"l\" ]; then\n  printf '%s\\n' '----------' 'Path = ok.txt'\nfi\n"
+	if err := os.WriteFile(binPath, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	sevenZipLookPath = func(name string) (string, error) {
+		if name == "7za" {
+			return binPath, nil
+		}
+		return "", fmt.Errorf("not found")
+	}
+	t.Setenv("STM_TEST_LOG", logPath)
+
+	destDir := filepath.Join(tmpDir, "out")
+	if err := ExtractArchive(archivePath, destDir); err != nil {
+		t.Fatalf("ExtractArchive failed with 7za fallback: %v", err)
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(log)
+	for _, want := range []string{binPath + "\nl\n", binPath + "\nx\n", "-o" + destDir} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("7za calls missing %q: %s", want, calls)
+		}
+	}
+}
+
+func TestExtractArchive7zPreflightWithoutBinary(t *testing.T) {
+	original := sevenZipLookPath
+	t.Cleanup(func() { sevenZipLookPath = original })
+	sevenZipLookPath = func(string) (string, error) { return "", fmt.Errorf("not found") }
+
+	tmpDir := t.TempDir()
+	archivePath := filepath.Join(tmpDir, "archive.7z")
+	if err := os.WriteFile(archivePath, []byte("7z\xbc\xaf\x27\x1c"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	destDir := filepath.Join(tmpDir, "out")
+	err := ExtractArchive(archivePath, destDir)
+	if err == nil || !strings.Contains(err.Error(), "tried 7z, 7za, 7zz") {
+		t.Fatalf("expected preflight error listing all 7z binaries, got %v", err)
+	}
+	if _, err := os.Stat(destDir); !os.IsNotExist(err) {
+		t.Errorf("destination should not be created before preflight, got %v", err)
 	}
 }

@@ -9,11 +9,12 @@ func TranslateLuaFile(file *luafile.File, lock bool) *LuaToolsManifest {
 		return nil
 	}
 	result := &LuaToolsManifest{
-		AppID:       file.AppID,
-		DepotKeys:   file.DepotKeys(),
-		ManifestIDs: make(map[int]string),
-		AppTokens:   file.AppTokens(),
-		ExtraAppIDs: file.ExtraAppIDs(),
+		AppID:         file.AppID,
+		DepotKeys:     file.DepotKeys(),
+		ManifestIDs:   make(map[int]string),
+		AppTokens:     file.AppTokens(),
+		ExtraAppIDs:   file.ExtraAppIDs(),
+		ExtraAppNames: file.AppNames(),
 	}
 	result.AppKey = result.DepotKeys[file.AppID]
 	if lock {

@@ -55,6 +55,37 @@ addappid(228989, 1, "` + keyC + `") -- (windows)
 	}
 }
 
+func TestParseDLCCommentNames(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	content := `addappid(620, 1, "` + key + `")
+-- DLC's (no depot keys required)
+addappid(2325280) -- Lies of P : Pre-Order Bonus
+addappid(2325281) -- Lies of P: Prince of Krat Cosmetics Pack
+-- Lies of P : Soundtrack (AppID: 1938420)
+addappid(1938420)
+addappid(1938421, 1, "` + key + `") -- (windows)
+`
+
+	f, err := ParseBytes("1627720.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := f.AppNames()
+	want := map[int]string{
+		2325280: "Lies of P : Pre-Order Bonus",
+		2325281: "Lies of P: Prince of Krat Cosmetics Pack",
+		1938420: "Lies of P : Soundtrack",
+	}
+	if len(names) != len(want) {
+		t.Fatalf("unexpected app names: %+v", names)
+	}
+	for id, name := range want {
+		if names[id] != name {
+			t.Fatalf("name for %d = %q, want %q", id, names[id], name)
+		}
+	}
+}
+
 func TestParseLegacyPinInfersDepot(t *testing.T) {
 	keyA := strings.Repeat("a", 64)
 	keyB := strings.Repeat("b", 64)

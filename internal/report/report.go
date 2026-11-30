@@ -14,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"stm/internal/paths"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 	"stm/internal/ui"
+	"stm/internal/wrapper"
 )
 
 // GenerateReport produces a comprehensive, sanitized markdown troubleshooting report
@@ -64,18 +66,18 @@ func GenerateReport(version string) string {
 
 	// 3. Components & Hooks Inspection
 	sb.WriteString("## 3. Installed Components & Hooks\n")
-	home := os.Getenv("HOME")
+	home := paths.Home()
 	if home != "" {
-		slsSo := filepath.Join(home, ".local/share/SLSsteam/SLSsteam.so")
+		slsSo := filepath.Join(paths.SLSsteamInstallDir(), "SLSsteam.so")
 		inspectFileEntry(&sb, "SLSsteam Hook", slsSo)
 
-		crSo := filepath.Join(home, ".local/share/CloudRedirect/cloud_redirect.so")
+		crSo := filepath.Join(paths.CloudRedirectInstallDir(), "cloud_redirect.so")
 		inspectFileEntry(&sb, "CloudRedirect Hook", crSo)
 
-		slsShim := filepath.Join(home, ".local/share/SLSsteam/path/steam")
+		slsShim := filepath.Join(paths.SLSsteamInstallDir(), "path", "steam")
 		inspectFileEntry(&sb, "AceSLS Wrapper Path", slsShim)
 
-		userLauncher := filepath.Join(home, ".local/bin/steam")
+		userLauncher := wrapper.GetWrapperPath()
 		inspectFileEntry(&sb, "Universal Launcher", userLauncher)
 
 		cfgPath := filepath.Join(slsapi.ResolveSLSConfigDir(), "config.yaml")
@@ -85,11 +87,11 @@ func GenerateReport(version string) string {
 			sb.WriteString(fmt.Sprintf("- AceSLS Config: Missing (%s)\n", cfgPath))
 		}
 
-		crCfg := filepath.Join(home, ".config/CloudRedirect/config.json")
+		crCfg := filepath.Join(paths.CloudRedirectConfigDir(), "config.json")
 		if fi, err := os.Stat(crCfg); err == nil && !fi.IsDir() {
 			sb.WriteString(fmt.Sprintf("- CloudRedirect Config: %s (present, %d bytes)\n", crCfg, fi.Size()))
 		} else {
-			sb.WriteString("- CloudRedirect Config: Missing (~/.config/CloudRedirect/config.json)\n")
+			sb.WriteString(fmt.Sprintf("- CloudRedirect Config: Missing (%s)\n", crCfg))
 		}
 	}
 	sb.WriteString("\n")

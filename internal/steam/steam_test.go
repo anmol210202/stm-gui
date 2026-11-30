@@ -248,6 +248,7 @@ func TestDetectSteamArchFallsBackToHook(t *testing.T) {
 func TestAceSLSWrapperPathExclusion(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("XDG_DATA_HOME", "")
 
 	for _, path := range []string{
 		filepath.Join(tempHome, ".local/share/SLSsteam/path/steam"),
@@ -468,6 +469,61 @@ func TestIsCloudRedirectInjectedInRunningSteam(t *testing.T) {
 	}
 	if !IsCloudRedirectInjectedInRunningSteam() {
 		t.Error("expected true when cloud_redirect.so in maps")
+	}
+}
+
+func TestSteamPathsUseCustomXDGDataHome(t *testing.T) {
+	home := t.TempDir()
+	dataHome := filepath.Join(home, "xdg-data")
+	t.Setenv("HOME", home)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	slsDir := filepath.Join(dataHome, "SLSsteam")
+	if err := os.MkdirAll(filepath.Join(slsDir, "path"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	elf64 := createMinimalELF(t, 64)
+	hook, err := os.ReadFile(elf64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slsDir, "SLSsteam.so"), hook, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectActiveSteamArch(); got != "x86_64" {
+		t.Errorf("expected x86_64 from custom XDG hook, got %s", got)
+	}
+
+	wrapperPath := filepath.Join(slsDir, "path/steam")
+	if !isAceSLSWrapperPath(home, wrapperPath) {
+		t.Error("expected custom XDG SLSsteam wrapper to be excluded")
+	}
+	if err := os.Remove(filepath.Join(slsDir, "SLSsteam.so")); err != nil {
+		t.Fatal(err)
+	}
+	elf32 := createMinimalELF(t, 32)
+	altHook, err := os.ReadFile(elf32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slsDir, "alt-SLSsteam.so"), altHook, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\nLD_AUDIT=\"$STM_DATA_HOME/SLSsteam/alt-SLSsteam.so\" exec /usr/bin/steam \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := archFromAceSLSWrapper(home); got != "i686" {
+		t.Errorf("expected i686 from custom XDG wrapper hook reference, got %s", got)
+	}
+
+	steamRoot := filepath.Join(dataHome, "Steam")
+	if err := os.MkdirAll(filepath.Join(steamRoot, "steamapps"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	found, err := FindSteamDir()
+	if err != nil || found != steamRoot {
+		t.Errorf("FindSteamDir() = %q, %v; want %q", found, err, steamRoot)
 	}
 }
 

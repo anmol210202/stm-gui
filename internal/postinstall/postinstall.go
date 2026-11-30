@@ -2,30 +2,23 @@ package postinstall
 
 import (
 	"fmt"
-	"strconv"
 
-	"stm/internal/drm"
 	"stm/internal/wrapper"
 )
 
 type Options struct {
 	AppID            int
-	UnpackDRM        bool
 	RefreshShortcuts bool
 }
 
 type Result struct {
 	AppID              int      `json:"app_id"`
-	DRMUnpacked        int      `json:"drm_unpacked"`
 	ShortcutsRefreshed bool     `json:"shortcuts_refreshed"`
 	Tasks              []string `json:"tasks,omitempty"`
 	Errors             []string `json:"errors,omitempty"`
 }
 
-var (
-	unpackDRM       = drm.Unpack
-	deployLaunchers = wrapper.DeployUserLauncher
-)
+var deployLaunchers = wrapper.DeployUserLauncher
 
 func Run(opts Options) (*Result, error) {
 	result := &Result{AppID: opts.AppID, Tasks: []string{}, Errors: []string{}}
@@ -33,19 +26,9 @@ func Run(opts Options) (*Result, error) {
 		result.addError("invalid AppID")
 		return result, result.err()
 	}
-	if !opts.UnpackDRM && !opts.RefreshShortcuts {
+	if !opts.RefreshShortcuts {
 		result.addError("no post-install task requested")
 		return result, result.err()
-	}
-
-	if opts.UnpackDRM {
-		items, err := unpackDRM(strconv.Itoa(opts.AppID))
-		if err != nil {
-			result.addError(fmt.Sprintf("DRM unpack failed: %v", err))
-		} else {
-			result.DRMUnpacked = len(items)
-			result.Tasks = append(result.Tasks, fmt.Sprintf("unpacked %d SteamStub executable(s)", len(items)))
-		}
 	}
 
 	if opts.RefreshShortcuts {

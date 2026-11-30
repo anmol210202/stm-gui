@@ -9,9 +9,11 @@ import (
 
 	"stm/internal/assurance"
 	"stm/internal/cheevo"
+	"stm/internal/config"
 	"stm/internal/install"
 	"stm/internal/metadata"
 	"stm/internal/nativeplugins"
+	"stm/internal/paths"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 	"stm/internal/ui"
@@ -21,7 +23,7 @@ import (
 func RunDoctor() int {
 	ui.Header("System Diagnostics & Health Check")
 	issues := 0
-	home := os.Getenv("HOME")
+	apiKeyConfigured := strings.TrimSpace(config.GetSteamAPIKey()) != ""
 
 	sdir, err := steam.FindSteamDir()
 	if err == nil && sdir != "" {
@@ -70,7 +72,7 @@ func RunDoctor() int {
 
 	targetArch := steam.DetectSteamArch(sdir)
 
-	audit := filepath.Join(home, ".local/share/SLSsteam/SLSsteam.so")
+	audit := filepath.Join(paths.SLSsteamInstallDir(), "SLSsteam.so")
 	if err := install.VerifyAceSLSHook(audit); err != nil {
 		ui.Fail(fmt.Sprintf("%sSLSsteam Hook:%s Invalid official hook at %s (%v)", ui.Bold, ui.Reset, audit, err))
 		fmt.Printf("        %s→ Run 'stm doctor --fix' to restore the official %s hook.%s\n", ui.Subtext, targetArch, ui.Reset)
@@ -79,7 +81,7 @@ func RunDoctor() int {
 		ui.Pass(fmt.Sprintf("%sSLSsteam Hook:%s Official AceSLS hook installed (ELF 64-bit)", ui.Bold, ui.Reset))
 	}
 
-	officialShim := filepath.Join(home, ".local/share/SLSsteam/path/steam")
+	officialShim := filepath.Join(paths.SLSsteamInstallDir(), "path/steam")
 	if fi, err := os.Stat(officialShim); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
 		if err := install.VerifyOfficialSLSWrapper(officialShim); err != nil {
 			ui.Fail(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Invalid wrapper at %s (%v)", ui.Bold, ui.Reset, officialShim, err))
@@ -95,7 +97,7 @@ func RunDoctor() int {
 	}
 
 	apiEnabled, updatesDisabled, configFound := false, false, false
-	for _, cp := range slsConfigPaths(home) {
+	for _, cp := range slsConfigPaths() {
 		data, err := os.ReadFile(cp)
 		if err != nil {
 			continue
@@ -105,7 +107,7 @@ func RunDoctor() int {
 		updatesDisabled = updatesDisabled || configFlagEnabled(string(data), "DisableUpdates")
 	}
 	if !configFound {
-		ui.Warn(fmt.Sprintf("%sSLSsteam Config:%s Missing (%s)", ui.Bold, ui.Reset, filepath.Join(home, ".config/SLSsteam/config.yaml")))
+		ui.Warn(fmt.Sprintf("%sSLSsteam Config:%s Missing (%s)", ui.Bold, ui.Reset, filepath.Join(paths.ConfigHome(), "SLSsteam/config.yaml")))
 		issues++
 	} else {
 		if apiEnabled {
@@ -143,12 +145,22 @@ func RunDoctor() int {
 		issues++
 	}
 
-	crSo := filepath.Join(home, ".local/share/CloudRedirect/cloud_redirect.so")
-	if fi, err := os.Stat(crSo); err == nil && !fi.IsDir() {
+	crCandidates := []string{
+		filepath.Join(paths.CloudRedirectInstallDir(), "x86_64/cloud_redirect.so"),
+		filepath.Join(paths.CloudRedirectInstallDir(), "cloud_redirect.so"),
+	}
+	crSo := ""
+	for _, candidate := range crCandidates {
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			crSo = candidate
+			break
+		}
+	}
+	if crSo != "" {
 		arch, err := steam.DetectElfClass(crSo)
 		if err == nil {
 			if (targetArch == "x86_64" && arch == 32) || (targetArch == "i686" && arch == 64) {
-				ui.Warn(fmt.Sprintf("%sCloudRedirect Hook:%s Architecture mismatch (ELF %d-bit on %s Steam - Cloud Saves hidden!)", ui.Bold, ui.Reset, arch, targetArch))
+				ui.Warn(fmt.Sprintf("%sCloudRedirect Hook:%s Architecture mismatch (ELF %d-bit on %s Steam - hook will be skipped)", ui.Bold, ui.Reset, arch, targetArch))
 				fmt.Printf("        %s→ Run 'stm doctor --fix' to install the matching %s CloudRedirect hook.%s\n", ui.Subtext, targetArch, ui.Reset)
 				issues++
 			} else {
@@ -212,28 +224,28 @@ func RunDoctor() int {
 	}
 
 	if wrapper.IsSystemdRunning() {
-		envDropin := filepath.Join(home, ".config/environment.d/60-stm.conf")
+		envDropin := filepath.Join(paths.ConfigHome(), "environment.d/60-stm.conf")
 		if _, err := os.Stat(envDropin); err == nil {
-			ui.Pass(fmt.Sprintf("%sSession Environment:%s ~/.config/environment.d/60-stm.conf present (Gamescope/systemd support)", ui.Bold, ui.Reset))
+			ui.Pass(fmt.Sprintf("%sSession Environment:%s %s present (Gamescope/systemd support)", ui.Bold, ui.Reset, envDropin))
 		} else {
-			ui.Warn(fmt.Sprintf("%sSession Environment:%s 60-stm.conf missing (Gaming Mode sessions may bypass ~/.local/bin)", ui.Bold, ui.Reset))
+			ui.Warn(fmt.Sprintf("%sSession Environment:%s %s missing (Gaming Mode sessions may bypass ~/.local/bin)", ui.Bold, ui.Reset, envDropin))
 			fmt.Printf("        %s→ Run 'stm doctor --fix' to deploy session environment dropin.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 	}
 
-	if _, err := os.Stat("/usr/lib/steamos/steam-launcher"); err == nil {
-		steamosDropin := filepath.Join(home, ".config/systemd/user/steam-launcher.service.d/60-stm.conf")
+	if _, err := os.Stat(wrapper.SteamOSLauncherPath); err == nil {
+		steamosDropin := filepath.Join(paths.ConfigHome(), "systemd/user/steam-launcher.service.d/60-stm.conf")
 		if _, err := os.Stat(steamosDropin); err == nil {
 			ui.Pass(fmt.Sprintf("%sSteamOS Launcher Override:%s Active (prevents Gaming Mode bypass)", ui.Bold, ui.Reset))
 		} else {
-			ui.Warn(fmt.Sprintf("%sSteamOS Launcher Override:%s Missing (~/.config/systemd/user/steam-launcher.service.d/60-stm.conf)", ui.Bold, ui.Reset))
+			ui.Warn(fmt.Sprintf("%sSteamOS Launcher Override:%s Missing (%s)", ui.Bold, ui.Reset, steamosDropin))
 			fmt.Printf("        %s→ Run 'stm doctor --fix' to ensure SteamOS Gaming Mode uses stm.%s\n", ui.Subtext, ui.Reset)
 			issues++
 		}
 	}
 
-	if sdir != "" {
+	if apiKeyConfigured && sdir != "" {
 		if appIDs, err := cheevo.FindInstalledAppIDs(sdir); err == nil && len(appIDs) > 0 {
 			statsDir := filepath.Join(sdir, "appcache/stats")
 			missingCount := 0
@@ -261,20 +273,8 @@ func RunDoctor() int {
 	return issues
 }
 
-func slsConfigPaths(home string) []string {
-	paths := make([]string, 0, 2)
-	seen := make(map[string]bool)
-	add := func(p string) {
-		if p != "" && !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-	add(filepath.Join(home, ".config/SLSsteam/config.yaml"))
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		add(filepath.Join(xdg, "SLSsteam/config.yaml"))
-	}
-	return paths
+func slsConfigPaths() []string {
+	return []string{filepath.Join(paths.ConfigHome(), "SLSsteam/config.yaml")}
 }
 
 func configFlagEnabled(content, key string) bool {

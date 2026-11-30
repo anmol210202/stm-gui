@@ -52,7 +52,6 @@ func TestPrintHelp(t *testing.T) {
 		"doctor",
 		"install",
 		"cheevo",
-		"drm",
 		"report",
 		"update",
 		"launch",
@@ -430,6 +429,44 @@ setManifestid(621, "111")
 	}
 	if !strings.Contains(unlocked.note, "lock off") {
 		t.Fatalf("unexpected unlocked note %q", unlocked.note)
+	}
+}
+
+func TestPrepareLuaImportUsesLuaDLCNames(t *testing.T) {
+	oldFetch := fetchAppDetails
+	t.Cleanup(func() { fetchAppDetails = oldFetch })
+	fetchAppDetails = func(appID int) (*metadata.GameInfo, error) {
+		return &metadata.GameInfo{
+			AppID:     appID,
+			Name:      "Lies of P",
+			DLCAppIDs: []int{2325280, 2325281},
+			DLCNames:  map[int]string{2325280: "App 2325280", 2325281: "App 2325281"},
+		}, nil
+	}
+
+	key := strings.Repeat("a", 64)
+	path := filepath.Join(t.TempDir(), "1627720.lua")
+	content := `addappid(1627720, 1, "` + key + `")
+addappid(2325280) -- Lies of P : Pre-Order Bonus
+-- Lies of P: Prince of Krat Cosmetics Pack (AppID: 2325281)
+addappid(2325281)
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	prepared, err := prepareLuaImport(path, false, 0, "", -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{
+		2325280: "Lies of P : Pre-Order Bonus",
+		2325281: "Lies of P: Prince of Krat Cosmetics Pack",
+	}
+	for id, name := range want {
+		if prepared.dlcNames[id] != name || prepared.opts.DLCDetails[id] != name {
+			t.Fatalf("DLC %d names = %q/%q, want %q", id, prepared.dlcNames[id], prepared.opts.DLCDetails[id], name)
+		}
 	}
 }
 

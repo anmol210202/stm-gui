@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
+
+	"stm/internal/paths"
 )
 
 const (
@@ -31,17 +33,17 @@ func appInfoPaths() []string {
 		home = os.Getenv("HOME")
 	}
 
-	paths := make([]string, 0, 6)
+	candidates := make([]string, 0, 6)
 	if configured := os.Getenv("STEAM_DIR"); configured != "" {
-		paths = append(paths, filepath.Join(configured, "appcache", "appinfo.vdf"))
+		candidates = append(candidates, filepath.Join(configured, "appcache", "appinfo.vdf"))
 	}
-	paths = append(paths,
-		filepath.Join(home, ".local", "share", "Steam", "appcache", "appinfo.vdf"),
+	candidates = append(candidates,
+		filepath.Join(paths.DataHome(), "Steam", "appcache", "appinfo.vdf"),
 		filepath.Join(home, ".steam", "steam", "appcache", "appinfo.vdf"),
 		filepath.Join(home, ".steam", "debian-installation", "appcache", "appinfo.vdf"),
 		filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam", "appcache", "appinfo.vdf"),
 	)
-	return paths
+	return candidates
 }
 
 // ResolveAppNameFromAppInfo reads a title from Steam's local appinfo cache.

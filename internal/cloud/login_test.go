@@ -103,7 +103,7 @@ func TestCallbackHandlerRejectsStateMismatch(t *testing.T) {
 
 func TestResolveAndWritePrivateToken(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 	dir := filepath.Join(tmp, ".config", "CloudRedirect")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -153,8 +153,8 @@ func TestResolveAndWritePrivateToken(t *testing.T) {
 	if err := json.Unmarshal(updated, &raw); err != nil {
 		t.Fatal(err)
 	}
-	if string(raw["provider"]) != `"gdrive"` {
-		t.Fatalf("provider not updated: %s", updated)
+	if string(raw["provider"]) != `"local"` || string(raw["remote_provider"]) != `"gdrive"` {
+		t.Fatalf("provider not configured for local-first sync: %s", updated)
 	}
 	if string(raw["custom_keep"]) != `"yes"` {
 		t.Fatalf("unrelated config field was dropped: %s", updated)
@@ -166,7 +166,7 @@ func TestResolveAndWritePrivateToken(t *testing.T) {
 
 func TestSetProviderConfigSeedsFreshDefaults(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 	dir := filepath.Join(tmp, ".config", "CloudRedirect")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -184,14 +184,44 @@ func TestSetProviderConfigSeedsFreshDefaults(t *testing.T) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Provider != "gdrive" || !cfg.StatsSyncEnabled || !cfg.SyncAchievements || !cfg.SyncPlaytime {
-		t.Fatalf("fresh config is missing defaults: %s", data)
+	if cfg.Provider != "local" || cfg.RemoteProvider != "gdrive" || cfg.StatsSyncEnabled || cfg.SyncAchievements || cfg.SyncPlaytime {
+		t.Fatalf("fresh config is missing local-first defaults: %s", data)
+	}
+}
+
+func TestConfigDirRespectsXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	want := filepath.Join(xdgConfig, "CloudRedirect")
+	got, err := configDir()
+	if err != nil || got != want {
+		t.Fatalf("configDir() = %q, %v; want %q", got, err, want)
+	}
+	if err := os.MkdirAll(got, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(got, "config.json"), []byte(`{"provider":"local","remote_provider":"gdrive"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath, err := resolveTokenPath("gdrive")
+	if err != nil || tokenPath != filepath.Join(want, "tokens_gdrive.json") {
+		t.Fatalf("resolveTokenPath() = %q, %v; want %q", tokenPath, err, filepath.Join(want, "tokens_gdrive.json"))
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", "relative-config")
+	got, err = configDir()
+	if want := filepath.Join(home, ".config", "CloudRedirect"); err != nil || got != want {
+		t.Fatalf("configDir() = %q, %v; want %q", got, err, want)
 	}
 }
 
 func TestLoginWithDepsCompletesBrowserFlow(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	setLegacyCloudHome(t, tmp)
 	dir := filepath.Join(tmp, ".config", "CloudRedirect")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)

@@ -19,6 +19,7 @@ import (
 	"stm/internal/install"
 	"stm/internal/metadata"
 	"stm/internal/nativeplugins"
+	"stm/internal/paths"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 )
@@ -142,20 +143,7 @@ func ResolveConfigFile(customPath ...string) (string, error) {
 		return customPath[0], nil
 	}
 
-	configDir := ""
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		configDir = filepath.Join(xdg, "SLSsteam")
-	}
-	if configDir == "" {
-		configDir = slsapi.ResolveSLSConfigDir()
-	}
-	if configDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		configDir = filepath.Join(home, ".config", "SLSsteam")
-	}
+	configDir := slsapi.ResolveSLSConfigDir()
 
 	if _, err := os.Stat(configDir); os.IsNotExist(err) {
 		if err := os.MkdirAll(configDir, 0755); err != nil {
@@ -486,6 +474,11 @@ func resolveLuaToolsMetadata(opts *HandoffOptions) string {
 			opts.DLCAppIDs = append(opts.DLCAppIDs, appID)
 		}
 	}
+	for appID, name := range manifest.ExtraAppNames {
+		if known[appID] && metadata.IsPlaceholderDLCName(appID, opts.DLCDetails[appID]) {
+			opts.DLCDetails[appID] = name
+		}
+	}
 	return warning
 }
 
@@ -648,6 +641,7 @@ func steamAppsDirs() []string {
 		dirs = append(dirs, filepath.Join(found, "steamapps"))
 	}
 	dirs = append(dirs,
+		filepath.Join(paths.DataHome(), "Steam", "steamapps"),
 		filepath.Join(home, ".local", "share", "Steam", "steamapps"),
 		filepath.Join(home, ".steam", "steam", "steamapps"),
 		filepath.Join(home, ".steam", "debian-installation", "steamapps"),
@@ -909,14 +903,13 @@ func slsLogPath() string {
 }
 
 func contentLogPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.Getenv("HOME")
-	}
 	if configured := os.Getenv("STEAM_DIR"); configured != "" {
 		return filepath.Join(configured, "logs", "content_log.txt")
 	}
-	return filepath.Join(home, ".local", "share", "Steam", "logs", "content_log.txt")
+	if found, err := steam.FindSteamDir(); err == nil && found != "" {
+		return filepath.Join(found, "logs", "content_log.txt")
+	}
+	return filepath.Join(paths.DataHome(), "Steam", "logs", "content_log.txt")
 }
 
 func hasDepotManifest(depotID int, manifestGID string) bool {
@@ -936,17 +929,21 @@ func copyLocalManifests(manifestIDs map[int]string) int {
 		return 0
 	}
 
+	configManifests := filepath.Join(paths.ConfigHome(), "SLSsteam", "manifests")
+	dataSteam := filepath.Join(paths.DataHome(), "Steam", "depotcache")
 	searchDirs := []string{
-		filepath.Join(home, ".config", "SLSsteam", "manifests"),
-		filepath.Join(home, ".local", "share", "SLSsteam", "manifests"),
+		configManifests,
+		filepath.Join(paths.SLSsteamInstallDir(), "manifests"),
+		dataSteam,
 		filepath.Join(home, ".local", "share", "Steam", "depotcache"),
 		filepath.Join(home, ".steam", "steam", "depotcache"),
 	}
 
 	targetDirs := []string{
+		dataSteam,
 		filepath.Join(home, ".local", "share", "Steam", "depotcache"),
 		filepath.Join(home, ".steam", "steam", "depotcache"),
-		filepath.Join(home, ".config", "SLSsteam", "manifests"),
+		configManifests,
 	}
 
 	copied := 0
@@ -1099,13 +1096,16 @@ func mergeDLCSources(opts *HandoffOptions, mgr *install.SLSConfigManager, storeI
 	seen := make(map[int]bool, len(storeIDs)+len(luaIDs)+len(configured)+len(stateIDs))
 	ids := make([]int, 0, len(seen))
 	add := func(id int, name string) {
-		if id <= 0 || id == opts.AppID || seen[id] {
+		if id <= 0 || id == opts.AppID {
 			return
 		}
-		seen[id] = true
-		ids = append(ids, id)
-		if strings.TrimSpace(names[id]) == "" && strings.TrimSpace(name) != "" {
-			names[id] = strings.TrimSpace(name)
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		name = strings.TrimSpace(name)
+		if metadata.IsPlaceholderDLCName(id, names[id]) && !metadata.IsPlaceholderDLCName(id, name) {
+			names[id] = name
 		}
 	}
 	for _, id := range storeIDs {
@@ -1181,7 +1181,7 @@ func mergeHandoffOptions(dst, src *HandoffOptions) {
 			dst.DLCDetails = make(map[int]string, len(src.DLCDetails))
 		}
 		for appID, name := range src.DLCDetails {
-			if dst.DLCDetails[appID] == "" {
+			if metadata.IsPlaceholderDLCName(appID, dst.DLCDetails[appID]) {
 				dst.DLCDetails[appID] = name
 			}
 		}
@@ -1212,12 +1212,13 @@ func depotCacheDirs() []string {
 	if steamDir, err := steam.FindSteamDir(); err == nil && steamDir != "" {
 		add(filepath.Join(steamDir, "depotcache"))
 	}
+	add(filepath.Join(paths.DataHome(), "Steam", "depotcache"))
 	if home, err := os.UserHomeDir(); err == nil {
 		add(filepath.Join(home, ".local", "share", "Steam", "depotcache"))
 		add(filepath.Join(home, ".steam", "steam", "depotcache"))
 		add(filepath.Join(home, ".steam", "debian-installation", "depotcache"))
 		add(filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam", "depotcache"))
-		add(filepath.Join(home, ".config", "SLSsteam", "manifests"))
+		add(filepath.Join(paths.ConfigHome(), "SLSsteam", "manifests"))
 	}
 	return dirs
 }

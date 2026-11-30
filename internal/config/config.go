@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"stm/internal/paths"
 )
 
 //go:embed manifest.json
@@ -24,11 +26,7 @@ func GetRemoteManifestURL() string {
 }
 
 func manifestOverridePath() string {
-	configDir, err := os.UserConfigDir()
-	if err != nil || configDir == "" {
-		configDir = filepath.Join(os.Getenv("HOME"), ".config")
-	}
-	return filepath.Join(configDir, "stm", "manifest.json")
+	return filepath.Join(paths.ConfigHome(), "stm", "manifest.json")
 }
 
 type Component struct {
@@ -73,10 +71,7 @@ func GetSteamAPIKey() string {
 	if err == nil && state.SteamAPIKey != "" {
 		return strings.TrimSpace(state.SteamAPIKey)
 	}
-	configDir, err := os.UserConfigDir()
-	if err != nil || configDir == "" {
-		configDir = filepath.Join(os.Getenv("HOME"), ".config")
-	}
+	configDir := paths.ConfigHome()
 	if data, err := os.ReadFile(filepath.Join(configDir, "SLSsteam", ".env")); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
@@ -314,14 +309,7 @@ func FetchLatestManifest() *Manifest {
 }
 
 func GetSTMDir() string {
-	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
-		return filepath.Join(dataHome, "stm")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.Getenv("HOME")
-	}
-	return filepath.Join(home, ".local/share/stm")
+	return filepath.Join(paths.DataHome(), "stm")
 }
 
 func GetSnapshotDir() string {

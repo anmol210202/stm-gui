@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,8 +14,10 @@ import (
 	"time"
 
 	"stm/internal/assets"
+	"stm/internal/cloud"
 	"stm/internal/config"
 	"stm/internal/nativeplugins"
+	"stm/internal/paths"
 	"stm/internal/steam"
 	"stm/internal/ui"
 	"stm/internal/updater"
@@ -59,6 +60,19 @@ func DownloadAndVerify(url, dest, expectedSHA string) error {
 	return nil
 }
 
+var sevenZipLookPath = exec.LookPath
+
+var sevenZipExecutables = []string{"7z", "7za", "7zz"}
+
+func find7zBinary() (string, error) {
+	for _, name := range sevenZipExecutables {
+		if bin, err := sevenZipLookPath(name); err == nil {
+			return bin, nil
+		}
+	}
+	return "", fmt.Errorf("7z archive requires a 7z executable; tried %s", strings.Join(sevenZipExecutables, ", "))
+}
+
 // ExtractArchive extracts either a .zip or .7z archive safely into destDir.
 func ExtractArchive(archivePath, destDir string) error {
 	if f, err := os.Open(archivePath); err == nil {
@@ -66,13 +80,17 @@ func ExtractArchive(archivePath, destDir string) error {
 		_, readErr := io.ReadFull(f, magic)
 		_ = f.Close()
 		if readErr == nil && string(magic) == "7z\xbc\xaf\x27\x1c" {
-			if err := validate7zEntries(archivePath); err != nil {
+			bin, err := find7zBinary()
+			if err != nil {
+				return err
+			}
+			if err := validate7zEntries(bin, archivePath); err != nil {
 				return err
 			}
 			if err := os.MkdirAll(destDir, 0755); err != nil {
 				return err
 			}
-			cmd := exec.Command("7z", "x", "-y", "-o"+destDir, archivePath)
+			cmd := exec.Command(bin, "x", "-y", "-o"+destDir, archivePath)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("7z extraction failed: %w (output: %s)", err, string(out))
 			}
@@ -83,8 +101,8 @@ func ExtractArchive(archivePath, destDir string) error {
 	return ExtractZip(archivePath, destDir)
 }
 
-func validate7zEntries(archivePath string) error {
-	out, err := exec.Command("7z", "l", "-slt", archivePath).CombinedOutput()
+func validate7zEntries(bin, archivePath string) error {
+	out, err := exec.Command(bin, "l", "-slt", archivePath).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("unable to inspect archive: %w", err)
 	}
@@ -274,34 +292,16 @@ func copyTree(srcRoot, dstRoot string) error {
 	})
 }
 
-func configHome() string {
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return xdg
-	}
-	if home := os.Getenv("HOME"); home != "" {
-		return filepath.Join(home, ".config")
-	}
-	return ""
-}
-
-func slsInstallDir(home string) string {
-	return filepath.Join(home, ".local/share/SLSsteam")
+func slsInstallDir() string {
+	return paths.SLSsteamInstallDir()
 }
 
 func slsConfigDir() string {
-	base := configHome()
-	if base == "" {
-		return ""
-	}
-	return filepath.Join(base, "SLSsteam")
+	return filepath.Join(paths.ConfigHome(), "SLSsteam")
 }
 
 func slsPluginsDir() string {
-	dir := slsConfigDir()
-	if dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "plugins")
+	return filepath.Join(slsConfigDir(), "plugins")
 }
 
 func chmodIfPossible(path string, mode os.FileMode) error {
@@ -357,18 +357,12 @@ func CreateSnapshot() (string, error) {
 		return "", err
 	}
 
-	home := os.Getenv("HOME")
 	sources := []struct {
 		src      string
 		destName string
 	}{
-		{src: slsInstallDir(home), destName: "SLSsteam"},
-	}
-	if dir := slsConfigDir(); dir != "" {
-		sources = append(sources, struct {
-			src      string
-			destName string
-		}{src: dir, destName: "config"})
+		{src: slsInstallDir(), destName: "SLSsteam"},
+		{src: slsConfigDir(), destName: "config"},
 	}
 
 	for _, source := range sources {
@@ -403,8 +397,7 @@ func Rollback() error {
 		return fmt.Errorf("no previous snapshot found")
 	}
 
-	home := os.Getenv("HOME")
-	slsDir := slsInstallDir(home)
+	slsDir := slsInstallDir()
 	if err := os.RemoveAll(slsDir); err != nil {
 		return err
 	}
@@ -412,13 +405,11 @@ func Rollback() error {
 		return err
 	}
 
-	if cfgDir := slsConfigDir(); cfgDir != "" {
-		if err := os.RemoveAll(cfgDir); err != nil {
-			return err
-		}
-		if err := copyTree(filepath.Join(latest, "config"), cfgDir); err != nil {
-			return err
-		}
+	if err := os.RemoveAll(slsConfigDir()); err != nil {
+		return err
+	}
+	if err := copyTree(filepath.Join(latest, "config"), slsConfigDir()); err != nil {
+		return err
 	}
 
 	return wrapper.DeployUserLauncher()
@@ -515,8 +506,8 @@ func needsCloudRedirectExtraction(dir string) bool {
 	return false
 }
 
-func installCloudRedirect(home string, comp config.Component, targetArch string) error {
-	crDir := filepath.Join(home, ".local/share/CloudRedirect")
+func installCloudRedirect(comp config.Component, targetArch string) error {
+	crDir := paths.CloudRedirectInstallDir()
 	if err := os.MkdirAll(crDir, 0755); err != nil {
 		return err
 	}
@@ -602,7 +593,7 @@ func Install(targetArch string, currentVersion ...string) error {
 	if err != nil {
 		return err
 	}
-	if err := installAceSLSArchive(archivePath, slsInstallDir(home)); err != nil {
+	if err := installAceSLSArchive(archivePath, slsInstallDir()); err != nil {
 		return err
 	}
 	if err := EnsureOfficialSLSWrappers(home); err != nil {
@@ -610,7 +601,7 @@ func Install(targetArch string, currentVersion ...string) error {
 	}
 
 	ui.Step(3, 4, "Configuring CloudRedirect saves sync...")
-	if err := installCloudRedirect(home, manifest.Components["cloudredirect_64"], normalizedArch); err != nil {
+	if err := installCloudRedirect(manifest.Components["cloudredirect_64"], normalizedArch); err != nil {
 		return err
 	}
 
@@ -643,7 +634,7 @@ func FixEnvironment() error {
 		return fmt.Errorf("HOME is not set")
 	}
 
-	slsDir := slsInstallDir(home)
+	slsDir := slsInstallDir()
 	if err := repairSLSsteamPermissions(slsDir); err != nil {
 		return err
 	}
@@ -665,7 +656,7 @@ func FixEnvironment() error {
 		return err
 	}
 
-	crDir := filepath.Join(home, ".local/share/CloudRedirect")
+	crDir := paths.CloudRedirectInstallDir()
 	if needsCloudRedirectExtraction(crDir) {
 		if err := assets.ExtractCloudRedirect("x86_64", crDir); err != nil {
 			return err
@@ -773,44 +764,15 @@ func ConfigureSLSsteamConfig(cfgFile string) error {
 	return mgr.SaveWithBackup(cfgFile)
 }
 
-// EnsureCloudRedirectConfig enables save, playtime and achievement synchronization.
+// EnsureCloudRedirectConfig keeps the local save cache ready. Cloud saves stay
+// separate from achievement and playtime sync, which are opt-in.
 func EnsureCloudRedirectConfig() error {
-	home := os.Getenv("HOME")
-	if home == "" {
-		return fmt.Errorf("HOME is not set")
-	}
-	crConfigDir := filepath.Join(home, ".config/CloudRedirect")
-	if err := os.MkdirAll(crConfigDir, 0755); err != nil {
-		return err
-	}
-	crConfigFile := filepath.Join(crConfigDir, "config.json")
-
-	cfgMap := make(map[string]interface{})
-	if data, err := os.ReadFile(crConfigFile); err == nil {
-		_ = json.Unmarshal(data, &cfgMap)
-	}
-
-	cfgMap["stats_sync_enabled"] = true
-	cfgMap["sync_achievements"] = true
-	cfgMap["sync_playtime"] = true
-
-	out, err := json.MarshalIndent(cfgMap, "", "  ")
-	if err != nil {
-		return err
-	}
-	if existing, err := os.ReadFile(crConfigFile); err == nil && string(existing) == string(out) {
-		return nil
-	}
-	return os.WriteFile(crConfigFile, out, 0644)
+	return cloud.EnsureConfigDefaults()
 }
 
 // GetSLSsteamConfigPaths returns the single active SLSsteam config.yaml path.
 func GetSLSsteamConfigPaths() []string {
-	dir := slsConfigDir()
-	if dir == "" {
-		return nil
-	}
-	return []string{filepath.Join(dir, "config.yaml")}
+	return []string{filepath.Join(slsConfigDir(), "config.yaml")}
 }
 
 func ConfigureAllSLSsteamConfigs() error {

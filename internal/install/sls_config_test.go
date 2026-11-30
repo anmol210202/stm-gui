@@ -110,16 +110,65 @@ AppIds:
 	}
 }
 
-func TestSLSConfigManagerSyncUnlockedAppIDs(t *testing.T) {
-	mgr := ParseSLSConfig(`AdditionalApps:
+func TestSLSConfigManagerSyncUnlockedAppIDsBlacklist(t *testing.T) {
+	mgr := ParseSLSConfig(`UseWhitelist: no
+AdditionalApps:
 - 620
 AppIds:
 - 440
 - 620
 `)
 
-	if added := mgr.SyncUnlockedAppIDs(); added != 1 {
-		t.Fatalf("expected 1 AppID to be added, got %d", added)
+	if changed := mgr.SyncUnlockedAppIDs(); changed != 1 {
+		t.Fatalf("expected 1 AppID to be removed from AppIds, got %d", changed)
+	}
+
+	if ids := mgr.GetAppIDs("AppIds"); len(ids) != 1 || !containsInstallAppID(ids, 440) {
+		t.Fatalf("unexpected AppIds after sync: %v", ids)
+	}
+	if ids := mgr.GetAppIDs("AdditionalApps"); len(ids) != 1 || !containsInstallAppID(ids, 620) {
+		t.Fatalf("unexpected AdditionalApps after sync: %v", ids)
+	}
+}
+
+func TestSLSConfigManagerSyncUnlockedAppIDsWhitelistTrue(t *testing.T) {
+	mgr := ParseSLSConfig(`UseWhitelist: true
+AdditionalApps:
+- 620
+AppIds:
+- 440
+`)
+
+	if changed := mgr.SyncUnlockedAppIDs(); changed != 2 {
+		t.Fatalf("expected 2 AppIDs to be added, got %d", changed)
+	}
+	if ids := mgr.GetAppIDs("AppIds"); len(ids) != 2 || !containsInstallAppID(ids, 620) {
+		t.Fatalf("unexpected AppIds after whitelist sync: %v", ids)
+	}
+}
+
+func TestSLSConfigManagerDLCDataNonstandardIndent(t *testing.T) {
+	mgr := ParseSLSConfig(`DlcData:
+    620:
+        621: "DLC One"
+`)
+
+	got := mgr.GetDLCData(620)
+	if len(got) != 1 || got[621] != "DLC One" {
+		t.Fatalf("unexpected DLC data: %+v", got)
+	}
+}
+
+func TestSLSConfigManagerSyncUnlockedAppIDsWhitelist(t *testing.T) {
+	mgr := ParseSLSConfig(`UseWhitelist: yes
+AdditionalApps:
+- 620
+AppIds:
+- 440
+`)
+
+	if changed := mgr.SyncUnlockedAppIDs(); changed != 2 {
+		t.Fatalf("expected 2 AppIDs to be added, got %d", changed)
 	}
 
 	for _, section := range []string{"AppIds", "AdditionalApps"} {

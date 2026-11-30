@@ -9,8 +9,10 @@ import (
 	"stm/internal/appstate"
 	"stm/internal/cheevo"
 	"stm/internal/cloud"
+	"stm/internal/cloudready"
 	"stm/internal/config"
 	"stm/internal/install"
+	"stm/internal/paths"
 	"stm/internal/steam"
 )
 
@@ -67,6 +69,7 @@ func CheckSaves() SaveStatus {
 	status := SaveStatus{}
 	status.Ready = true
 	status.Provider = "gdrive"
+	hookMode := cloudready.ApplyOverride(cloudready.Check())
 
 	cloudCfg, err := getCloudConfig()
 	if err != nil {
@@ -75,22 +78,26 @@ func CheckSaves() SaveStatus {
 		if cloudCfg.Provider != "" {
 			status.Provider = cloudCfg.Provider
 		}
-		if !cloudCfg.StatsSyncEnabled || !cloudCfg.SyncAchievements || !cloudCfg.SyncPlaytime {
-			status.addIssue("CloudRedirect stats, achievements, and playtime sync must all be enabled")
+		if (cloudCfg.StatsSyncEnabled || cloudCfg.SyncAchievements || cloudCfg.SyncPlaytime) && strings.TrimSpace(getSteamAPIKey()) != "" {
+			status.addWarning("CloudRedirect achievement and playtime sync is enabled; run 'stm cloud stats off' to avoid startup latency")
 		}
 	}
 
 	cloudStatus, err := getCloudStatus()
 	if err != nil {
-		status.addIssue(fmt.Sprintf("CloudRedirect status unavailable: %v", err))
+		status.addWarning(fmt.Sprintf("CloudRedirect status unavailable: %v", err))
 	} else {
 		status.Authenticated = cloudStatus.Authenticated
 		status.AccountID = cloudStatus.AccountID
-		if !cloudStatus.CLIInstalled {
+		if !cloudStatus.CLIInstalled && hookMode.CloudSyncReady {
 			status.addIssue("cloud_redirect_cli is not installed")
+		} else if !cloudStatus.CLIInstalled {
+			status.addWarning("cloud_redirect_cli is not installed; cloud saves are local-only")
 		}
-		if !cloudStatus.Authenticated {
+		if !cloudStatus.Authenticated && hookMode.CloudSyncReady {
 			status.addIssue("CloudRedirect is not authenticated")
+		} else if !cloudStatus.Authenticated {
+			status.addWarning("CloudRedirect is not authenticated; cloud saves are local-only")
 		}
 	}
 
@@ -102,12 +109,18 @@ func CheckSaves() SaveStatus {
 		status.addIssue(err.Error())
 	}
 
+	if hookMode.Inject() && !hookMode.CloudSyncReady {
+		status.addWarning("CloudRedirect is running in local-only mode; provider sync is disabled")
+	}
+
 	if steam.IsSteamRunning() {
 		if !steam.IsSLSsteamInjectedInRunningSteam() {
 			status.addIssue("running Steam does not have the AceSLS hook loaded")
 		}
-		if !steam.IsCloudRedirectInjectedInRunningSteam() {
+		if !steam.IsCloudRedirectInjectedInRunningSteam() && hookMode.Inject() {
 			status.addIssue("running Steam does not have the CloudRedirect hook loaded")
+		} else if !steam.IsCloudRedirectInjectedInRunningSteam() {
+			status.addWarning("running Steam does not have the CloudRedirect hook loaded; local save hook was skipped")
 		}
 	} else {
 		status.addWarning("Steam is not running; in-memory CloudRedirect check was skipped")
@@ -308,66 +321,41 @@ func collectAppIDs(appID int, dlcIDs []int) []int {
 }
 
 func checkCloudEnabledInSLSConfig() error {
-	home := os.Getenv("HOME")
-	paths := make([]string, 0, 2)
-	add := func(path string) {
-		if path == "" {
-			return
-		}
-		for _, existing := range paths {
-			if existing == path {
-				return
-			}
-		}
-		paths = append(paths, path)
-	}
-	add(filepath.Join(home, ".config/SLSsteam/config.yaml"))
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		add(filepath.Join(xdg, "SLSsteam/config.yaml"))
-	}
-
-	found := false
-	cloudDisabled := false
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		found = true
-		mgr := install.ParseSLSConfig(string(data))
-		value, ok := mgr.GetScalar("DisableCloud")
-		if ok && strings.EqualFold(strings.TrimSpace(value), "yes") {
-			cloudDisabled = true
-		}
-	}
-	if !found {
+	data, err := os.ReadFile(filepath.Join(paths.ConfigHome(), "SLSsteam/config.yaml"))
+	if err != nil {
 		return fmt.Errorf("SLSsteam config.yaml not found; cloud save state is unverified")
 	}
-	if cloudDisabled {
+	mgr := install.ParseSLSConfig(string(data))
+	value, ok := mgr.GetScalar("DisableCloud")
+	if ok && strings.EqualFold(strings.TrimSpace(value), "yes") {
 		return fmt.Errorf("SLSsteam config has DisableCloud: yes; cloud saves are disabled")
 	}
 	return nil
 }
 
 func checkCloudHook() error {
-	home := os.Getenv("HOME")
-	hook := filepath.Join(home, ".local/share/CloudRedirect/cloud_redirect.so")
-	fi, err := os.Stat(hook)
-	if err != nil || fi.IsDir() {
-		return fmt.Errorf("CloudRedirect hook is not installed at %s", hook)
-	}
+	for _, hook := range []string{
+		filepath.Join(paths.CloudRedirectInstallDir(), "x86_64/cloud_redirect.so"),
+		filepath.Join(paths.CloudRedirectInstallDir(), "cloud_redirect.so"),
+	} {
+		fi, err := os.Stat(hook)
+		if err != nil || fi.IsDir() {
+			continue
+		}
 
-	sdir, err := findSteamDir()
-	if err != nil || sdir == "" {
+		sdir, err := findSteamDir()
+		if err != nil || sdir == "" {
+			return nil
+		}
+		targetArch := detectSteamArch(sdir)
+		arch, err := detectElfClass(hook)
+		if err != nil {
+			return nil
+		}
+		if (targetArch == "x86_64" && arch == 32) || (targetArch == "i686" && arch == 64) {
+			return fmt.Errorf("CloudRedirect hook architecture mismatch (ELF %d-bit on %s Steam)", arch, targetArch)
+		}
 		return nil
 	}
-	targetArch := detectSteamArch(sdir)
-	arch, err := detectElfClass(hook)
-	if err != nil {
-		return nil
-	}
-	if (targetArch == "x86_64" && arch == 32) || (targetArch == "i686" && arch == 64) {
-		return fmt.Errorf("CloudRedirect hook architecture mismatch (ELF %d-bit on %s Steam)", arch, targetArch)
-	}
-	return nil
+	return fmt.Errorf("CloudRedirect hook is not installed")
 }

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"stm/internal/config"
+	"stm/internal/luafile"
+	"stm/internal/paths"
 )
 
 const (
@@ -28,14 +30,15 @@ const (
 // LuaToolsManifest is metadata translated from a lua.tools unlock script into
 // native AceSLS configuration sections.
 type LuaToolsManifest struct {
-	AppID       int
-	AppKey      string
-	DepotKeys   map[int]string
-	ManifestIDs map[int]string
-	AppTokens   map[int]string
-	ExtraAppIDs []int
-	Stale       bool
-	Warning     string
+	AppID         int
+	AppKey        string
+	DepotKeys     map[int]string
+	ManifestIDs   map[int]string
+	AppTokens     map[int]string
+	ExtraAppIDs   []int
+	ExtraAppNames map[int]string
+	Stale         bool
+	Warning       string
 }
 
 var (
@@ -159,10 +162,11 @@ func fetchLuaToolsManifest(appID int, ignoreBudget bool) (*LuaToolsManifest, err
 
 func parseLuaToolsManifest(appID int, content string) *LuaToolsManifest {
 	result := &LuaToolsManifest{
-		AppID:       appID,
-		DepotKeys:   make(map[int]string),
-		ManifestIDs: make(map[int]string),
-		AppTokens:   make(map[int]string),
+		AppID:         appID,
+		DepotKeys:     make(map[int]string),
+		ManifestIDs:   make(map[int]string),
+		AppTokens:     make(map[int]string),
+		ExtraAppNames: luafile.CommentAppNames(content),
 	}
 	seenExtra := make(map[int]bool)
 
@@ -262,11 +266,7 @@ func sessionUsable(token string, expiresAt int64) bool {
 }
 
 func luaToolsSessionPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.Getenv("HOME")
-	}
-	return filepath.Join(home, ".local", "share", "Lumen", "luatools", "backend", "data", "lua_tools_auth.json")
+	return filepath.Join(paths.DataHome(), "Lumen", "luatools", "backend", "data", "lua_tools_auth.json")
 }
 
 func manifestCachePath(appID int) string {

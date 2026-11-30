@@ -16,6 +16,7 @@ import (
 
 	"stm/internal/cheevo"
 	"stm/internal/cloud"
+	"stm/internal/cloudready"
 	"stm/internal/config"
 	"stm/internal/install"
 	"stm/internal/steam"
@@ -30,7 +31,11 @@ var (
 
 var pollInterval = 100 * time.Millisecond
 var cloudSyncDelay = 2 * time.Second
-var publishLocalCloudApp = cloud.PublishLocalApp
+var queueCloudPublish = cloud.QueuePublish
+var runCloudPublishWorker = cloud.RunPublishWorker
+var checkCloudHookMode = func() cloudready.Status {
+	return cloudready.ApplyOverride(cloudready.Check())
+}
 var configureAllSLSConfigs = install.ConfigureAllSLSsteamConfigs
 
 func notificationHooks() (func(string) (string, error), func(string, ...string) *exec.Cmd) {
@@ -132,6 +137,25 @@ func CheckAndNotifyVersion(currentVersion string, customManifest ...*config.Mani
 		SendNotification("Steam Tool Manager",
 			"Automatic achievements active!\nRun 'stm cheevo set-key <KEY>' to enable schema sync.",
 			6)
+	}
+}
+
+// NotifyCloudHookMode tells the user once when CloudRedirect cannot sync to a
+// provider, or when it is running against local saves only.
+func NotifyCloudHookMode(status cloudready.Status) {
+	marker := filepath.Join(config.GetSTMDir(), ".last_cloud_mode")
+	current := string(status.Mode) + "|" + status.Reason
+	if data, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(data)) == current {
+		if fi, statErr := os.Stat(marker); statErr == nil && time.Since(fi.ModTime()) < 24*time.Hour {
+			return
+		}
+	}
+	_ = os.MkdirAll(filepath.Dir(marker), 0755)
+	_ = os.WriteFile(marker, []byte(current), 0644)
+
+	title, body := cloudready.Notification(status)
+	if title != "" {
+		SendNotification(title, body, 8)
 	}
 }
 
@@ -264,19 +288,27 @@ func publishCloudAppAfterExit(appID int, stopCh <-chan struct{}) {
 		return
 	}
 
-	res, err := publishLocalCloudApp(appID, "")
-	if err != nil {
+	mode := checkCloudHookMode()
+	if !mode.CloudSyncReady {
+		return
+	}
+
+	if err := queueCloudPublish(appID); err != nil {
 		SendNotification("Cloud save sync failed", fmt.Sprintf("AppID %d: %v", appID, err), 6)
+		return
+	}
+	SendNotification("Cloud save sync queued", fmt.Sprintf("AppID %d will sync in the background", appID), 5)
+}
+
+func reportCloudPublishResult(res *cloud.PublishResult, err error) {
+	if err != nil {
+		SendNotification("Cloud save sync failed", err.Error(), 6)
 		return
 	}
 	if res == nil {
 		return
 	}
-	if res.Success {
-		SendNotification("Cloud saves synced", fmt.Sprintf("%s (%d)", res.AppName, res.AppID), 5)
-		return
-	}
-	SendNotification("Cloud save sync failed", fmt.Sprintf("%s (%d): %s", res.AppName, res.AppID, res.Message), 6)
+	SendNotification("Cloud saves synced", fmt.Sprintf("%s (%d)", res.AppName, res.AppID), 5)
 }
 
 // AcquireLock ensures only one launch-hook instance runs per session.
@@ -315,6 +347,15 @@ func RunLaunchHook(currentVersion string) {
 	}
 
 	CheckAndNotifyVersion(currentVersion)
+
+	hookMode := checkCloudHookMode()
+	NotifyCloudHookMode(hookMode)
+	if hookMode.Inject() && hookMode.CloudSyncReady {
+		go runCloudPublishWorker(nil, func() bool {
+			mode := checkCloudHookMode()
+			return mode.Inject() && mode.CloudSyncReady
+		}, reportCloudPublishResult)
+	}
 
 	sdir, err := steam.FindSteamDir()
 	if err != nil || sdir == "" {

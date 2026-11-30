@@ -672,44 +672,6 @@ func TestTUINeonTitleAndLibraryNameResolution(t *testing.T) {
 	}
 }
 
-func TestTUILibraryUnpackDRMKey(t *testing.T) {
-	setupTUITestEnv(t)
-
-	m := initialModel()
-	refreshed, _ := m.Update(refreshDoneMsg{apps: []int{480}, names: map[int]string{480: "Portal 2"}})
-	m = refreshed.(model)
-
-	next, cmd := m.Update(runeKey('u'))
-	updated := next.(model)
-	if !updated.loading {
-		t.Fatal("expected loading state after pressing u in library")
-	}
-	if cmd == nil {
-		t.Fatal("expected unpack command after pressing u in library")
-	}
-	if view := updated.View(); !strings.Contains(view, "[u] Unpack DRM") {
-		t.Fatalf("expected library view to advertise DRM unpack action, got:\n%s", view)
-	}
-}
-
-func TestTUIDetailsUnpackDRMKey(t *testing.T) {
-	setupTUITestEnv(t)
-
-	m := initialModel()
-	m.activeTab = tabSearch
-	details, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 620, Name: "Portal 2"}})
-	m = details.(model)
-
-	next, cmd := m.Update(runeKey('u'))
-	updated := next.(model)
-	if !updated.loading || cmd == nil {
-		t.Fatal("expected unpack command from game details u key")
-	}
-	if view := updated.View(); !strings.Contains(view, "[u] Unpack SteamStub DRM") {
-		t.Fatalf("expected details view to advertise DRM unpack action, got:\n%s", view)
-	}
-}
-
 func TestTUIDetailsAndLibraryAchievementKey(t *testing.T) {
 	setupTUITestEnv(t)
 

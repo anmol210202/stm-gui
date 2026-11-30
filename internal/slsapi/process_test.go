@@ -50,6 +50,11 @@ func TestResolveSLSConfigDir(t *testing.T) {
 	if got, want := ResolveSLSConfigDir(), filepath.Join(xdg, "SLSsteam"); got != want {
 		t.Fatalf("expected %q, got %q", want, got)
 	}
+
+	t.Setenv("XDG_CONFIG_HOME", "relative-config")
+	if got, want := ResolveSLSConfigDir(), filepath.Join(tempHome, ".config", "SLSsteam"); got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
 }
 
 func TestDefaultLogPath(t *testing.T) {

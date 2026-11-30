@@ -52,6 +52,7 @@ func TestCheckSavesReady(t *testing.T) {
 	stubAssurance(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 
 	cfgDir := filepath.Join(home, ".config/SLSsteam")
@@ -101,10 +102,57 @@ func TestCheckSavesReady(t *testing.T) {
 	}
 }
 
+func TestCheckSavesUsesCustomXDGHome(t *testing.T) {
+	stubAssurance(t)
+	home := t.TempDir()
+	dataHome := filepath.Join(home, "xdg-data")
+	configHome := filepath.Join(home, "xdg-config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+
+	slsCfgDir := filepath.Join(configHome, "SLSsteam")
+	if err := os.MkdirAll(slsCfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(slsCfgDir, "config.yaml"), []byte("API: yes\nDisableCloud: no\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cloudCfgDir := filepath.Join(configHome, "CloudRedirect")
+	if err := os.MkdirAll(cloudCfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cloudCfgDir, "config.json"), []byte(`{"provider":"gdrive"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	hookDir := filepath.Join(dataHome, "CloudRedirect")
+	if err := os.MkdirAll(hookDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hookDir, "cloud_redirect.so"), []byte("hook"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	getCloudConfig = cloud.GetCloudConfig
+	getCloudStatus = func() (*cloud.CloudStatus, error) {
+		return &cloud.CloudStatus{Authenticated: true, CLIInstalled: true, AccountID: "123"}, nil
+	}
+	findSteamDir = func() (string, error) { return filepath.Join(dataHome, "Steam"), nil }
+	detectSteamArch = func(string) string { return "x86_64" }
+	detectElfClass = func(string) (int, error) { return 64, nil }
+	steam.IsSteamRunning = func() bool { return false }
+
+	status := CheckSaves()
+	if !status.Ready {
+		t.Fatalf("expected saves ready with custom XDG roots, got issues: %v", status.Issues)
+	}
+}
+
 func TestCheckSavesReportsCriticalIssues(t *testing.T) {
 	stubAssurance(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 
 	cfgDir := filepath.Join(home, ".config/SLSsteam")
@@ -134,9 +182,15 @@ func TestCheckSavesReportsCriticalIssues(t *testing.T) {
 		t.Fatal("expected saves to be unavailable")
 	}
 	joined := strings.Join(status.Issues, "\n")
-	for _, want := range []string{"DisableCloud: yes", "not authenticated", "not installed", "sync must all be enabled", "hook is not installed"} {
+	for _, want := range []string{"DisableCloud: yes", "hook is not installed"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected issue containing %q, got: %s", want, joined)
+		}
+	}
+	warnings := strings.Join(status.Warnings, "\n")
+	for _, want := range []string{"not authenticated", "not installed"} {
+		if !strings.Contains(warnings, want) {
+			t.Fatalf("expected warning containing %q, got: %s", want, warnings)
 		}
 	}
 }

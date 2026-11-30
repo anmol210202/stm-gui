@@ -18,11 +18,11 @@ import (
 	"stm/internal/assurance"
 	"stm/internal/cheevo"
 	"stm/internal/cloud"
+	"stm/internal/cloudready"
 	"stm/internal/completion"
 	"stm/internal/config"
 	"stm/internal/credits"
 	"stm/internal/doctor"
-	"stm/internal/drm"
 	"stm/internal/handoff"
 	"stm/internal/install"
 	"stm/internal/launchhook"
@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	Version = "3.5.2"
+	Version = "3.6.0"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -56,16 +56,15 @@ func printHelp() {
 		{"search", "Search Steam Store for games and DLCs"},
 		{"add", "Unlock game by AppID or .lua file & optionally queue download"},
 		{"plan", "Preview depots, DLCs, saves and achievements for an app"},
-		{"post", "Run optional post-install tasks (DRM, shortcuts)"},
+		{"post", "Refresh managed Steam shortcuts after install"},
 		{"remove", "Remove unlocked game from AceSLS/SLSsteam"},
 		{"list", "List games currently unlocked in AceSLS/SLSsteam"},
 		{"verify", "Verify install, saves and achievements for an app"},
 		{"config", "View or set API keys and configuration"},
-		{"cloud", "Manage CloudRedirect saves (status/list/auth/sync)"},
+		{"cloud", "Manage CloudRedirect saves, stats, and hook readiness"},
 		{"doctor", "Check hooks and API pipe; --status shows state, --fix repairs"},
 		{"install", "Deploy AceSLS/SLSsteam and CloudRedirect"},
 		{"cheevo", "Generate achievement schemas & stats (powered by SLS-AH by niwia)"},
-		{"drm", "Detect and unpack SteamStub DRM (check/unpack/restore)"},
 		{"report", "Generate a support bundle; --logs prints the sanitized log tail"},
 		{"update", "Check for and install stm binary updates"},
 		{"launch", "Launch Steam via managed universal wrapper"},
@@ -419,6 +418,28 @@ func runCloudSyncCommand(args []string) {
 	}
 }
 
+func showCloudReady() {
+	status := cloudready.ApplyOverride(cloudready.Check())
+	fmt.Println(string(status.Mode))
+}
+
+func runCloudStatsCommand(args []string) {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
+		ui.Fail("Usage: stm cloud stats <on|off>")
+		os.Exit(1)
+	}
+	enabled := args[0] == "on"
+	if err := cloud.SetStatsSync(enabled); err != nil {
+		ui.Fail(fmt.Sprintf("Failed to update CloudRedirect stats sync: %v", err))
+		os.Exit(1)
+	}
+	if enabled {
+		ui.Pass("CloudRedirect achievement and playtime sync enabled. It may add Steam startup latency.")
+		return
+	}
+	ui.Pass("CloudRedirect achievement and playtime sync disabled. Cloud saves remain active.")
+}
+
 func runCloudCommand(args []string) {
 	if len(args) == 0 {
 		showCloudStatus()
@@ -434,12 +455,18 @@ func runCloudCommand(args []string) {
 		runCloudSyncCommand(args[1:])
 	case "login", "auth":
 		runCloudLoginCommand(args[1:])
+	case "ready":
+		showCloudReady()
+	case "stats":
+		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|auth|sync> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|sync|stats|ready> [flags]")
 		fmt.Println("  status              Show provider, auth state, CLI path and app count")
 		fmt.Println("  list                List discovered cloud save entries")
 		fmt.Println("  auth <provider>     Sign in to gdrive or onedrive through the browser")
 		fmt.Println("  sync [AppID|--all]  Sync selected or all cloud saves")
+		fmt.Println("  stats <on|off>      Toggle optional achievement/playtime cloud sync")
+		fmt.Println("  ready               Print offline hook mode for the Steam launcher")
 		fmt.Println("  --account ID        Override discovered CloudRedirect account ID")
 	default:
 		ui.Fail(fmt.Sprintf("Unknown cloud command: %s", args[0]))
@@ -660,9 +687,6 @@ func main() {
 	case "cheevo", "achievements", "achievement":
 		runCheevoCommand(args)
 
-	case "drm", "steamless":
-		runDRMCommand(args)
-
 	case "report", "troubleshoot", "support":
 		runReportCommand(args)
 
@@ -694,87 +718,6 @@ func main() {
 	}
 }
 
-func runDRMCommand(args []string) {
-	ui.Header("SteamStub DRM Manager")
-	if len(args) == 0 {
-		args = []string{"help"}
-	}
-
-	switch args[0] {
-	case "check":
-		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			ui.Fail("Usage: stm drm check <AppID|path>")
-			os.Exit(1)
-		}
-		report, err := drm.Check(args[1])
-		if err != nil {
-			ui.Fail(fmt.Sprintf("DRM check failed: %v", err))
-			os.Exit(1)
-		}
-		label := report.Target
-		if report.AppID > 0 {
-			label = fmt.Sprintf("AppID %d", report.AppID)
-		}
-		ui.Info(fmt.Sprintf("%s: %d executable(s), %d packed", label, len(report.Executables), report.PackedCount))
-		for _, exe := range report.Executables {
-			if exe.Packed {
-				ui.Fail(fmt.Sprintf("  %s — %s", exe.Path, exe.Variant))
-			} else {
-				ui.Pass(fmt.Sprintf("  %s — clean", exe.Path))
-			}
-		}
-	case "unpack":
-		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			ui.Fail("Usage: stm drm unpack <AppID|path>")
-			os.Exit(1)
-		}
-		results, err := drm.Unpack(args[1])
-		if err != nil {
-			ui.Fail(fmt.Sprintf("DRM unpack failed: %v", err))
-			os.Exit(1)
-		}
-		if len(results) == 0 {
-			ui.Info("No SteamStub-packed executables found.")
-			break
-		}
-		for _, result := range results {
-			ui.Pass(fmt.Sprintf("Unpacked %s", result.Path))
-			fmt.Printf("        %sBackup:%s %s\n", ui.Subtext, ui.Reset, result.Backup)
-		}
-		ui.Info("Restart Steam to reload the unpacked executable.")
-	case "restore":
-		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			ui.Fail("Usage: stm drm restore <AppID|path>")
-			os.Exit(1)
-		}
-		results, err := drm.Restore(args[1])
-		if err != nil {
-			ui.Fail(fmt.Sprintf("DRM restore failed: %v", err))
-			os.Exit(1)
-		}
-		if len(results) == 0 {
-			ui.Info("No backups found for this target.")
-			break
-		}
-		for _, result := range results {
-			ui.Pass(fmt.Sprintf("Restored %s", result.Path))
-		}
-	case "help", "-h", "--help":
-		fmt.Println("Usage: stm drm <check|unpack|restore> <AppID|path>")
-		fmt.Println("  check <AppID|path>   Report SteamStub-packed executables")
-		fmt.Println("  unpack <AppID|path>  Back up and unpack packed executables in place")
-		fmt.Println("  restore <AppID|path> Restore original executables from .bak")
-		fmt.Println("")
-		fmt.Println("Steamless CLI is resolved from $STEAMLESS_CLI, ~/.local/share/SLSsteam/steamless-bin, or PATH.")
-	default:
-		ui.Fail(fmt.Sprintf("Unknown drm command: %s", args[0]))
-		fmt.Println("Run 'stm drm help' for usage.")
-		os.Exit(1)
-	}
-
-	ui.Footer()
-}
-
 func runCheevoCommand(args []string) {
 	if len(args) > 0 && (args[0] == "set-key" || args[0] == "key") {
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
@@ -787,7 +730,7 @@ func runCheevoCommand(args []string) {
 			os.Exit(1)
 		}
 		ui.Pass("Steam Web API key saved successfully!")
-		fmt.Printf("     %sKey persisted in ~/.local/share/stm/state.json%s\n\n", ui.Subtext, ui.Reset)
+		fmt.Printf("     %sKey persisted in %s%s\n\n", ui.Subtext, config.GetStateFilePath(), ui.Reset)
 		return
 	}
 
@@ -1016,11 +959,11 @@ func runCompletionCommand(args []string) {
 		fmt.Printf("   %sUsage:%s stm completion <bash|zsh|fish>\n\n", ui.Bold, ui.Reset)
 		fmt.Printf("   %sBash:%s\n", ui.Cyan, ui.Reset)
 		fmt.Printf("     eval \"$(stm completion bash)\"   # Temporary for current session\n")
-		fmt.Printf("     stm completion bash > ~/.local/share/bash-completion/completions/stm\n\n")
+		fmt.Printf("     stm completion bash > \"${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/stm\"\n\n")
 		fmt.Printf("   %sZsh:%s\n", ui.Cyan, ui.Reset)
 		fmt.Printf("     stm completion zsh > ~/.zfunc/_stm\n\n")
 		fmt.Printf("   %sFish:%s\n", ui.Cyan, ui.Reset)
-		fmt.Printf("     stm completion fish > ~/.config/fish/completions/stm.fish\n\n")
+		fmt.Printf("     stm completion fish > \"${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/stm.fish\"\n\n")
 		ui.Footer()
 		return
 	}
@@ -1118,12 +1061,12 @@ func fallbackDLCs(appID int, preferred map[int]string) ([]int, map[int]string) {
 		}
 	}
 	for id, name := range configured {
-		if seen[id] && strings.TrimSpace(names[id]) == "" {
+		if seen[id] && metadata.IsPlaceholderDLCName(id, names[id]) && strings.TrimSpace(name) != "" {
 			names[id] = strings.TrimSpace(name)
 		}
 	}
 	for id, name := range metadata.ResolveDLCNamesFromAppInfo(ids) {
-		if strings.TrimSpace(names[id]) == "" {
+		if seen[id] && metadata.IsPlaceholderDLCName(id, names[id]) {
 			names[id] = strings.TrimSpace(name)
 		}
 	}
@@ -1158,8 +1101,14 @@ func lookupAppMetadata(appID int) (string, []int, map[int]string) {
 	if len(dlcIDs) == 0 {
 		dlcIDs, dlcNames = fallbackDLCs(appID, dlcNames)
 	} else {
+		configured := configuredDLCs(appID)
 		for id, dlcName := range metadata.ResolveDLCNamesFromAppInfo(dlcIDs) {
-			if strings.TrimSpace(dlcNames[id]) == "" {
+			if metadata.IsPlaceholderDLCName(id, dlcNames[id]) {
+				dlcNames[id] = strings.TrimSpace(dlcName)
+			}
+		}
+		for id, dlcName := range configured {
+			if metadata.IsPlaceholderDLCName(id, dlcNames[id]) && strings.TrimSpace(dlcName) != "" {
 				dlcNames[id] = strings.TrimSpace(dlcName)
 			}
 		}
@@ -1445,36 +1394,25 @@ func runPlanCommand(args []string) {
 func runPostCommand(args []string) {
 	appID, ok := parseAppIDArg(args)
 	if !ok {
-		ui.Fail("Usage: stm post <appid> [--drm] [--shortcuts]")
+		ui.Fail("Usage: stm post <appid> [--shortcuts]")
 		os.Exit(1)
 	}
 
-	opts := postinstall.Options{AppID: appID, UnpackDRM: true, RefreshShortcuts: true}
-	flags := args[1:]
-	if len(flags) > 0 {
-		opts.UnpackDRM = false
-		opts.RefreshShortcuts = false
-		for _, flag := range flags {
-			switch flag {
-			case "--drm":
-				opts.UnpackDRM = true
-			case "--shortcuts":
-				opts.RefreshShortcuts = true
-			default:
-				ui.Fail(fmt.Sprintf("Unknown post-install flag: %s", flag))
-				os.Exit(1)
-			}
+	for _, flag := range args[1:] {
+		if flag != "--shortcuts" {
+			ui.Fail(fmt.Sprintf("Unknown post-install flag: %s", flag))
+			os.Exit(1)
 		}
 	}
 
 	ui.Header(fmt.Sprintf("Post-Install Tasks for App %d", appID))
-	result, err := postinstall.Run(opts)
+	result, err := postinstall.Run(postinstall.Options{
+		AppID:            appID,
+		RefreshShortcuts: true,
+	})
 	if result != nil {
 		for _, task := range result.Tasks {
 			ui.Pass(task)
-		}
-		if result.DRMUnpacked > 0 {
-			ui.Row("SteamStub unpacked", fmt.Sprintf("%d executable(s)", result.DRMUnpacked))
 		}
 	}
 	if err != nil {
@@ -1541,6 +1479,9 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 	}
 	for _, id := range translated.ExtraAppIDs {
 		addDLC(id)
+		if name := strings.TrimSpace(translated.ExtraAppNames[id]); seenDLC[id] && name != "" {
+			dlcNames[id] = name
+		}
 	}
 	if info, err := fetchAppDetails(appID); err == nil && info != nil {
 		if appName == "" {
@@ -1550,7 +1491,10 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 			addDLC(id)
 		}
 		for id, name := range info.DLCNames {
-			if seenDLC[id] && strings.TrimSpace(name) != "" {
+			if !seenDLC[id] || strings.TrimSpace(name) == "" {
+				continue
+			}
+			if metadata.IsPlaceholderDLCName(id, dlcNames[id]) {
 				dlcNames[id] = strings.TrimSpace(name)
 			}
 		}
@@ -1821,7 +1765,6 @@ func runAddCommand(args []string) {
 	} else if postInstall && installComplete {
 		result, err := postinstall.Run(postinstall.Options{
 			AppID:            appID,
-			UnpackDRM:        true,
 			RefreshShortcuts: true,
 		})
 		for _, task := range result.Tasks {
