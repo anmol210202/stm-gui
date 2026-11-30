@@ -2,6 +2,18 @@
 
 Notable changes to `stm`, newest first. Patch releases before v3.0.0 are visible in the git tags.
 
+## v3.5.2 — Armada
+
+Adds a standalone POSIX `nuke.sh` full-reset script. It warns and requires `NUKE` before removing SLSsteam, CloudRedirect, Lumen/moon, lua.tools state, configs, tokens, depot keys, local save cache, stm state and snapshots, launchers, PATH edits, completions, and the installed `stm` binary. `--yes` skips the prompt for scripted recovery.
+
+Fresh SLSsteam configs now include every field required by the upstream config loader, so deleting the config directory no longer produces missing-field notifications. Existing configs are backfilled without overwriting user values.
+
+`stm purge` now honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`; stops helper processes; preserves unrelated `Steam.cfg` settings; reports partial failures; refuses unsafe deletion targets; handles symlinks; removes shell PATH and zsh fpath edits and completions; and forwards the `uninstall` alias. Destructive arguments are validated.
+
+Updater fixes: release-tag fallback works alongside the manifest, `STM_NO_SELF_UPDATE=1` also disables explicit updates, manifest and release checks use separate deadlines, invalid versions compare as older, malformed duplicate `SHA256SUMS` entries are skipped, `.bak` symlinks are refused, and notifications no longer show a double `v`. Update-check failures no longer report the installed version as current.
+
+AceSLS and CloudRedirect components are unchanged from v3.5.1. The v3.5.2 binary is published to the `binaries` branch.
+
 ## v3.5.1 — Armada
 
 Replaces the moon-derived CloudRedirect fork with a clean x86-64 build based on the official PR #6 tree. Embedded hook and CLI binaries are rebuilt, pinned by SHA-256 in both manifests, and verified on download; stale remote CloudRedirect entries can no longer override the managed component. Cloud save commands now pass CloudRedirect's config root instead of its `storage/` subdirectory, with a longer timeout for slow provider listings.

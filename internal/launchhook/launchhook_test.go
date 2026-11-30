@@ -17,6 +17,7 @@ import (
 	"stm/internal/cloud"
 	"stm/internal/config"
 	"stm/internal/steam"
+	"stm/internal/updater"
 )
 
 type notificationRecorder struct {
@@ -134,6 +135,11 @@ func TestSendNotification(t *testing.T) {
 }
 
 func TestCheckAndNotifyVersion(t *testing.T) {
+	restoreFetch := updater.SetReleaseTagFetcherForTest(func(*http.Client) (string, error) {
+		return "v1.0.0", nil
+	})
+	defer restoreFetch()
+
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("STEAM_DIR", "")
@@ -144,8 +150,11 @@ func TestCheckAndNotifyVersion(t *testing.T) {
 	recorder := withNotificationRecorder(t)
 
 	CheckAndNotifyVersion("1.4.1", &config.Manifest{LatestSTMVersion: "v2.0.0"})
-	if !recorder.contains("Update available!") {
-		t.Fatalf("expected update notification, got %v", recorder.calls)
+	if !recorder.contains("Update available!") || !recorder.contains("v2.0.0 is out") {
+		t.Fatalf("expected normalized update notification, got %v", recorder.calls)
+	}
+	if recorder.contains("vv") {
+		t.Fatalf("double-v version prefix in notification: %v", recorder.calls)
 	}
 
 	debounceFile := filepath.Join(config.GetSTMDir(), ".last_launch_notify")
@@ -155,8 +164,11 @@ func TestCheckAndNotifyVersion(t *testing.T) {
 	recorder.calls = nil
 
 	CheckAndNotifyVersion("1.4.4", &config.Manifest{LatestSTMVersion: "v1.4.4"})
-	if !recorder.contains("latest and greatest") {
-		t.Fatalf("expected up-to-date notification, got %v", recorder.calls)
+	if !recorder.contains("latest and greatest") || !recorder.contains("v1.4.4 (Active)") {
+		t.Fatalf("expected normalized up-to-date notification, got %v", recorder.calls)
+	}
+	if recorder.contains("vv") {
+		t.Fatalf("double-v version prefix in notification: %v", recorder.calls)
 	}
 	if !recorder.contains("stm cheevo set-key") {
 		t.Fatalf("expected Steam API key reminder, got %v", recorder.calls)

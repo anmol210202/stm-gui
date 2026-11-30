@@ -247,7 +247,9 @@ func TestSLSConfigManagerEnsureStandardSchemaKeys(t *testing.T) {
 		"MaxSchemaTries", "WarnHashMissmatch", "NotifyInit", "API", "Plugins",
 		"SafeMode", "FakeName", "FakeEmail", "FakeWalletBalance", "LogLevels",
 		"DumpClientInterfaces", "ExtendedLogging", "AppIds", "AdditionalApps",
-		"DlcData", "DenuvoGames", "LaunchOptions",
+		"DlcData", "DenuvoGames", "LaunchOptions", "FakeOffline", "DepotBlacklist",
+		"FakeAppIds", "ManifestIds", "AppTokens", "CDKeys", "IdleStatus",
+		"GameTitles", "SubscriptionTimestamps", "SteamIdOverride",
 	}
 	gotKeys := topLevelYAMLKeys(mgr.Serialize())
 	if len(gotKeys) != len(wantKeys) {
@@ -257,6 +259,29 @@ func TestSLSConfigManagerEnsureStandardSchemaKeys(t *testing.T) {
 		if gotKeys[i] != wantKeys[i] {
 			t.Fatalf("unexpected keys: %v", gotKeys)
 		}
+	}
+}
+
+func TestSLSConfigManagerBackfillsOfficialLoaderFields(t *testing.T) {
+	initial := "UseWhitelist: yes\nAppIds:\n- 440\n"
+	mgr := ParseSLSConfig(initial)
+	mgr.EnsureStandardSchema()
+	serialized := mgr.Serialize()
+
+	for _, section := range []string{
+		"FakeOffline", "DepotBlacklist", "FakeAppIds", "ManifestIds",
+		"AppTokens", "CDKeys", "IdleStatus", "GameTitles",
+		"SubscriptionTimestamps", "SteamIdOverride",
+	} {
+		if !strings.Contains(serialized, section+":") {
+			t.Errorf("expected %s to be backfilled: %s", section, serialized)
+		}
+	}
+	if value, ok := mgr.GetMapEntry("IdleStatus", "AppId"); !ok || value != "0" {
+		t.Errorf("unexpected IdleStatus AppId: %q (ok=%v)", value, ok)
+	}
+	if value, ok := mgr.GetMapEntry("IdleStatus", "Title"); !ok || value != `""` {
+		t.Errorf("unexpected IdleStatus Title: %q (ok=%v)", value, ok)
 	}
 }
 

@@ -101,7 +101,7 @@ func TestLauncherScriptDelegatesToOfficialWrappers(t *testing.T) {
 		"try_wrapper \"$SLS_PATH_DIR/steam-native\" \"$@\"",
 		"try_wrapper \"$SLS_PATH_DIR/steam-runtime\" \"$@\"",
 		"_STM_LAUNCHER_ACTIVE",
-		"purge|doctor|fix|install|update|rollback|snapshot|status|cheevo|launch-hook",
+		"purge|uninstall|doctor|fix|install|update|rollback|snapshot|status|cheevo|launch-hook",
 		"stm launch-hook",
 	} {
 		if !strings.Contains(LauncherScript, want) {

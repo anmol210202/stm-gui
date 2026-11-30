@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,30 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestManifestFilesAgreeOnSTMVersion(t *testing.T) {
+	var embedded Manifest
+	data, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &embedded); err != nil {
+		t.Fatalf("invalid embedded manifest: %v", err)
+	}
+
+	var served Manifest
+	data, err = os.ReadFile("../../manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &served); err != nil {
+		t.Fatalf("invalid served manifest: %v", err)
+	}
+
+	if embedded.LatestSTMVersion != served.LatestSTMVersion {
+		t.Fatalf("manifest versions differ: embedded=%q served=%q", embedded.LatestSTMVersion, served.LatestSTMVersion)
+	}
+}
 
 func TestLoadManifest(t *testing.T) {
 	tempHome := t.TempDir()
@@ -171,7 +196,7 @@ func TestFetchLatestManifestOverrideUsesRemoteReleaseVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const remoteJSON = `{"schema_version":"2.0","name":"remote-manifest","updated_at":"2026-11-29","latest_stm_version":"v3.5.1","components":{"slsteam_64":{"version":"20261112130346","upstream":"AceSLS/SLSsteam"}}}`
+	const remoteJSON = `{"schema_version":"2.0","name":"remote-manifest","updated_at":"2026-11-29","latest_stm_version":"v3.5.2","components":{"slsteam_64":{"version":"20261112130346","upstream":"AceSLS/SLSsteam"}}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fail" {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -186,13 +211,13 @@ func TestFetchLatestManifestOverrideUsesRemoteReleaseVersion(t *testing.T) {
 	if m == nil || m.Name != "override-manifest" {
 		t.Fatalf("expected component override to remain active, got %+v", m)
 	}
-	if m.LatestSTMVersion != "v3.5.1" {
+	if m.LatestSTMVersion != "v3.5.2" {
 		t.Fatalf("expected remote release version, got %q", m.LatestSTMVersion)
 	}
 
 	t.Setenv("STM_MANIFEST_URL", server.URL+"/fail")
 	mFallback := FetchLatestManifest()
-	if mFallback == nil || mFallback.LatestSTMVersion != "v3.5.1" {
+	if mFallback == nil || mFallback.LatestSTMVersion != "v3.5.2" {
 		t.Fatalf("expected embedded release version on remote failure, got %+v", mFallback)
 	}
 }

@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	Version = "3.5.1"
+	Version = "3.5.2"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -194,6 +194,25 @@ func runDoctorCommand(args []string) {
 	default:
 		ui.Fail(fmt.Sprintf("Unknown doctor flag: %s", args[0]))
 		fmt.Println("Run 'stm doctor --help' for usage.")
+		os.Exit(1)
+	}
+}
+
+func runPurgeCommand(args []string) {
+	for _, arg := range args {
+		switch arg {
+		case "-h", "--help", "help":
+			fmt.Println("Usage: stm purge")
+			fmt.Println("  Removes stm-managed Steam hooks, configs, and state, restoring stock Steam.")
+			return
+		default:
+			ui.Fail(fmt.Sprintf("Unknown purge argument: %s", arg))
+			os.Exit(1)
+		}
+	}
+
+	if err := purge.DoPurge(); err != nil {
+		ui.Fail(fmt.Sprintf("Purge failed or incomplete: %v", err))
 		os.Exit(1)
 	}
 }
@@ -660,10 +679,7 @@ func main() {
 		launchhook.RunLaunchHook(Version)
 
 	case "purge", "uninstall":
-		if err := purge.DoPurge(); err != nil {
-			ui.Fail(fmt.Sprintf("Purge failed: %v", err))
-			os.Exit(1)
-		}
+		runPurgeCommand(args)
 
 	case "version", "-v", "--version":
 		runVersionCommand(args)

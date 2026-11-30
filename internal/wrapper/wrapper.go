@@ -20,7 +20,7 @@ case "${1:-}" in
     launch)
         shift
         ;;
-    purge|doctor|fix|install|update|rollback|snapshot|status|cheevo|launch-hook)
+    purge|uninstall|doctor|fix|install|update|rollback|snapshot|status|cheevo|launch-hook)
         CMD="$1"
         shift
         if command -v stm >/dev/null 2>&1; then

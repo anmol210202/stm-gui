@@ -411,7 +411,9 @@ func TestConfigureSLSsteamConfig(t *testing.T) {
 		"MaxSchemaTries", "WarnHashMissmatch", "NotifyInit", "API", "Plugins",
 		"SafeMode", "FakeName", "FakeEmail", "FakeWalletBalance", "LogLevels",
 		"DumpClientInterfaces", "ExtendedLogging", "AppIds", "AdditionalApps",
-		"DlcData", "DenuvoGames", "LaunchOptions",
+		"DlcData", "DenuvoGames", "LaunchOptions", "FakeOffline", "DepotBlacklist",
+		"FakeAppIds", "ManifestIds", "AppTokens", "CDKeys", "IdleStatus",
+		"GameTitles", "SubscriptionTimestamps", "SteamIdOverride",
 	}
 	gotKeys := topLevelYAMLKeys(content)
 	if len(gotKeys) != len(wantKeys) {
@@ -440,6 +442,15 @@ func TestConfigureSLSsteamConfig(t *testing.T) {
 	for _, unwanted := range []string{"API: no", "DisableUpdates: no"} {
 		if strings.Contains(content, unwanted) {
 			t.Errorf("found %q in config: %s", unwanted, content)
+		}
+	}
+	for _, section := range []string{
+		"FakeOffline", "DepotBlacklist", "FakeAppIds", "ManifestIds",
+		"AppTokens", "CDKeys", "IdleStatus", "GameTitles",
+		"SubscriptionTimestamps", "SteamIdOverride",
+	} {
+		if !strings.Contains(content, section+":") {
+			t.Errorf("expected %s to be backfilled: %s", section, content)
 		}
 	}
 

@@ -19,7 +19,15 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
+func disablePurgeProcesses(t *testing.T) {
+	t.Helper()
+	old := purgeProcessesFn
+	purgeProcessesFn = func() {}
+	t.Cleanup(func() { purgeProcessesFn = old })
+}
+
 func TestDoPurge(t *testing.T) {
+	disablePurgeProcesses(t)
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("STEAM_DIR", "")
@@ -121,6 +129,118 @@ func TestDoPurge(t *testing.T) {
 	}
 	if _, err := os.Stat(mimeCache); !os.IsNotExist(err) {
 		t.Errorf("Desktop/mimeinfo.cache was not removed during purge")
+	}
+}
+
+func TestDoPurgeUsesXDGPathsAndPreservesUnrelatedConfig(t *testing.T) {
+	disablePurgeProcesses(t)
+	home := t.TempDir()
+	xdgConfig := filepath.Join(home, "xdg-config")
+	xdgData := filepath.Join(home, "xdg-data")
+	xdgState := filepath.Join(home, "xdg-state")
+	t.Setenv("HOME", home)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_STATE_HOME", xdgState)
+	t.Setenv("TMPDIR", xdgState)
+
+	dirs := []string{
+		filepath.Join(xdgConfig, "SLSsteam"),
+		filepath.Join(xdgData, "SLSsteam"),
+		filepath.Join(xdgConfig, "CloudRedirect"),
+		filepath.Join(home, ".config/CloudRedirect"),
+		filepath.Join(xdgData, "CloudRedirect"),
+		filepath.Join(xdgConfig, "stm"),
+		filepath.Join(xdgData, "stm"),
+		filepath.Join(xdgState, "stm"),
+		filepath.Join(xdgState, "slsteam-moon"),
+	}
+	for _, dir := range dirs {
+		writeTestFile(t, filepath.Join(dir, "artifact"), "remove me")
+	}
+
+	files := []string{
+		filepath.Join(xdgState, "SLSsteam.API"),
+		filepath.Join(xdgData, "bash-completion/completions/stm"),
+		filepath.Join(xdgConfig, "fish/completions/stm.fish"),
+		filepath.Join(home, ".zfunc/_stm"),
+		filepath.Join(home, ".zsh/completions/_stm"),
+	}
+	for _, file := range files {
+		writeTestFile(t, file, "remove me")
+	}
+
+	profile := filepath.Join(home, ".bashrc")
+	writeTestFile(t, profile, "# keep me\n# Added by Steam Tool Manager (stm)\nexport PATH=\"$HOME/.local/bin:$PATH\"\n# Added by Steam Tool Manager (stm)\nfpath=(\"$HOME/.zfunc\" $fpath)\n")
+
+	steamCfg := filepath.Join(xdgData, "Steam/Steam.cfg")
+	writeTestFile(t, steamCfg, "BootStrapperInhibitAll=enable\nUnrelatedSetting=preserve\n")
+
+	managedEntry := filepath.Join(xdgData, "applications/steam.desktop")
+	writeTestFile(t, managedEntry, "[Desktop Entry]\nExec=/home/test/.local/bin/steam %U\n# stm managed\n")
+
+	target := filepath.Join(home, "Desktop/keep.txt")
+	writeTestFile(t, target, "do not touch")
+	shortcut := filepath.Join(home, "Desktop/steam.desktop")
+	if err := os.Symlink(target, shortcut); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DoPurge(); err != nil {
+		t.Fatalf("DoPurge failed: %v", err)
+	}
+
+	for _, dir := range dirs {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed during purge", dir)
+		}
+	}
+	for _, file := range files {
+		if _, err := os.Lstat(file); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed during purge", file)
+		}
+	}
+	if _, err := os.Lstat(managedEntry); !os.IsNotExist(err) {
+		t.Error("managed desktop entry was not removed")
+	}
+
+	cfgData, err := os.ReadFile(steamCfg)
+	if err != nil {
+		t.Fatalf("Steam.cfg was removed: %v", err)
+	}
+	if strings.Contains(string(cfgData), "BootStrapperInhibitAll") {
+		t.Errorf("blocking directive survived purge: %q", cfgData)
+	}
+	if !strings.Contains(string(cfgData), "UnrelatedSetting=preserve") {
+		t.Errorf("unrelated Steam.cfg setting was removed: %q", cfgData)
+	}
+
+	profileData, err := os.ReadFile(profile)
+	if err != nil {
+		t.Fatalf("profile was removed: %v", err)
+	}
+	if !strings.Contains(string(profileData), "# keep me") {
+		t.Errorf("unrelated profile content was removed: %q", profileData)
+	}
+	if strings.Contains(string(profileData), "Added by Steam Tool Manager") || strings.Contains(string(profileData), ".local/bin") || strings.Contains(string(profileData), ".zfunc") {
+		t.Errorf("stm profile entries survived purge: %q", profileData)
+	}
+
+	targetData, err := os.ReadFile(target)
+	if err != nil || string(targetData) != "do not touch" {
+		t.Errorf("symlink target was modified: %q, %v", targetData, err)
+	}
+	info, err := os.Lstat(shortcut)
+	if err != nil {
+		t.Fatalf("desktop shortcut was not restored: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Error("desktop shortcut symlink was not replaced")
+	}
+	shortcutData, err := os.ReadFile(shortcut)
+	if err != nil || !strings.Contains(string(shortcutData), "[Desktop Entry]") {
+		t.Errorf("desktop shortcut was not restored: %q, %v", shortcutData, err)
 	}
 }
 

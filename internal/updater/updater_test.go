@@ -87,6 +87,28 @@ func stubManifestFetch(t *testing.T, manifest *config.Manifest) {
 	t.Cleanup(func() { fetchLatestManifest = orig })
 }
 
+func stubReleaseTagFetch(t *testing.T, tag string, err error) {
+	t.Helper()
+
+	orig := fetchLatestReleaseTag
+	fetchLatestReleaseTag = func(*http.Client) (string, error) { return tag, err }
+	t.Cleanup(func() { fetchLatestReleaseTag = orig })
+}
+
+func TestParseSHA256SumsSkipsMalformedMatchingLine(t *testing.T) {
+	payload := testELF("payload")
+	valid := payloadChecksum(payload)
+	data := fmt.Sprintf("not-a-hash  stm-linux-amd64\n%s  stm-linux-amd64\n", valid)
+
+	got, err := parseSHA256Sums([]byte(data), "stm-linux-amd64")
+	if err != nil {
+		t.Fatalf("parseSHA256Sums failed: %v", err)
+	}
+	if got != valid {
+		t.Fatalf("unexpected checksum: got %s, expected %s", got, valid)
+	}
+}
+
 func TestCompareVersions(t *testing.T) {
 	tests := []struct {
 		v1       string
@@ -118,6 +140,10 @@ func TestCompareVersions(t *testing.T) {
 		{"1.2.beta", "1.2.alpha", 1},
 		{"18446744073709551616", "18446744073709551615", 1},
 		{"18446744073709551616", "18446744073709551616", 0},
+		{"", "3.5.1", -1},
+		{"garbage", "3.5.1", -1},
+		{"3.5.1", "", 1},
+		{"", "", 0},
 	}
 
 	for _, tt := range tests {
@@ -129,6 +155,7 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestCheckForUpdateWithManifest(t *testing.T) {
+	stubReleaseTagFetch(t, "v1.0.0", nil)
 	manifest := &config.Manifest{LatestSTMVersion: "v1.2.0"}
 
 	if hasUpdate, newVer := CheckForUpdate("1.1.0", manifest); !hasUpdate || newVer != "v1.2.0" {
@@ -142,6 +169,24 @@ func TestCheckForUpdateWithManifest(t *testing.T) {
 	}
 	if hasUpdate, newVer := CheckForUpdate("v1.2.0-rc.1", manifest); !hasUpdate || newVer != "v1.2.0" {
 		t.Fatalf("expected prerelease to update to final release, got hasUpdate=%v, newVer=%s", hasUpdate, newVer)
+	}
+}
+
+func TestCheckForUpdateUsesLatestOfManifestAndTag(t *testing.T) {
+	stubReleaseTagFetch(t, "v1.3.0", nil)
+	manifest := &config.Manifest{LatestSTMVersion: "v1.2.0"}
+
+	if hasUpdate, newVer := CheckForUpdate("1.1.0", manifest); !hasUpdate || newVer != "v1.3.0" {
+		t.Fatalf("expected newer release tag to win, got hasUpdate=%v, newVer=%s", hasUpdate, newVer)
+	}
+}
+
+func TestCheckForUpdateUsesManifestWhenReleaseCheckFails(t *testing.T) {
+	stubReleaseTagFetch(t, "", errors.New("release endpoint unavailable"))
+	manifest := &config.Manifest{LatestSTMVersion: "v1.2.0"}
+
+	if hasUpdate, newVer := CheckForUpdate("1.1.0", manifest); !hasUpdate || newVer != "v1.2.0" {
+		t.Fatalf("expected manifest fallback, got hasUpdate=%v, newVer=%s", hasUpdate, newVer)
 	}
 }
 
@@ -301,6 +346,29 @@ func TestFetchLatestGitHubReleaseTagFetchError(t *testing.T) {
 
 	if _, err := FetchLatestGitHubReleaseTag(nil); err == nil {
 		t.Fatal("expected an error for an invalid release URL")
+	}
+}
+
+func TestBackupBinaryRejectsSymlink(t *testing.T) {
+	tempDir := t.TempDir()
+	exePath := filepath.Join(tempDir, "stm")
+	if err := os.WriteFile(exePath, testELF("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(tempDir, "target")
+	if err := os.WriteFile(target, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, exePath+".bak"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := backupBinary(exePath); err == nil {
+		t.Fatal("expected backupBinary to reject a symlink backup path")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "keep" {
+		t.Fatalf("symlink target was modified: %q, %v", data, err)
 	}
 }
 
@@ -617,6 +685,7 @@ func TestRunUpdateCommandVersionMessages(t *testing.T) {
 	}
 	stubExecutable(t)
 	stubManifestFetch(t, &config.Manifest{LatestSTMVersion: "v2.0.0"})
+	stubReleaseTagFetch(t, "v1.5.0", nil)
 
 	origDownload := downloadAndApplyUpdate
 	defer func() { downloadAndApplyUpdate = origDownload }()
@@ -640,6 +709,7 @@ func TestRunUpdateCommandVersionMessages(t *testing.T) {
 
 func TestRunUpdateCommandAlreadyCurrent(t *testing.T) {
 	stubManifestFetch(t, &config.Manifest{LatestSTMVersion: "v1.0.0"})
+	stubReleaseTagFetch(t, "v1.0.0", nil)
 
 	out := captureStdout(t, func() {
 		if err := RunUpdateCommand("v1.0.0"); err != nil {
@@ -651,5 +721,23 @@ func TestRunUpdateCommandAlreadyCurrent(t *testing.T) {
 	}
 	if !strings.Contains(out, "stm is already up to date (v1.0.0)") {
 		t.Fatalf("missing normalized up-to-date message: %s", out)
+	}
+}
+
+func TestRunUpdateCommandRespectsNoSelfUpdate(t *testing.T) {
+	t.Setenv("STM_NO_SELF_UPDATE", "1")
+	called := false
+	origDownload := downloadAndApplyUpdate
+	downloadAndApplyUpdate = func(string, string) error {
+		called = true
+		return nil
+	}
+	t.Cleanup(func() { downloadAndApplyUpdate = origDownload })
+
+	if err := RunUpdateCommand("v1.0.0"); err != nil {
+		t.Fatalf("RunUpdateCommand failed: %v", err)
+	}
+	if called {
+		t.Fatal("download was called despite STM_NO_SELF_UPDATE=1")
 	}
 }

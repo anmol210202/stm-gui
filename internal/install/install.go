@@ -727,6 +727,20 @@ AdditionalApps:
 DlcData:
 DenuvoGames:
 LaunchOptions:
+
+# Fields required by the official SLSsteam config loader
+FakeOffline:
+DepotBlacklist:
+FakeAppIds:
+ManifestIds:
+AppTokens:
+CDKeys:
+IdleStatus:
+  AppId: 0
+  Title: ""
+GameTitles:
+SubscriptionTimestamps:
+SteamIdOverride:
 `
 
 func ConfigureSLSsteamConfig(cfgFile string) error {

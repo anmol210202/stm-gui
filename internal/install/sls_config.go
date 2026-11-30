@@ -62,6 +62,16 @@ var standardSectionKeys = []string{
 	"DlcData",
 	"DenuvoGames",
 	"LaunchOptions",
+	"FakeOffline",
+	"DepotBlacklist",
+	"FakeAppIds",
+	"ManifestIds",
+	"AppTokens",
+	"CDKeys",
+	"IdleStatus",
+	"GameTitles",
+	"SubscriptionTimestamps",
+	"SteamIdOverride",
 }
 
 func scalarDefaultFor(key string) (string, bool) {
@@ -448,6 +458,39 @@ func (m *SLSConfigManager) normalizeAdditionalApps() bool {
 	return changed
 }
 
+func (m *SLSConfigManager) ensureMapEntry(section, key, val string) bool {
+	for _, e := range m.elements {
+		if e.typ == elemMapEntry && strings.EqualFold(e.parent, section) && strings.EqualFold(e.key, key) {
+			return false
+		}
+	}
+
+	entry := &yamlElement{
+		typ:    elemMapEntry,
+		raw:    fmt.Sprintf("  %s: %s", key, val),
+		key:    key,
+		val:    val,
+		parent: section,
+	}
+	for i, e := range m.elements {
+		if e.typ == elemMapHeader && strings.EqualFold(e.key, section) {
+			updated := make([]*yamlElement, 0, len(m.elements)+1)
+			updated = append(updated, m.elements[:i+1]...)
+			updated = append(updated, entry)
+			updated = append(updated, m.elements[i+1:]...)
+			m.elements = updated
+			return true
+		}
+	}
+
+	m.elements = append(m.elements,
+		&yamlElement{typ: elemBlank, raw: ""},
+		&yamlElement{typ: elemMapHeader, raw: section + ":", key: section},
+		entry,
+	)
+	return true
+}
+
 // EnsureStandardSchema checks, normalizes, and backfills supported configuration keys.
 func (m *SLSConfigManager) EnsureStandardSchema() (added []string) {
 	m.dropObsoleteKeys()
@@ -487,6 +530,13 @@ func (m *SLSConfigManager) EnsureStandardSchema() (added []string) {
 			})
 			changedSet[section] = true
 		}
+	}
+
+	if m.ensureMapEntry("IdleStatus", "AppId", "0") {
+		changedSet["IdleStatus"] = true
+	}
+	if m.ensureMapEntry("IdleStatus", "Title", `""`) {
+		changedSet["IdleStatus"] = true
 	}
 
 	for _, def := range standardScalarDefaults {

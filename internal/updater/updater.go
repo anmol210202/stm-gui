@@ -42,6 +42,13 @@ var (
 	execBinary             = syscall.Exec
 )
 
+// SetReleaseTagFetcherForTest replaces the release-tag fetcher and returns a restore function.
+func SetReleaseTagFetcherForTest(fetch func(*http.Client) (string, error)) func() {
+	old := fetchLatestReleaseTag
+	fetchLatestReleaseTag = fetch
+	return func() { fetchLatestReleaseTag = old }
+}
+
 func updateURLForArch(arch string) (string, error) {
 	if arch != "amd64" {
 		return "", fmt.Errorf("stm binary updates require an amd64 build, got %s", arch)
@@ -83,10 +90,10 @@ func parseSHA256Sums(data []byte, filename string) (string, error) {
 
 		sum := strings.ToLower(fields[0])
 		if len(sum) != sha256.Size*2 {
-			return "", fmt.Errorf("invalid SHA256 checksum for %s", filename)
+			continue
 		}
 		if _, err := hex.DecodeString(sum); err != nil {
-			return "", fmt.Errorf("invalid SHA256 checksum for %s", filename)
+			continue
 		}
 		return sum, nil
 	}
@@ -188,6 +195,10 @@ func parseVersion(raw string) parsedVersion {
 	return parsed
 }
 
+func validVersion(v parsedVersion) bool {
+	return len(v.core) > 0 && v.core[0].numeric
+}
+
 func compareIdentifier(a, b versionIdentifier) int {
 	if a.numeric && b.numeric {
 		return a.number.Cmp(b.number)
@@ -213,6 +224,16 @@ func coreIdentifier(v parsedVersion, i int) versionIdentifier {
 func CompareVersions(v1, v2 string) int {
 	a := parseVersion(v1)
 	b := parseVersion(v2)
+
+	if !validVersion(a) {
+		if !validVersion(b) {
+			return 0
+		}
+		return -1
+	}
+	if !validVersion(b) {
+		return 1
+	}
 
 	coreLen := len(a.core)
 	if len(b.core) > coreLen {
@@ -348,22 +369,25 @@ func checkForUpdate(ctx context.Context, currentVersion string, manifest *config
 		return false, "", err
 	}
 
-	if manifest != nil && manifest.LatestSTMVersion != "" {
-		if CompareVersions(manifest.LatestSTMVersion, currentVersion) > 0 {
-			return true, manifest.LatestSTMVersion, nil
-		}
-		return false, "", nil
+	var manifestVersion string
+	if manifest != nil {
+		manifestVersion = strings.TrimSpace(manifest.LatestSTMVersion)
 	}
 
-	tag, err := fetchLatestReleaseTag(clientForUpdateCheck(ctx))
-	if err != nil {
-		return false, "", err
+	tag, tagErr := fetchLatestReleaseTag(clientForUpdateCheck(ctx))
+	if tagErr != nil && manifestVersion == "" {
+		return false, "", tagErr
 	}
-	if tag == "" {
+	if tag == "" && manifestVersion == "" {
 		return false, "", errors.New("release check returned an empty tag")
 	}
-	if CompareVersions(tag, currentVersion) > 0 {
-		return true, tag, nil
+
+	latest := manifestVersion
+	if tag != "" && CompareVersions(tag, latest) > 0 {
+		latest = tag
+	}
+	if CompareVersions(latest, currentVersion) > 0 {
+		return true, latest, nil
 	}
 	return false, "", nil
 }
@@ -386,12 +410,16 @@ func fetchManifestWithContext(ctx context.Context) *config.Manifest {
 	}
 }
 
-// CheckForUpdate determines whether a newer version of stm is available.
-func CheckForUpdate(currentVersion string, manifest *config.Manifest) (bool, string) {
+// CheckForUpdateDetailed determines whether a newer version of stm is available and returns check errors.
+func CheckForUpdateDetailed(currentVersion string, manifest *config.Manifest) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), releaseCheckTimeout)
 	defer cancel()
+	return checkForUpdate(ctx, currentVersion, manifest)
+}
 
-	hasUpdate, newVer, err := checkForUpdate(ctx, currentVersion, manifest)
+// CheckForUpdate determines whether a newer version of stm is available.
+func CheckForUpdate(currentVersion string, manifest *config.Manifest) (bool, string) {
+	hasUpdate, newVer, err := CheckForUpdateDetailed(currentVersion, manifest)
 	if err != nil {
 		ui.Warn(fmt.Sprintf("Update check failed: %v", err))
 	}
@@ -426,27 +454,32 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	defer in.Close()
+
+	out, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+"-*")
 	if err != nil {
-		_ = in.Close()
 		return err
 	}
+	tmpPath := out.Name()
+	defer os.Remove(tmpPath)
+
 	if err := out.Chmod(mode); err != nil {
 		_ = out.Close()
-		_ = in.Close()
 		return err
 	}
-
 	_, copyErr := io.Copy(out, in)
-	outErr := out.Close()
-	inErr := in.Close()
 	if copyErr != nil {
+		_ = out.Close()
 		return copyErr
 	}
-	if outErr != nil {
-		return outErr
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
 	}
-	return inErr
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, dst)
 }
 
 func backupBinary(exePath string) (string, error) {
@@ -459,6 +492,13 @@ func backupBinary(exePath string) (string, error) {
 	}
 
 	backupPath := exePath + ".bak"
+	if current, err := os.Lstat(backupPath); err == nil {
+		if current.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing to overwrite symlink backup path %s", backupPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("failed to inspect backup path %s: %w", backupPath, err)
+	}
 	if err := copyFile(exePath, backupPath, info.Mode().Perm()); err != nil {
 		return "", fmt.Errorf("failed to back up %s: %w", exePath, err)
 	}
@@ -553,6 +593,9 @@ func DownloadAndApplyUpdate(downloadURL string, exePath string) error {
 	if err := tmpFile.Chmod(0755); err != nil {
 		return closeTempWithError(tmpFile, fmt.Errorf("failed to set update permissions: %w", err))
 	}
+	if err := tmpFile.Sync(); err != nil {
+		return closeTempWithError(tmpFile, fmt.Errorf("failed to sync temporary binary: %w", err))
+	}
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("failed to close temporary binary: %w", err)
 	}
@@ -579,6 +622,11 @@ func displayVersion(v string) string {
 		return v
 	}
 	return "v" + v
+}
+
+// DisplayVersion normalizes a version string for user-facing output.
+func DisplayVersion(v string) string {
+	return displayVersion(v)
 }
 
 func withEnvValue(env []string, key, value string) []string {
@@ -635,10 +683,12 @@ func AutoUpdateIfAvailable(currentVersion string, manifest *config.Manifest) (bo
 
 	downloadURL, err := updateURLForArch(runtime.GOARCH)
 	if err != nil {
+		ui.Warn(fmt.Sprintf("Auto-update skipped: %v", err))
 		return false, err
 	}
 	exePath, err := resolveCurrentExecutable()
 	if err != nil {
+		ui.Warn(fmt.Sprintf("Auto-update skipped: %v", err))
 		return false, err
 	}
 
@@ -662,11 +712,18 @@ func AutoUpdateIfAvailable(currentVersion string, manifest *config.Manifest) (bo
 func RunUpdateCommand(currentVersion string) error {
 	ui.Header("Steam Tool Manager Updater")
 
-	ctx, cancel := context.WithTimeout(context.Background(), manifestFetchTimeout)
-	defer cancel()
+	if os.Getenv("STM_NO_SELF_UPDATE") == "1" {
+		ui.Info("Self-update disabled by STM_NO_SELF_UPDATE=1")
+		return nil
+	}
 
-	manifest := fetchManifestWithContext(ctx)
-	hasUpdate, newVer, err := checkForUpdate(ctx, currentVersion, manifest)
+	manifestCtx, cancelManifest := context.WithTimeout(context.Background(), manifestFetchTimeout)
+	manifest := fetchManifestWithContext(manifestCtx)
+	cancelManifest()
+
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), releaseCheckTimeout)
+	defer cancelCheck()
+	hasUpdate, newVer, err := checkForUpdate(checkCtx, currentVersion, manifest)
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Update check failed: %v", err))
 		return err
@@ -681,10 +738,12 @@ func RunUpdateCommand(currentVersion string) error {
 
 	downloadURL, err := updateURLForArch(runtime.GOARCH)
 	if err != nil {
+		ui.Fail(err.Error())
 		return err
 	}
 	exePath, err := resolveCurrentExecutable()
 	if err != nil {
+		ui.Fail(err.Error())
 		return err
 	}
 

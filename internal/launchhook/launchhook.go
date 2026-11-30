@@ -111,15 +111,20 @@ func CheckAndNotifyVersion(currentVersion string, customManifest ...*config.Mani
 		manifest = config.FetchLatestManifest()
 	}
 
-	hasUpdate, latestTag := updater.CheckForUpdate(currentVersion, manifest)
+	hasUpdate, latestTag, updateErr := updater.CheckForUpdateDetailed(currentVersion, manifest)
 
-	if hasUpdate && latestTag != "" {
+	switch {
+	case updateErr != nil:
 		SendNotification("Steam Tool Manager",
-			fmt.Sprintf("Update available! v%s is out.\nRun 'stm update' in terminal to apply.", latestTag),
+			"Update check failed; skipping version notification.",
+			6)
+	case hasUpdate && latestTag != "":
+		SendNotification("Steam Tool Manager",
+			fmt.Sprintf("Update available! %s is out.\nRun 'stm update' in terminal to apply.", updater.DisplayVersion(latestTag)),
 			8)
-	} else {
+	default:
 		SendNotification("Steam Tool Manager",
-			fmt.Sprintf("v%s (Active)\nYou are on the latest and greatest stm!", currentVersion),
+			fmt.Sprintf("%s (Active)\nYou are on the latest and greatest stm!", updater.DisplayVersion(currentVersion)),
 			5)
 	}
 
