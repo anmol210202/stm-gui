@@ -243,9 +243,11 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 
 	mgr := install.ParseSLSConfig(string(content))
+	catalog := metadata.ResolveDepotCatalog(opts.AppID)
+	resetSourceDepotBlacklist(&opts, mgr, catalog)
 	applyBlacklistedDepots(&opts, mgr)
 	if opts.SelectionAuthoritative {
-		pruneUnselectedContent(&opts, mgr)
+		pruneUnselectedContent(&opts, mgr, catalog)
 	}
 	mgr.EnsureStandardSchema()
 	mgr.SetScalar("API", "yes")
@@ -1214,6 +1216,17 @@ func filterBlacklistedDepots(opts *HandoffOptions) {
 	}
 }
 
+func resetSourceDepotBlacklist(opts *HandoffOptions, mgr *install.SLSConfigManager, catalog []metadata.AppDepot) {
+	if strings.TrimSpace(opts.ImportSource) == "" {
+		return
+	}
+	for _, depot := range catalog {
+		if depot.ID > 0 {
+			mgr.RemoveAppID("DepotBlacklist", depot.ID)
+		}
+	}
+}
+
 func applyBlacklistedDepots(opts *HandoffOptions, mgr *install.SLSConfigManager) {
 	for _, depotID := range opts.BlacklistedDepots {
 		if depotID <= 0 {
@@ -1226,8 +1239,7 @@ func applyBlacklistedDepots(opts *HandoffOptions, mgr *install.SLSConfigManager)
 	}
 }
 
-func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager) {
-	catalog := metadata.ResolveDepotCatalog(opts.AppID)
+func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager, catalog []metadata.AppDepot) {
 	if !opts.PreserveUnlistedDLCs {
 		selectedDLCs := make(map[int]bool, len(opts.DLCAppIDs))
 		for _, id := range opts.DLCAppIDs {

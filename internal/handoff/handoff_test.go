@@ -1537,3 +1537,28 @@ func TestBlacklistedDepotsAreFilteredAndApplied(t *testing.T) {
 		t.Fatal("blacklisted depot key remained in config")
 	}
 }
+
+func TestResetSourceDepotBlacklistClearsCatalogEntries(t *testing.T) {
+	mgr := install.ParseSLSConfig("")
+	mgr.AddAppID("DepotBlacklist", 2050652)
+	mgr.AddAppID("DepotBlacklist", 999999)
+	catalog := []metadata.AppDepot{{ID: 2050652}, {ID: 2050651}}
+
+	opts := HandoffOptions{ImportSource: "game.lua"}
+	resetSourceDepotBlacklist(&opts, mgr, catalog)
+
+	ids := mgr.GetAppIDs("DepotBlacklist")
+	if containsAppID(ids, 2050652) {
+		t.Fatalf("stale source blacklist entry was not cleared: %v", ids)
+	}
+	if !containsAppID(ids, 999999) {
+		t.Fatalf("unrelated blacklist entry was removed: %v", ids)
+	}
+
+	mgr.AddAppID("DepotBlacklist", 2050652)
+	opts.ImportSource = ""
+	resetSourceDepotBlacklist(&opts, mgr, catalog)
+	if !containsAppID(mgr.GetAppIDs("DepotBlacklist"), 2050652) {
+		t.Fatal("blacklist was cleared without an import source")
+	}
+}

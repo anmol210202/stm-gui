@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	Version = "3.6.17"
+	Version = "3.6.21"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -1440,6 +1440,30 @@ func truncateText(value string, max int) string {
 	return value[:max-1] + "…"
 }
 
+func warnLargeBaseDepots(appID int, catalog []metadata.AppDepot, selected map[int]bool) {
+	large := make([]metadata.AppDepot, 0, 2)
+	for _, depot := range catalog {
+		if depot.Role != "base" || depot.Blacklisted {
+			continue
+		}
+		if selected != nil && !selected[depot.ID] {
+			continue
+		}
+		if depot.Size > 10*1024*1024*1024 {
+			large = append(large, depot)
+		}
+	}
+	if len(large) < 2 {
+		return
+	}
+	sort.Slice(large, func(i, j int) bool { return large[i].Size > large[j].Size })
+	ui.Warn(fmt.Sprintf("Multiple large base depots detected for AppID %d:", appID))
+	for _, depot := range large {
+		fmt.Printf("     %s- depot %d: %s%s\n", ui.Subtext, depot.ID, formatBytes(depot.Size), ui.Reset)
+	}
+	ui.Info("The CLI applies every detected variant. Use 'stm tui', open the game, press [D], select one base depot, then install from there.")
+}
+
 func formatBytes(value int64) string {
 	if value <= 0 {
 		return "0 B"
@@ -1800,6 +1824,7 @@ func runAddCommand(args []string) {
 	if len(dlcs) > 0 {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
 	}
+	warnLargeBaseDepots(appID, metadata.ResolveDepotCatalog(appID), opts.SelectedDepots)
 	res, err := handoff.PerformHandoff(opts)
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Handoff failed for AppID %d: %v", appID, err))

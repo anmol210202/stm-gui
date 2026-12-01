@@ -635,3 +635,38 @@ setManifestid(2109300, "5618180671040197314", 10657209584)
 		t.Fatal("unmatched manifest should not be imported")
 	}
 }
+
+func TestWarnLargeBaseDepots(t *testing.T) {
+	large := int64(20 << 30)
+	out := captureOutput(func() {
+		warnLargeBaseDepots(123, []metadata.AppDepot{
+			{ID: 111, Role: "base", Size: large},
+			{ID: 112, Role: "base", Size: large},
+		}, nil)
+	})
+	for _, want := range []string{"Multiple large base depots", "depot 111", "depot 112", "stm tui"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in warning output: %s", want, out)
+		}
+	}
+
+	out = captureOutput(func() {
+		warnLargeBaseDepots(123, []metadata.AppDepot{
+			{ID: 111, Role: "base", Size: large},
+			{ID: 112, Role: "base", Size: large, Blacklisted: true},
+		}, nil)
+	})
+	if strings.Contains(out, "Multiple large base depots") {
+		t.Fatalf("blacklisted depot should not trigger the warning: %s", out)
+	}
+
+	out = captureOutput(func() {
+		warnLargeBaseDepots(123, []metadata.AppDepot{
+			{ID: 111, Role: "base", Size: large},
+			{ID: 112, Role: "base", Size: large},
+		}, map[int]bool{111: true, 112: false})
+	})
+	if strings.Contains(out, "Multiple large base depots") {
+		t.Fatalf("unselected depot should not trigger the warning: %s", out)
+	}
+}

@@ -163,7 +163,7 @@ The TUI has five tabs:
 
 * `↑`/`↓` — move the DLC cursor.
 * `Space` — toggle the highlighted DLC.
-* `Shift+Space` or `A` — toggle all DLCs.
+* `A` — toggle all DLCs.
 * `D` — open Depot Selection.
 * `o` — open the app’s SteamDB package list.
 * `Enter` or `i` — add and install in Steam.
@@ -179,13 +179,15 @@ Metadata comes from Steam’s local `appinfo.vdf`, then from a Lua-derived catal
 
 * `↑`/`↓` — move the depot cursor.
 * `Space` — toggle the highlighted depot.
-* `Shift+Space` or `A` — toggle all selectable depots.
+* `A` — toggle all selectable depots.
 * `o` — open the highlighted depot on SteamDB; in the DLC view, open the app’s package list.
 * Shared/runtime depots stay selected and cannot be removed.
 * `D` or `Esc` — return to details.
 * The selected-size line updates as you toggle.
 
-Use this when a Lua file lists multiple base or DLC depot variants. Deselecting a depot also adds it to SLSsteam's `DepotBlacklist`, so Steam does not request it and fail on a missing key; reselecting it removes the blacklist entry. Files already downloaded remain until Steam removes or verifies them.
+Use this when a Lua file lists multiple base or DLC depot variants. Deselecting a depot also adds it to SLSsteam's `DepotBlacklist`, so Steam does not request it and fail on a missing key; reselecting it removes the blacklist entry. Re-importing a Lua or zip source for the same app clears that app's old source-derived blacklist entries first, so switching from Hubcap to Luie does not keep stale exclusions. Files already downloaded remain until Steam removes or verifies them.
+
+`stm add` warns when it detects more than one large base depot (over 10 GiB) and points to the TUI selector. It does not choose a regional or edition variant automatically.
 
 **Cloud Saves**
 

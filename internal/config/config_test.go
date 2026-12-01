@@ -196,7 +196,7 @@ func TestFetchLatestManifestOverrideUsesRemoteReleaseVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const remoteJSON = `{"schema_version":"2.0","name":"remote-manifest","updated_at":"2026-11-29","latest_stm_version":"v3.6.17","components":{"slsteam_64":{"version":"20261112130346","upstream":"AceSLS/SLSsteam"}}}`
+	const remoteJSON = `{"schema_version":"2.0","name":"remote-manifest","updated_at":"2026-11-29","latest_stm_version":"v3.6.21","components":{"slsteam_64":{"version":"20261112130346","upstream":"AceSLS/SLSsteam"}}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fail" {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -211,13 +211,13 @@ func TestFetchLatestManifestOverrideUsesRemoteReleaseVersion(t *testing.T) {
 	if m == nil || m.Name != "override-manifest" {
 		t.Fatalf("expected component override to remain active, got %+v", m)
 	}
-	if m.LatestSTMVersion != "v3.6.17" {
+	if m.LatestSTMVersion != "v3.6.21" {
 		t.Fatalf("expected remote release version, got %q", m.LatestSTMVersion)
 	}
 
 	t.Setenv("STM_MANIFEST_URL", server.URL+"/fail")
 	mFallback := FetchLatestManifest()
-	if mFallback == nil || mFallback.LatestSTMVersion != "v3.6.17" {
+	if mFallback == nil || mFallback.LatestSTMVersion != "v3.6.21" {
 		t.Fatalf("expected embedded release version on remote failure, got %+v", mFallback)
 	}
 }

@@ -2,6 +2,22 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.21
+
+Capital `A` is now the single toggle-all shortcut for both DLCs and depots. Removed the non-working `Shift+Space` binding and all HUD references to it, so the footer and detail views advertise only `[A] All`.
+
+## v3.6.20
+
+`stm add` now warns when it detects more than one large base depot (over 10 GiB) and prints their IDs and sizes. It points to the TUI depot selector instead of silently applying every regional or edition variant. Blacklisted and unselected depots are ignored by the warning.
+
+## v3.6.19
+
+Re-importing a Lua or zip source for an app now clears that app's old source-derived `DepotBlacklist` entries before applying the new source. Switching from a Hubcap import to a Luie/lua.tools import no longer keeps stale depot exclusions. TUI selection still manages blacklist entries directly.
+
+## v3.6.18
+
+Fixed blacklisted depots that Hubcap omits from its Lua depot list, such as Resident Evil 4's BIOHAZARD variants. Those IDs are now carried into the depot catalog as blacklisted entries, so the TUI excludes them by default and the CLI filters them even when appinfo still lists them as base content.
+
 ## v3.6.17
 
 Hubcap zip imports now read the Lua header's blacklisted depot list. Those depots are marked excluded by default in the TUI, blocked from toggle-all, and written to SLSsteam's `DepotBlacklist`; CLI imports filter them from keys, pins, and manifest seeding. This prevents Steam from requesting build variants that Hubcap did not ship and rejecting the manifest with HTTP 401.

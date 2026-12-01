@@ -122,6 +122,17 @@ func luaDepots(file *luafile.File) []AppDepot {
 			Blacklisted: blacklisted[depot.ID],
 		})
 	}
+	seen := make(map[int]bool, len(depots))
+	for _, depot := range depots {
+		seen[depot.ID] = true
+	}
+	for id := range blacklisted {
+		if id <= 0 || id == file.AppID || seen[id] {
+			continue
+		}
+		depots = append(depots, AppDepot{ID: id, Role: "unknown", Blacklisted: true})
+	}
+	sort.Slice(depots, func(i, j int) bool { return depots[i].ID < depots[j].ID })
 	return depots
 }
 

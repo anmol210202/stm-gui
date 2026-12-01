@@ -366,3 +366,43 @@ func writeHubcapLua(t *testing.T, path, content string, mod time.Time) {
 		t.Fatal(err)
 	}
 }
+
+func TestResolveLuaDepotsIncludesBlacklistedIDs(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+
+	key := strings.Repeat("a", 64)
+	content := `-- 2050650's Lua and Manifest Created by Hubcap Manifest
+-- Blacklisted Depots: 1
+--   Depot 2050652: Blacklisted
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `")
+setManifestid(2050651, "1", 100)
+`
+	cacheDir := filepath.Join(state, "stm", "cache", "luatools")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "2050650.lua"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	depots := ResolveLuaDepots(2050650)
+	if len(depots) != 2 {
+		t.Fatalf("expected normal and blacklisted depots, got %+v", depots)
+	}
+	byID := make(map[int]AppDepot)
+	for _, depot := range depots {
+		byID[depot.ID] = depot
+	}
+	if byID[2050651].Blacklisted {
+		t.Fatalf("normal depot marked blacklisted: %+v", byID[2050651])
+	}
+	if got := byID[2050652]; !got.Blacklisted {
+		t.Fatalf("expected blacklisted depot entry, got %+v", got)
+	}
+}

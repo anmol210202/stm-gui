@@ -1498,7 +1498,7 @@ setManifestid(2050651, "1", 61570727500)
 }
 
 func TestWrapHelpWrapsToWidth(t *testing.T) {
-	text := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Details   [Space] Toggle   [Shift+Space/A] All   [o] SteamDB   [q] Quit"
+	text := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Details   [Space] Toggle   [A] All   [o] SteamDB   [q] Quit"
 	wrapped := wrapHelp(text, 40)
 	lines := strings.Split(wrapped, "\n")
 	if len(lines) < 2 {
@@ -1620,5 +1620,20 @@ setManifestid(2050652, "2", 200)
 	m.toggleAllDepots()
 	if m.selectedDepots[2050652] {
 		t.Fatalf("toggle-all selected a blacklisted depot: %+v", m.selectedDepots)
+	}
+}
+
+func TestDepotToggleAllUsesCapitalA(t *testing.T) {
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{AppID: 1}
+	m.inDetailsView = true
+	m.inDepotView = true
+	m.depotCatalog = []metadata.AppDepot{{ID: 10, Role: "base"}}
+	m.selectedDepots = map[int]bool{10: true}
+
+	next, _ := m.Update(runeKey('A'))
+	m = next.(model)
+	if m.selectedDepots[10] {
+		t.Fatalf("capital A did not toggle all depots: %+v", m.selectedDepots)
 	}
 }

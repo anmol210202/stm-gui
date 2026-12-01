@@ -2114,7 +2114,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
-		case "shift+space", "A":
+		case "A":
 			if m.inDetailsView && m.activeDetails != nil {
 				if m.inDepotView {
 					m.toggleAllDepots()
@@ -2526,7 +2526,7 @@ func (m model) detailsContent() string {
 				selectedCount++
 			}
 		}
-		b.WriteString(fmt.Sprintf("DLCs (%d/%d selected) [Space] toggle  [Shift+Space/A] all:\n", selectedCount, len(info.DLCAppIDs)))
+		b.WriteString(fmt.Sprintf("DLCs (%d/%d selected) [Space] toggle  [A] all:\n", selectedCount, len(info.DLCAppIDs)))
 
 		visible := min(m.listHeight(), 6)
 		cursor := clampIndex(m.detailsDLCIdx, len(info.DLCAppIDs))
@@ -2597,7 +2597,7 @@ func (m model) depotContent() string {
 		}
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(
-		fmt.Sprintf("Selected size: %s   [Space] toggle  [Shift+Space/A] all  [Esc] back", formatSize(selectedSize))) + "\n\n")
+		fmt.Sprintf("Selected size: %s   [Space] toggle  [A] all  [Esc] back", formatSize(selectedSize))) + "\n\n")
 
 	visible := m.listHeight()
 	cursor := clampIndex(m.depotCursor, len(rows))
@@ -2906,9 +2906,9 @@ func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [q] Quit"
 	switch {
 	case m.inDepotView:
-		keys = "[↑/↓] Depots   [Space] Toggle   [Shift+Space/A] All   [o] SteamDB   [D/Esc] Back   [q] Quit"
+		keys = "[↑/↓] Depots   [Space] Toggle   [A] All   [o] SteamDB   [D/Esc] Back   [q] Quit"
 	case m.inDetailsView:
-		keys = "[↑/↓] DLCs   [Space] Toggle   [Shift+Space/A] All"
+		keys = "[↑/↓] DLCs   [Space] Toggle   [A] All"
 		if len(m.depotCatalog) > 0 {
 			keys += "   [D] Depots"
 		}
