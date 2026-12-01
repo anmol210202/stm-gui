@@ -9,7 +9,7 @@ Steam Tool Manager (`stm`)
   <a href="https://github.com/AceSLS/SLSsteam"><img src="https://img.shields.io/badge/SLSsteam-AceSLS-89b4fa?style=for-the-badge&logo=github" alt="SLSsteam: AceSLS"/></a>
   <a href="https://gitlab.com/stmproject/stm/-/releases"><img src="https://img.shields.io/gitlab/v/release/stmproject/stm?style=for-the-badge&color=89b4fa&logo=gitlab" alt="Release"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge&color=cba6f7" alt="License: AGPL-3.0"/></a>
-  <a href="https://golang.org"><img src="https://img.shields.io/badge/Go-1.24+-00ADD8?style=for-the-badge&logo=go" alt="Go 1.24+"/></a>
+  <a href="https://golang.org"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=for-the-badge&logo=go" alt="Go 1.27+"/></a>
   <a href="https://www.linux.org/"><img src="https://img.shields.io/badge/Linux%20x86--64-a6e3a1?style=for-the-badge&logo=linux" alt="Linux x86-64"/></a>
 </p>
 

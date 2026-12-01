@@ -1221,3 +1221,157 @@ func TestTUIBudgetBypassToggle(t *testing.T) {
 		t.Fatalf("unexpected toggle status: %q", updated.statusMsg)
 	}
 }
+
+func TestTUISearchShowsNamesWithoutPrice(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	m.searchPending = true
+	m.searchSeq = 1
+	next, _ := m.Update(searchDoneMsg{
+		seq: 1,
+		items: []metadata.SearchItem{
+			{AppID: 620, Name: "Portal 2", Price: "$9.99"},
+			{AppID: 440, Price: "Free"},
+		},
+	})
+	m = next.(model)
+
+	view := m.View()
+	if strings.Contains(view, "Price") || strings.Contains(view, "$9.99") {
+		t.Fatalf("search view should not render price, got:\n%s", view)
+	}
+	for _, want := range []string{"AppID", "Name", "Portal 2", "Steam App 440"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected search view to contain %q, got:\n%s", want, view)
+		}
+	}
+}
+
+func TestTUIDetailsShowsDLCNames(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{
+		AppID:     620,
+		Name:      "Portal 2",
+		DLCAppIDs: []int{621, 622},
+		DLCNames:  map[int]string{621: "Portal 2 - DLC One"},
+	}
+	m.inDetailsView = true
+	m.selectedDLCs = map[int]bool{621: true, 622: true}
+
+	view := m.View()
+	if !strings.Contains(view, "Portal 2 - DLC One") {
+		t.Fatalf("expected details view to show DLC name, got:\n%s", view)
+	}
+	if !strings.Contains(view, "AppID 622") {
+		t.Fatalf("expected unnamed DLC to fall back to AppID, got:\n%s", view)
+	}
+}
+
+func TestTUIFooterOnlyOffersRemoveInLibrary(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	if !strings.Contains(m.View(), "[d] Remove") {
+		t.Fatal("expected library footer to offer remove")
+	}
+
+	m.activeTab = tabSearch
+	m.searchInput.Blur()
+	if strings.Contains(m.View(), "[d] Remove") {
+		t.Fatal("search footer should not offer remove")
+	}
+	if !strings.Contains(m.View(), "[Esc] Edit Query") {
+		t.Fatal("expected search footer to describe editing the query")
+	}
+
+	m.activeTab = tabStatus
+	if strings.Contains(m.View(), "[d] Remove") {
+		t.Fatal("status footer should not offer remove")
+	}
+}
+
+func TestTUILibraryCountUsesItemLabel(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.installedApps = []int{620}
+	m.installedNames = map[int]string{620: "Portal 2"}
+	if !strings.Contains(m.View(), "Unlocked Content (1 item)") {
+		t.Fatalf("expected singular item count, got:\n%s", m.View())
+	}
+
+	m.installedApps = []int{620, 440}
+	if !strings.Contains(m.View(), "Unlocked Content (2 items)") {
+		t.Fatalf("expected plural item count, got:\n%s", m.View())
+	}
+}
+
+func TestTUICloudScanUpdatesCachedStatus(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabCloud
+	m.cloudStatus = &cloud.CloudStatus{
+		Provider:      "gdrive",
+		Authenticated: true,
+		CLIInstalled:  true,
+		ScanState:     "scanning",
+		Apps:          []cloud.CloudApp{{AccountID: "999", AppID: 200900, Name: "Portal 2"}},
+	}
+	m.cloudScanPending = true
+
+	next, _ := m.Update(cloudScanDoneMsg{result: &cloud.CloudScanResult{
+		Provider:  "gdrive",
+		AccountID: "999",
+		Apps: []cloud.CloudApp{
+			{AccountID: "999", AppID: 200900, Name: "Portal 2"},
+			{AccountID: "999", AppID: 570940, Name: "Dark Souls"},
+		},
+		ScannedAt: "2026-12-01T12:00:00Z",
+	}})
+	updated := next.(model)
+
+	if updated.cloudScanPending {
+		t.Fatal("expected cloud scan pending flag to clear")
+	}
+	if updated.cloudStatus == nil || updated.cloudStatus.ScanState != "fresh" {
+		t.Fatalf("expected fresh scan state, got %+v", updated.cloudStatus)
+	}
+	if len(updated.cloudStatus.Apps) != 2 {
+		t.Fatalf("expected 2 cloud apps, got %+v", updated.cloudStatus.Apps)
+	}
+	if !strings.Contains(updated.statusMsg, "Cloud scan updated") {
+		t.Fatalf("unexpected status message: %q", updated.statusMsg)
+	}
+}
+
+func TestTUICloudScanFailureKeepsCachedApps(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabCloud
+	m.cloudStatus = &cloud.CloudStatus{
+		Provider:  "gdrive",
+		ScanState: "cached",
+		Apps:      []cloud.CloudApp{{AccountID: "999", AppID: 200900, Name: "Portal 2"}},
+		ScannedAt: "2026-12-01T12:00:00Z",
+	}
+	m.cloudScanPending = true
+
+	next, _ := m.Update(cloudScanDoneMsg{err: fmt.Errorf("scan timed out")})
+	updated := next.(model)
+
+	if updated.cloudScanPending {
+		t.Fatal("expected cloud scan pending flag to clear")
+	}
+	if len(updated.cloudStatus.Apps) != 1 {
+		t.Fatalf("expected cached app to remain, got %+v", updated.cloudStatus.Apps)
+	}
+	if updated.cloudStatus.ScanState != "error" {
+		t.Fatalf("expected error scan state, got %q", updated.cloudStatus.ScanState)
+	}
+}

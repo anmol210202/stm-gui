@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	Version = "3.6.0"
+	Version = "3.6.2"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -216,8 +216,97 @@ func runPurgeCommand(args []string) {
 	}
 }
 
-func showCloudStatus() {
+type cloudViewOptions struct {
+	wait    bool
+	noScan  bool
+	timeout time.Duration
+}
+
+func parseCloudViewArgs(args []string) (cloudViewOptions, error) {
+	opts := cloudViewOptions{}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--wait", "--refresh":
+			opts.wait = true
+		case "--no-scan":
+			opts.noScan = true
+		case "--timeout":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("--timeout requires a duration")
+			}
+			i++
+			value, err := time.ParseDuration(args[i])
+			if err != nil || value <= 0 {
+				return opts, fmt.Errorf("invalid --timeout duration %q", args[i])
+			}
+			opts.timeout = value
+		default:
+			return opts, fmt.Errorf("unknown cloud option %q", args[i])
+		}
+	}
+	return opts, nil
+}
+
+func scanCloudApps(timeout time.Duration) (*cloud.CloudScanResult, error) {
+	if timeout > 0 {
+		return cloud.ScanCloudAppsWithTimeout(timeout)
+	}
+	return cloud.ScanCloudApps()
+}
+
+func cloudScanIsStale(status *cloud.CloudStatus) bool {
+	if status == nil || status.ScannedAt == "" {
+		return true
+	}
+	scanned, err := time.Parse(time.RFC3339, status.ScannedAt)
+	if err != nil {
+		return true
+	}
+	return time.Since(scanned) > 10*time.Minute
+}
+
+var startBackgroundCloudScan = func() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "cloud", "scan")
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+func prepareCloudView(args []string) (*cloud.CloudStatus, cloudViewOptions, error) {
+	opts, err := parseCloudViewArgs(args)
+	if err != nil {
+		return nil, opts, err
+	}
 	status, err := cloud.GetCloudStatus()
+	if err != nil {
+		return nil, opts, err
+	}
+	if opts.wait {
+		if _, err := scanCloudApps(opts.timeout); err != nil && err != cloud.ErrScanInProgress {
+			ui.Warn(fmt.Sprintf("Remote cloud scan failed: %v", err))
+		}
+		fresh, err := cloud.GetCloudStatus()
+		return fresh, opts, err
+	}
+	if !opts.noScan && status.Authenticated && cloudScanIsStale(status) {
+		if err := startBackgroundCloudScan(); err == nil {
+			status.ScanState = "scanning"
+			ui.Info("Remote cloud scan started in background.")
+		}
+	}
+	return status, opts, nil
+}
+
+func showCloudStatus(args ...string) {
+	status, opts, err := prepareCloudView(args)
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Failed to inspect cloud saves: %v", err))
 		os.Exit(1)
@@ -228,9 +317,13 @@ func showCloudStatus() {
 	if status.Authenticated {
 		authValue = ui.Green + "YES" + ui.Reset
 	}
-	ui.Row("Provider", status.Provider)
+	ui.Row("Remote Provider", status.Provider)
 	ui.Row("Authenticated", authValue)
 	ui.Row("Cloud Apps", strconv.Itoa(len(status.Apps)))
+	ui.Row("Remote Scan", status.ScanState)
+	if status.ScannedAt != "" {
+		ui.Row("Last Scanned", status.ScannedAt)
+	}
 	ui.Row("Storage Root", status.StorageRoot)
 	ui.Row("CLI Path", status.CLIPath)
 	ui.Row("CLI Installed", strconv.FormatBool(status.CLIInstalled))
@@ -240,25 +333,42 @@ func showCloudStatus() {
 		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
 	} else if !status.Authenticated {
 		ui.Warn("Cloud provider is not authenticated; cloud saves are unavailable.")
+	} else if status.ScanState == "scanning" {
+		ui.Info("Remote scan is running in the background; showing cached data.")
+	} else if status.ScanState == "missing" {
+		switch {
+		case opts.noScan:
+			ui.Info("No cached remote scan yet. Run 'stm cloud status --wait' to refresh.")
+		case opts.wait:
+			ui.Info("Remote scan did not complete; no cached apps are available.")
+		default:
+			ui.Info("No cached remote scan yet. Run 'stm cloud status --wait' to refresh.")
+		}
 	}
 	ui.Footer()
 	fmt.Println()
 }
 
-func showCloudApps() {
-	status, err := cloud.GetCloudStatus()
+func showCloudApps(args ...string) {
+	status, _, err := prepareCloudView(args)
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Failed to list cloud saves: %v", err))
 		os.Exit(1)
 	}
 
 	ui.Header("Cloud Saves Library")
-	ui.Row("Provider", status.Provider)
+	ui.Row("Remote Provider", status.Provider)
 	ui.Row("Authenticated", strconv.FormatBool(status.Authenticated))
+	ui.Row("Remote Scan", status.ScanState)
+	if status.ScannedAt != "" {
+		ui.Row("Last Scanned", status.ScannedAt)
+	}
 	if !status.CLIInstalled {
 		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
 	} else if !status.Authenticated {
 		ui.Warn("Cloud provider is not authenticated; run 'stm cloud auth <gdrive|onedrive>'.")
+	} else if status.ScanState == "scanning" {
+		ui.Info("Remote scan is running in the background; showing cached data.")
 	} else if len(status.Apps) == 0 {
 		ui.Info("No cloud save entries found for the current provider.")
 	} else {
@@ -418,9 +528,34 @@ func runCloudSyncCommand(args []string) {
 	}
 }
 
-func showCloudReady() {
+func showCloudReady(args ...string) {
 	status := cloudready.ApplyOverride(cloudready.Check())
+	if len(args) > 0 && (args[0] == "--verbose" || args[0] == "-v") {
+		fmt.Printf("%s: %s\n", status.Mode, status.Reason)
+		return
+	}
 	fmt.Println(string(status.Mode))
+}
+
+func runCloudScanCommand(args []string) {
+	opts, err := parseCloudViewArgs(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if opts.wait || opts.noScan {
+		fmt.Fprintln(os.Stderr, "cloud scan does not accept --wait or --no-scan")
+		os.Exit(1)
+	}
+	result, err := scanCloudApps(opts.timeout)
+	if err == cloud.ErrScanInProgress {
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cloud scan failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Cloud scan complete: %d app(s)\n", len(result.Apps))
 }
 
 func runCloudStatsCommand(args []string) {
@@ -448,26 +583,29 @@ func runCloudCommand(args []string) {
 
 	switch args[0] {
 	case "status", "check":
-		showCloudStatus()
+		showCloudStatus(args[1:]...)
 	case "list", "ls", "apps":
-		showCloudApps()
+		showCloudApps(args[1:]...)
 	case "sync", "pull":
 		runCloudSyncCommand(args[1:])
 	case "login", "auth":
 		runCloudLoginCommand(args[1:])
 	case "ready":
-		showCloudReady()
+		showCloudReady(args[1:]...)
+	case "scan":
+		runCloudScanCommand(args[1:])
 	case "stats":
 		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
 		fmt.Println("Usage: stm cloud <status|list|auth|sync|stats|ready> [flags]")
-		fmt.Println("  status              Show provider, auth state, CLI path and app count")
-		fmt.Println("  list                List discovered cloud save entries")
-		fmt.Println("  auth <provider>     Sign in to gdrive or onedrive through the browser")
-		fmt.Println("  sync [AppID|--all]  Sync selected or all cloud saves")
-		fmt.Println("  stats <on|off>      Toggle optional achievement/playtime cloud sync")
-		fmt.Println("  ready               Print offline hook mode for the Steam launcher")
-		fmt.Println("  --account ID        Override discovered CloudRedirect account ID")
+		fmt.Println("  status [--wait|--no-scan]  Show provider, auth state, CLI path and app count")
+		fmt.Println("  list [--wait|--no-scan]    List discovered cloud save entries")
+		fmt.Println("  auth <provider>            Sign in to gdrive or onedrive through the browser")
+		fmt.Println("  sync [AppID|--all]         Sync selected or all cloud saves")
+		fmt.Println("  stats <on|off>             Toggle optional achievement/playtime cloud sync")
+		fmt.Println("  ready [-v|--verbose]       Print offline hook mode with a reason")
+		fmt.Println("  --timeout <duration>       Bound the remote scan (default 60s)")
+		fmt.Println("  --account ID               Override discovered CloudRedirect account ID")
 	default:
 		ui.Fail(fmt.Sprintf("Unknown cloud command: %s", args[0]))
 		fmt.Println("Run 'stm cloud help' for usage.")

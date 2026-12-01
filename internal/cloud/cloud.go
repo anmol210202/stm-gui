@@ -20,6 +20,13 @@ import (
 // one-minute ceiling made routine syncs fail on slower networks.
 const longCommandTimeout = 180 * time.Second
 
+const (
+	defaultScanTimeout = 60 * time.Second
+	minScanTimeout     = 10 * time.Second
+	maxScanTimeout     = 10 * time.Minute
+	scanTimeoutEnv     = "STM_CLOUD_SCAN_TIMEOUT"
+)
+
 const statsDefaultsMarker = "stm_stats_defaults_v1"
 
 // CloudConfig represents CloudRedirect's config.json configuration.
@@ -55,7 +62,27 @@ type CloudStatus struct {
 	CLIInstalled  bool       `json:"cli_installed"`
 	Apps          []CloudApp `json:"apps"`
 	LastChecked   string     `json:"last_checked"`
+	ScanState     string     `json:"scan_state,omitempty"`
+	ScannedAt     string     `json:"scanned_at,omitempty"`
+	ScanError     string     `json:"scan_error,omitempty"`
 }
+
+// CloudScanResult is a completed remote app scan.
+type CloudScanResult struct {
+	Provider  string
+	AccountID string
+	Apps      []CloudApp
+	ScannedAt string
+}
+
+type cloudScanCache struct {
+	Provider  string     `json:"provider"`
+	AccountID string     `json:"account_id,omitempty"`
+	Apps      []CloudApp `json:"apps"`
+	ScannedAt string     `json:"scanned_at"`
+}
+
+var ErrScanInProgress = fmt.Errorf("cloud scan already in progress")
 
 // SyncResult holds the result of a cloud save synchronization.
 type SyncResult struct {
@@ -351,6 +378,149 @@ func ParseLastJSON(output string) string {
 	return last
 }
 
+func scanCachePath() string {
+	return filepath.Join(paths.DataHome(), "stm", "cloud-scan.json")
+}
+
+func scanLockPath() string {
+	return filepath.Join(paths.DataHome(), "stm", "cloud-scan.lock")
+}
+
+// CloudScanTimeout returns the bounded timeout used for remote app scans.
+func CloudScanTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(scanTimeoutEnv))
+	if raw != "" {
+		if value, err := time.ParseDuration(raw); err == nil {
+			if value < minScanTimeout {
+				return minScanTimeout
+			}
+			if value > maxScanTimeout {
+				return maxScanTimeout
+			}
+			return value
+		}
+	}
+	return defaultScanTimeout
+}
+
+func loadCloudScanCache(provider string) *cloudScanCache {
+	data, err := os.ReadFile(scanCachePath())
+	if err != nil {
+		return nil
+	}
+	var cache cloudScanCache
+	if err := json.Unmarshal(data, &cache); err != nil {
+		return nil
+	}
+	if cache.Provider != provider {
+		return nil
+	}
+	return &cache
+}
+
+func saveCloudScanCache(cache *cloudScanCache) error {
+	path := scanCachePath()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cache, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "cloud-scan-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func acquireScanLock() (func(), bool) {
+	lock := scanLockPath()
+	if err := os.MkdirAll(filepath.Dir(lock), 0755); err != nil {
+		return nil, false
+	}
+	open := func() (*os.File, error) {
+		return os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	}
+	f, err := open()
+	if err != nil {
+		staleAfter := CloudScanTimeout() * 2
+		if staleAfter < 2*time.Minute {
+			staleAfter = 2 * time.Minute
+		}
+		if info, statErr := os.Stat(lock); statErr == nil && time.Since(info.ModTime()) > staleAfter {
+			_ = os.Remove(lock)
+			f, err = open()
+		}
+	}
+	if err != nil {
+		return nil, false
+	}
+	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+	_ = f.Close()
+	return func() { _ = os.Remove(lock) }, true
+}
+
+// ScanCloudApps performs a remote scan and updates the persistent cache.
+func ScanCloudApps() (*CloudScanResult, error) {
+	return ScanCloudAppsWithTimeout(CloudScanTimeout())
+}
+
+// ScanCloudAppsWithTimeout performs a remote scan with an explicit timeout.
+func ScanCloudAppsWithTimeout(timeout time.Duration) (*CloudScanResult, error) {
+	cfg, err := GetCloudConfig()
+	if err != nil {
+		return nil, err
+	}
+	provider := CloudSyncProvider(cfg)
+	if provider == "" {
+		return nil, fmt.Errorf("no remote cloud provider configured")
+	}
+	release, ok := acquireScanLock()
+	if !ok {
+		return nil, ErrScanInProgress
+	}
+	defer release()
+
+	apps, accountID, err := ListCloudAppsWithTimeout(provider, timeout)
+	if err != nil {
+		return nil, err
+	}
+	result := &CloudScanResult{
+		Provider:  provider,
+		AccountID: accountID,
+		Apps:      apps,
+		ScannedAt: time.Now().Format(time.RFC3339),
+	}
+	if err := saveCloudScanCache(&cloudScanCache{
+		Provider:  result.Provider,
+		AccountID: result.AccountID,
+		Apps:      result.Apps,
+		ScannedAt: result.ScannedAt,
+	}); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // GetAuthStatus checks authentication state for a given provider.
 func GetAuthStatus(provider string) (bool, string, error) {
 	cli := ResolveCLIPath()
@@ -381,12 +551,17 @@ func GetAuthStatus(provider string) (bool, string, error) {
 
 // ListCloudApps scans the cloud provider for backed-up applications.
 func ListCloudApps(provider string) ([]CloudApp, string, error) {
+	return ListCloudAppsWithTimeout(provider, CloudScanTimeout())
+}
+
+// ListCloudAppsWithTimeout scans the cloud provider with an explicit timeout.
+func ListCloudAppsWithTimeout(provider string, timeout time.Duration) ([]CloudApp, string, error) {
 	cli := ResolveCLIPath()
 	if _, err := os.Stat(cli); os.IsNotExist(err) {
 		return nil, "", fmt.Errorf("cloud_redirect_cli not found")
 	}
 
-	out, err := runCLI(statusCommandTimeout, cli, "scan-all", provider)
+	out, err := runCLI(timeout, cli, "scan-all", provider)
 	rawJSON := ParseLastJSON(string(out))
 	if rawJSON == "" {
 		if err != nil {
@@ -456,6 +631,7 @@ func GetCloudStatus() (*CloudStatus, error) {
 		CLIPath:      cli,
 		CLIInstalled: cliInstalled,
 		LastChecked:  time.Now().Format("2006-01-02 15:04:05"),
+		ScanState:    "unavailable",
 	}
 
 	if !cliInstalled {
@@ -469,9 +645,13 @@ func GetCloudStatus() (*CloudStatus, error) {
 		return status, nil
 	}
 
-	apps, accountID, _ := ListCloudApps(provider)
-	status.Apps = apps
-	status.AccountID = accountID
+	status.ScanState = "missing"
+	if cache := loadCloudScanCache(provider); cache != nil {
+		status.Apps = cache.Apps
+		status.AccountID = cache.AccountID
+		status.ScannedAt = cache.ScannedAt
+		status.ScanState = "cached"
+	}
 
 	return status, nil
 }

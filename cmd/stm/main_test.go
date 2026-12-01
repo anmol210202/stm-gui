@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"stm/internal/appstate"
+	"stm/internal/cloud"
 	"stm/internal/config"
 	"stm/internal/handoff"
 	"stm/internal/install"
@@ -510,5 +512,34 @@ func TestLookupAppMetadataFallsBackWhenStoreHasNoDLCs(t *testing.T) {
 	}
 	if names[621] != "Cached DLC" || names[622] != "App 622" {
 		t.Fatalf("unexpected DLC names: %+v", names)
+	}
+}
+
+func TestParseCloudViewArgs(t *testing.T) {
+	opts, err := parseCloudViewArgs([]string{"--wait", "--timeout", "90s"})
+	if err != nil || !opts.wait || opts.timeout != 90*time.Second {
+		t.Fatalf("unexpected options: %+v err=%v", opts, err)
+	}
+	opts, err = parseCloudViewArgs([]string{"--no-scan"})
+	if err != nil || !opts.noScan {
+		t.Fatalf("unexpected options: %+v err=%v", opts, err)
+	}
+	if _, err := parseCloudViewArgs([]string{"--timeout"}); err == nil {
+		t.Fatal("expected missing timeout error")
+	}
+	if _, err := parseCloudViewArgs([]string{"--unknown"}); err == nil {
+		t.Fatal("expected unknown option error")
+	}
+}
+
+func TestCloudScanIsStale(t *testing.T) {
+	if !cloudScanIsStale(nil) {
+		t.Fatal("nil status should be stale")
+	}
+	if cloudScanIsStale(&cloud.CloudStatus{ScannedAt: time.Now().Format(time.RFC3339)}) {
+		t.Fatal("recent scan should not be stale")
+	}
+	if !cloudScanIsStale(&cloud.CloudStatus{ScannedAt: time.Now().Add(-11 * time.Minute).Format(time.RFC3339)}) {
+		t.Fatal("old scan should be stale")
 	}
 }

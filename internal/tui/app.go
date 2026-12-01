@@ -56,6 +56,12 @@ const (
 
 const fixedPanelHeight = 24
 
+const (
+	listAppIDWidth   = 10
+	listNameWidth    = 32
+	listNameMaxRunes = 30
+)
+
 type model struct {
 	activeTab tabIndex
 	version   string
@@ -99,6 +105,7 @@ type model struct {
 	cloudStatus       *cloud.CloudStatus
 	selectedCloudIdx  int
 	cloudScrollOffset int
+	cloudScanPending  bool
 
 	// Settings & Key Cache
 	hubcapKey                string
@@ -149,6 +156,11 @@ type refreshDoneMsg struct {
 
 type cloudStatusDoneMsg struct {
 	status *cloud.CloudStatus
+	err    error
+}
+
+type cloudScanDoneMsg struct {
+	result *cloud.CloudScanResult
 	err    error
 }
 
@@ -329,7 +341,7 @@ func (m model) listHeight() int {
 }
 
 func (m model) cloudViewportHeight() int {
-	return 11 + m.listHeight()
+	return 13 + m.listHeight()
 }
 
 func (m model) contentWidth(fallback int) int {
@@ -387,6 +399,40 @@ func maskSecret(value string) string {
 		return value
 	}
 	return string(runes[:4]) + "..." + string(runes[len(runes)-4:])
+}
+
+func displayAppName(name string, appID int) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Sprintf("Steam App %d", appID)
+	}
+	return name
+}
+
+func itemCountLabel(count int) string {
+	if count == 1 {
+		return "item"
+	}
+	return "items"
+}
+
+func (m model) listSeparatorWidth() int {
+	if m.width > 0 {
+		return max(20, min(65, m.width-8))
+	}
+	return 65
+}
+
+func listTableHeader(withStatus bool, width int) string {
+	if width <= 0 {
+		width = 65
+	}
+	header := fmt.Sprintf("  %-*s %-*s", listAppIDWidth, "AppID", listNameWidth, "Name")
+	if withStatus {
+		header += " Status"
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(header) + "\n" +
+		"  " + lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", width)) + "\n"
 }
 
 func luaToolsSessionValue() string {
@@ -667,8 +713,8 @@ func (m *model) syncViewports() {
 
 	listHeight := m.listHeight()
 	m.libraryViewport.Width = width
-	m.libraryViewport.Height = listHeight + 3
-	m.libraryViewport.SetContent(fixedLines(m.libraryListContent(), listHeight+3))
+	m.libraryViewport.Height = listHeight + 4
+	m.libraryViewport.SetContent(fixedLines(m.libraryListContent(), listHeight+4))
 
 	m.searchViewport.Width = width
 	m.searchViewport.Height = listHeight + 5
@@ -856,6 +902,13 @@ func refreshCloudCmd() tea.Cmd {
 	return func() tea.Msg {
 		status, err := cloud.GetCloudStatus()
 		return cloudStatusDoneMsg{status: status, err: err}
+	}
+}
+
+func scanCloudCmd() tea.Cmd {
+	return func() tea.Msg {
+		result, err := cloud.ScanCloudApps()
+		return cloudScanDoneMsg{result: result, err: err}
 	}
 }
 
@@ -1115,9 +1168,50 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selectedCloudIdx = 0
 		}
 		m.cloudScrollOffset = 0
-		if m.cloudStatus != nil && len(m.cloudStatus.Apps) == 0 {
+		if m.cloudStatus != nil && m.cloudStatus.ScanState == "cached" && len(m.cloudStatus.Apps) == 0 {
 			m.statusMsg = "No cloud save entries found"
 		}
+		if m.activeTab == tabCloud && m.cloudStatus != nil && m.cloudStatus.CLIInstalled && m.cloudStatus.Authenticated && !m.cloudScanPending {
+			m.cloudScanPending = true
+			m.cloudStatus.ScanState = "scanning"
+			cmds = append(cmds, scanCloudCmd())
+		}
+
+	case cloudScanDoneMsg:
+		m.cloudScanPending = false
+		if msg.err == cloud.ErrScanInProgress {
+			if m.cloudStatus != nil && m.cloudStatus.ScanState == "scanning" {
+				if len(m.cloudStatus.Apps) > 0 {
+					m.cloudStatus.ScanState = "cached"
+				} else {
+					m.cloudStatus.ScanState = "missing"
+				}
+			}
+			break
+		}
+		if msg.err != nil {
+			if m.cloudStatus != nil {
+				m.cloudStatus.ScanState = "error"
+				m.cloudStatus.ScanError = msg.err.Error()
+			}
+			m.statusMsg = fmt.Sprintf("Cloud scan failed: %v", msg.err)
+			break
+		}
+		if msg.result == nil {
+			break
+		}
+		if m.cloudStatus == nil {
+			m.cloudStatus = &cloud.CloudStatus{}
+		}
+		m.cloudStatus.Apps = msg.result.Apps
+		m.cloudStatus.AccountID = msg.result.AccountID
+		m.cloudStatus.ScannedAt = msg.result.ScannedAt
+		m.cloudStatus.ScanState = "fresh"
+		m.cloudStatus.ScanError = ""
+		if m.selectedCloudIdx < 0 || m.selectedCloudIdx >= len(m.cloudStatus.Apps) {
+			m.selectedCloudIdx = 0
+		}
+		m.statusMsg = fmt.Sprintf("✓ Cloud scan updated: %d app(s)", len(msg.result.Apps))
 
 	case cloudSyncDoneMsg:
 		m.loading = false
@@ -1863,10 +1957,10 @@ func (m model) libraryListContent() string {
 
 	if len(filtered) == 0 {
 		if len(m.installedApps) == 0 {
-			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No games currently registered in SLSsteam.") + "\n")
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No items currently registered in SLSsteam.") + "\n")
 			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorNeonCyan).Render("Press [2] to search and add games to your library!") + "\n")
 		} else {
-			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No games match your search query.") + "\n")
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No items match your search query.") + "\n")
 			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorNeonCyan).Render("Press [Esc] to clear the filter.") + "\n")
 		}
 		for i := 0; i < maxVisible; i++ {
@@ -1874,6 +1968,8 @@ func (m model) libraryListContent() string {
 		}
 		return b.String()
 	}
+
+	b.WriteString(listTableHeader(true, m.listSeparatorWidth()))
 
 	end := scrollOffset + maxVisible
 	if end > len(filtered) {
@@ -1894,13 +1990,9 @@ func (m model) libraryListContent() string {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 			style = StyleSelectedRow
 		}
-		name := m.installedNames[appID]
-		if name == "" {
-			name = fmt.Sprintf("Steam App %d", appID)
-		}
-		name = truncateRunes(name, 30)
+		name := truncateRunes(displayAppName(m.installedNames[appID], appID), listNameMaxRunes)
 		badges := m.libraryBadges(appID)
-		b.WriteString(style.Render(fmt.Sprintf("%s%-10d %-32s %s", prefix, appID, name, badges)) + "\n")
+		b.WriteString(style.Render(fmt.Sprintf("%s%-*d %-*s %s", prefix, listAppIDWidth, appID, listNameWidth, name, badges)) + "\n")
 	}
 
 	for i := end - scrollOffset; i < maxVisible; i++ {
@@ -1925,7 +2017,7 @@ func (m model) renderLibraryView() string {
 	filtered := m.filteredLibraryApps()
 	total := len(m.installedApps)
 
-	countStr := fmt.Sprintf("%d games", total)
+	countStr := fmt.Sprintf("%d %s", total, itemCountLabel(total))
 	if len(filtered) != total {
 		countStr = fmt.Sprintf("%d matched / %d total", len(filtered), total)
 	}
@@ -1977,16 +2069,7 @@ func (m model) searchListContent() string {
 		return b.String()
 	}
 
-	sepWidth := 65
-	if m.width > 0 {
-		sepWidth = max(20, min(65, m.width-8))
-	}
-	b.WriteString(fmt.Sprintf("  %-8s %-45s %s\n",
-		lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("AppID"),
-		lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("Title"),
-		lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("Price"),
-	))
-	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", sepWidth)) + "\n")
+	b.WriteString(listTableHeader(false, m.listSeparatorWidth()))
 
 	selIdx, scrollOffset := m.searchSelectionWindow()
 	end := scrollOffset + maxVisible
@@ -2007,7 +2090,8 @@ func (m model) searchListContent() string {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 			style = StyleSelectedRow
 		}
-		row := fmt.Sprintf("%s%-8d %-45s %s", prefix, item.AppID, truncateRunes(item.Name, 42), item.Price)
+		name := truncateRunes(displayAppName(item.Name, item.AppID), listNameMaxRunes)
+		row := fmt.Sprintf("%s%-*d %-*s", prefix, listAppIDWidth, item.AppID, listNameWidth, name)
 		b.WriteString(style.Render(row) + "\n")
 	}
 
@@ -2043,8 +2127,15 @@ func (m model) detailsContent() string {
 	}
 
 	var b strings.Builder
-	title := lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("✦ " + info.Name)
-	appInfo := fmt.Sprintf("AppID: %d  │  Type: %s  │  Release: %s", info.AppID, info.Type, info.ReleaseDate)
+	title := lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("✦ " + displayAppName(info.Name, info.AppID))
+	meta := []string{fmt.Sprintf("AppID: %d", info.AppID)}
+	if infoType := strings.TrimSpace(info.Type); infoType != "" {
+		meta = append(meta, "Type: "+infoType)
+	}
+	if release := strings.TrimSpace(info.ReleaseDate); release != "" {
+		meta = append(meta, "Release: "+release)
+	}
+	appInfo := strings.Join(meta, "  │  ")
 
 	b.WriteString(title + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(appInfo) + "\n")
@@ -2076,7 +2167,12 @@ func (m model) detailsContent() string {
 			if m.selectedDLCs[dlcID] {
 				box = lipgloss.NewStyle().Foreground(ColorNeonGreen).Bold(true).Render("[✓]")
 			}
-			b.WriteString(fmt.Sprintf("  %s AppID %d\n", box, dlcID))
+			name := strings.TrimSpace(info.DLCNames[dlcID])
+			if name == "" || name == fmt.Sprintf("App %d", dlcID) {
+				b.WriteString(fmt.Sprintf("  %s AppID %d\n", box, dlcID))
+				continue
+			}
+			b.WriteString(fmt.Sprintf("  %s AppID %-8d %s\n", box, dlcID, truncateRunes(name, 38)))
 		}
 		remaining := len(info.DLCAppIDs) - end
 		if remaining > 0 {
@@ -2139,18 +2235,24 @@ func (m model) cloudListContent() string {
 		cliBadge = StyleBadgeSuccess.Render("INSTALLED")
 	}
 
-	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Provider:"), st.Provider))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Remote Provider:"), st.Provider))
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Authentication:"), authBadge))
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("CloudRedirect CLI:"), cliBadge))
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Storage Root:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.StorageRoot)))
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Account ID:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.AccountID)))
-	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Checked:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.LastChecked)))
+	lastChecked := st.LastChecked
+	if st.ScanState != "" {
+		lastChecked += "  (" + st.ScanState + ")"
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Checked:"), lipgloss.NewStyle().Foreground(ColorText).Render(lastChecked)))
 
 	b.WriteString(fmt.Sprintf("  %s (%d total):\n\n", lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("✦ Cloud Apps"), len(st.Apps)))
 	if len(st.Apps) == 0 {
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("No cloud save entries found for the current provider.") + "\n")
 		return b.String()
 	}
+
+	b.WriteString(listTableHeader(false, m.listSeparatorWidth()))
 
 	selIdx, scrollOffset := m.cloudSelectionWindow()
 	visible := m.listHeight()
@@ -2168,7 +2270,8 @@ func (m model) cloudListContent() string {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 			style = StyleSelectedRow
 		}
-		b.WriteString(style.Render(fmt.Sprintf("%s%-10d %s", prefix, app.AppID, app.Name)) + "\n")
+		name := truncateRunes(displayAppName(app.Name, app.AppID), listNameMaxRunes)
+		b.WriteString(style.Render(fmt.Sprintf("%s%-*d %-*s", prefix, listAppIDWidth, app.AppID, listNameWidth, name)) + "\n")
 	}
 	remaining := len(st.Apps) - end
 	if remaining > 0 {
@@ -2331,18 +2434,27 @@ func (m model) renderSettingsView() string {
 }
 
 func (m model) renderFooter() string {
-	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [d] Remove   [q] Quit"
-	if m.inDetailsView {
+	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [q] Quit"
+	switch {
+	case m.inDetailsView:
 		keys = "[↑/↓] Scroll DLCs   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Space] DLCs   [Esc] Back   [q] Quit"
-	} else if m.activeTab == tabLibrary {
+	case m.activeTab == tabLibrary:
 		if m.libSearchInput.Focused() {
 			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"
 		} else {
 			keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [/] Filter   [o] Sort   [Enter] Details   [v] Verify   [R] Repair   [p] Post   [g] Achievements   [d] Remove   [q] Quit"
 		}
-	} else if m.activeTab == tabCloud {
+	case m.activeTab == tabSearch:
+		if m.searchInput.Focused() {
+			keys = "[Enter] Search   [Esc] Leave Input   [Tab] Switch Tabs"
+		} else {
+			keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Details   [Esc] Edit Query   [r] Refresh   [q] Quit"
+		}
+	case m.activeTab == tabStatus:
+		keys = "[Tab] Switch Tabs   [r] Refresh   [q] Quit"
+	case m.activeTab == tabCloud:
 		keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter/s] Sync   [r] Refresh   [q] Quit"
-	} else if m.activeTab == tabSettings {
+	case m.activeTab == tabSettings:
 		if m.inputtingKey != "" {
 			keys = "[Enter] Save   [Esc] Cancel"
 		} else {

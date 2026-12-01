@@ -153,11 +153,18 @@ for dir in \
     "$CONFIG_HOME/stm" \
     "$DATA_HOME/stm" \
     "$STATE_HOME/stm" \
+    "$HOME/.config/stm" \
+    "$HOME/.local/share/stm" \
+    "$HOME/.local/state/stm" \
     "$HOME/.local/state/slsteam-moon" \
     "$CONFIG_HOME/SLSsteam" \
     "$DATA_HOME/SLSsteam" \
     "$CONFIG_HOME/CloudRedirect" \
-    "$DATA_HOME/CloudRedirect"
+    "$DATA_HOME/CloudRedirect" \
+    "$HOME/.config/SLSsteam" \
+    "$HOME/.local/share/SLSsteam" \
+    "$HOME/.config/CloudRedirect" \
+    "$HOME/.local/share/CloudRedirect"
 do
     remove_path "$dir"
 done
@@ -208,11 +215,13 @@ remove_file "$dropin"
 rmdir -- "${dropin%/*}" 2>/dev/null || true
 
 say "Removing shell PATH edits and completions..."
-for profile in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.xprofile" "$ZDOT_DIR/.zshrc"; do
+for profile in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.xprofile" "$HOME/.zshrc" "$ZDOT_DIR/.zshrc"; do
     strip_stm_path "$profile"
 done
 remove_file "$DATA_HOME/bash-completion/completions/stm"
+remove_file "$HOME/.local/share/bash-completion/completions/stm"
 remove_file "$CONFIG_HOME/fish/completions/stm.fish"
+remove_file "$HOME/.config/fish/completions/stm.fish"
 remove_file "$HOME/.zfunc/_stm"
 remove_file "$HOME/.zsh/completions/_stm"
 

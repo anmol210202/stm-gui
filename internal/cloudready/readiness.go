@@ -87,7 +87,11 @@ func Check() Status {
 	status.CloudSyncReady = cloud.CloudSyncAvailable()
 
 	if cloud.IsLocalProvider(cfg.Provider) {
-		status.Reason = "CloudRedirect is using the local save cache; background sync handles the remote provider"
+		if status.CloudSyncReady {
+			status.Reason = "local-first: saves are served locally and queued uploads use the remote provider"
+		} else {
+			status.Reason = "local-only: no authenticated remote provider"
+		}
 		return status
 	}
 
@@ -153,7 +157,7 @@ func Notification(status Status) (string, string) {
 		return "CloudRedirect hook skipped", status.Reason
 	case LocalOnly:
 		if status.CloudSyncReady {
-			return "CloudRedirect running in local-only mode", "Saves are served from disk immediately and uploaded in the background. Startup latency is unchanged."
+			return "CloudRedirect running in local-first mode", "Saves are served from disk immediately and uploaded in the background. Startup latency is unchanged."
 		}
 		return "CloudRedirect running in local-only mode", status.Reason + ". Sign in with 'stm cloud auth <provider>' to enable cloud sync."
 	default:

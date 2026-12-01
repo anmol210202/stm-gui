@@ -316,8 +316,24 @@ func TestGetCloudStatusAndSyncAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCloudStatus failed: %v", err)
 	}
-	if !status.CLIInstalled || !status.Authenticated || len(status.Apps) != 1 {
-		t.Fatalf("unexpected status: %+v", status)
+	if !status.CLIInstalled || !status.Authenticated || len(status.Apps) != 0 || status.ScanState != "missing" {
+		t.Fatalf("unexpected cached status before scan: %+v", status)
+	}
+
+	scan, err := ScanCloudApps()
+	if err != nil {
+		t.Fatalf("ScanCloudApps failed: %v", err)
+	}
+	if len(scan.Apps) != 1 || scan.AccountID != "999" {
+		t.Fatalf("unexpected scan result: %+v", scan)
+	}
+
+	status, err = GetCloudStatus()
+	if err != nil {
+		t.Fatalf("GetCloudStatus after scan failed: %v", err)
+	}
+	if len(status.Apps) != 1 || status.ScanState != "cached" || status.ScannedAt == "" {
+		t.Fatalf("unexpected cached status after scan: %+v", status)
 	}
 
 	results, err := SyncAllRemoteApps("999")
@@ -516,5 +532,20 @@ func TestPublishQueueDedupesAndRecordsAttempts(t *testing.T) {
 	items, err = PendingPublishes()
 	if err != nil || len(items) != 0 {
 		t.Fatalf("expected empty queue, got %+v err=%v", items, err)
+	}
+}
+
+func TestCloudScanTimeout(t *testing.T) {
+	t.Setenv(scanTimeoutEnv, "2m")
+	if got := CloudScanTimeout(); got != 2*time.Minute {
+		t.Fatalf("CloudScanTimeout() = %s, want 2m", got)
+	}
+	t.Setenv(scanTimeoutEnv, "1s")
+	if got := CloudScanTimeout(); got != minScanTimeout {
+		t.Fatalf("CloudScanTimeout() = %s, want %s", got, minScanTimeout)
+	}
+	t.Setenv(scanTimeoutEnv, "not-a-duration")
+	if got := CloudScanTimeout(); got != defaultScanTimeout {
+		t.Fatalf("CloudScanTimeout() = %s, want %s", got, defaultScanTimeout)
 	}
 }

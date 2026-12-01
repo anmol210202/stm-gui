@@ -2,6 +2,14 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.2
+
+Cloud status and list no longer block on remote scans. They render local/auth state and the last cached scan immediately, while a background scan refreshes the app list. `--wait` blocks for a fresh scan, `--no-scan` stays on the cache, and `STM_CLOUD_SCAN_TIMEOUT` controls the scan budget. Human-facing status now calls the synced hook mode `local-first`; the `local-only` token remains unchanged for launcher compatibility.
+
+## v3.6.1
+
+Aligned the TUI lists and details: removed the search price column, unified the AppID/Name headers across Library, Search, and Cloud, showed DLC names in details, added name fallbacks, corrected item counts, and made the footer tab-aware. Source builds now require Go 1.27.
+
 ## v3.6.0 — End of Armada
 
 Final Armada release and the last intentionally breaking transition. CloudRedirect is now local-first with event-driven background uploads to the previous remote provider. Stats sync is opt-in, hook readiness is visible through `stm cloud ready`, and `stm cloud stats <on|off>` controls the optional path. Steamless/DRM unpacking support is removed, the library shows Unlocked Content, and `stm doctor` stays quiet about achievements when no Steam Web API key is configured.
@@ -10,34 +18,34 @@ XDG data, config, and state roots are honored consistently; `ZDOTDIR` is respect
 
 From here on, stm aims to be distro agnostic and to avoid breaking changes. If a breaking change is ever unavoidable, it will be called out prominently with migration guidance.
 
-## v3.5.2 — Armada
+## v3.5.2
 
 Added POSIX `nuke.sh` and hardened config backfill, purge, and updater behavior. AceSLS and CloudRedirect components were unchanged.
 
-## v3.5.1 — Armada
+## v3.5.1
 
 Replaced the CloudRedirect fork with a clean x86-64 build and fixed the double-preload and config-path issues. AceSLS components were unchanged.
 
-## v3.5.0 — Armada
+## v3.5.0
 
 Hardened native installs and replaced timed metadata refreshes with lazy, budgeted Hubcap and lua.tools validation. AceSLS components were unchanged.
 
-## v3.4.0 — Armada
+## v3.4.0
 
 Added `stm cloud auth <gdrive|onedrive>` and isolated lua.tools auth tests from the real user state. AceSLS components were unchanged.
 
-## v3.3.0 — Armada
+## v3.3.0
 
 Fixed DLC visibility by writing `DlcData` and resolving DLC names. Run `stm doctor --fix <appid>` for games with missing DLCs.
 
-## v3.2.0 — Armada
+## v3.2.0
 
 Added static `.lua` import and build locking, fixed TUI viewports, and folded overlapping commands into `doctor`, `report`, and `version`.
 
-## v3.1.0 — Armada
+## v3.1.0
 
 Maintenance release for TUI search, metadata cache handling, lua.tools login, doctor hangs, and updater checksum verification.
 
-## v3.0.0 — Armada
+## v3.0.0
 
 AceSLS-only baseline. Lumen/CEF runtime patching and fork-based SLSsteam assets were removed in favor of official AceSLS components.

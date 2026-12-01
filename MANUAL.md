@@ -328,6 +328,8 @@ Verify the result with:
 stm cloud status
 ```
 
+`status` and `list` render local/auth state and the last cached remote scan immediately, then refresh the remote list in the background. Use `--wait` to block for a fresh scan or `--no-scan` to stay on the cache. `stm cloud ready -v` or `stm cloud ready --verbose` prints the hook mode with a plain-language reason. The remote scan timeout defaults to 60 seconds and can be changed with `STM_CLOUD_SCAN_TIMEOUT`.
+
 For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
 
 ### Saves, achievements, and the release gates
@@ -472,6 +474,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STM_HANDOFF_TIMING` | Any non-empty value writes `/tmp/stm-handoff-timing.log` |
 | `STM_NO_SELF_UPDATE` | Exactly `1` disables self-update |
 | `STM_CLOUDREDIRECT` | CloudRedirect hook gate: `off` skips, `on`/`auto` follows readiness, `force` injects a 64-bit hook and overrides disable gates |
+| `STM_CLOUD_SCAN_TIMEOUT` | Remote cloud scan timeout, default `60s`; clamped to `10s`–`10m` |
 | `XDG_STATE_HOME` | Absolute state root for metadata caches and `stm purge`; default `~/.local/state` |
 | `PATH` | Must contain `~/.local/bin` before system Steam paths |
 
@@ -496,7 +499,7 @@ Then match the symptom:
 Steam did not accept the install command. Check that the API pipe exists, that Steam was restarted after plugins were deployed, and that `stm doctor` is clean. A queued-only install is not success; retry with `stm add <appid> --install`.
 
 **"Saves: CloudRedirect is not ready"**
-Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud ready`. The hook must be present and 64-bit; SLS config must have `DisableCloud: no`. The managed `local-only` mode serves saves from disk immediately; sign in with `stm cloud auth <provider>` when you want queued uploads to reach that provider.
+Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud ready`. The hook must be present and 64-bit; SLS config must have `DisableCloud: no`. The managed `local-first` mode serves saves from disk immediately and uploads queued saves in the background; sign in with `stm cloud auth <provider>` when you want those uploads to reach that provider.
 
 **"Achievement schema or stats files are missing"**
 Set a Steam Web API key with `stm config set steam_api_key <key>` or TUI Settings `w`, then `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings. With no key configured, `stm doctor` intentionally skips achievement checks.
@@ -508,7 +511,7 @@ No `7z`-compatible extractor is available. Install `7z`, `7za`, or `7zz` and mak
 The code must be exactly six characters after trim and uppercase. Get a fresh one from the lua.tools Discord bot `/login`. If it is expired, generate another.
 
 **"CloudRedirect hook skipped"**
-`stm cloud ready` reported `unavailable` or `stm doctor` reported an architecture mismatch. Reinstall CloudRedirect with `stm install` and restart Steam. A local-only CloudRedirect still needs a usable 64-bit hook to serve saves; remote login is only required for queued uploads.
+`stm cloud ready` reported `unavailable` or `stm doctor` reported an architecture mismatch. Reinstall CloudRedirect with `stm install` and restart Steam. A local-first CloudRedirect still needs a usable 64-bit hook to serve saves; remote login is only required for queued uploads.
 
 **Metadata looks stale or wrong**
 There is no global cache bump. Run `stm doctor` to inspect freshness and budget use. To force one AppID, use `STM_HUBCAP_NO_CACHE=1` or `STM_LUATOOLS_NO_CACHE=1` with that app's `stm add`/repair command; this consumes provider quota.
