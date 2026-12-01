@@ -1389,3 +1389,15 @@ func TestFilterSelectedDepotMaps(t *testing.T) {
 		t.Fatalf("unexpected local manifests: %+v", opts.LocalManifestFiles)
 	}
 }
+
+func TestFilterSelectedDepotMapsEmptyDoesNotDropMaps(t *testing.T) {
+	opts := HandoffOptions{
+		SelectedDepots: map[int]bool{},
+		DepotKeys:      map[int]string{621: "a"},
+		ManifestIDs:    map[int]string{621: "1"},
+	}
+	filterSelectedDepotMaps(&opts)
+	if len(opts.DepotKeys) != 1 || len(opts.ManifestIDs) != 1 {
+		t.Fatalf("empty selection must not drop depot maps: %+v", opts)
+	}
+}

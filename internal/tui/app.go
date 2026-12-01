@@ -102,10 +102,6 @@ type model struct {
 	detailsDLCIdx       int
 	depotCursor         int
 	depotScrollOffset   int
-	depotSource         string
-	depotFetchedAt      string
-	depotFetching       bool
-	depotFetchError     string
 	inDepotView         bool
 	inDetailsView       bool
 
@@ -141,11 +137,6 @@ type searchDoneMsg struct {
 
 type detailsDoneMsg struct {
 	info *metadata.GameInfo
-	err  error
-}
-
-type depotMetadataDoneMsg struct {
-	meta metadata.DepotMetadata
 	err  error
 }
 
@@ -464,23 +455,6 @@ func listTableHeader(withStatus bool, width int) string {
 		"  " + lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", width)) + "\n"
 }
 
-func (m model) depotMetadataLabel() string {
-	if m.depotFetching {
-		return "fetching..."
-	}
-	source := strings.TrimSpace(m.depotSource)
-	if source == "" || source == "missing" {
-		if m.depotFetchError != "" {
-			return "unavailable (" + truncateRunes(m.depotFetchError, 48) + ")"
-		}
-		return "unavailable"
-	}
-	if m.depotFetchedAt != "" {
-		return source + " @ " + m.depotFetchedAt
-	}
-	return source
-}
-
 func formatSize(bytes int64) string {
 	if bytes <= 0 {
 		return "-"
@@ -783,10 +757,6 @@ func exitDetails(m *model) {
 	m.depotScrollOffset = 0
 	m.depotCatalog = nil
 	m.selectedDepots = make(map[int]bool)
-	m.depotSource = ""
-	m.depotFetchedAt = ""
-	m.depotFetching = false
-	m.depotFetchError = ""
 }
 
 func clearSettingsInput(m *model) {
@@ -978,11 +948,13 @@ func (m *model) syncViewports() {
 	panelContentWidth := max(20, panelWidth-4)
 	m.statusViewport.Width = panelContentWidth
 	m.statusViewport.Height = fixedPanelHeight
-	m.statusViewport.SetContent(fixedLines(m.statusContent(), fixedPanelHeight))
+	statusContent := lipgloss.NewStyle().MaxWidth(panelContentWidth).Render(m.statusContent())
+	m.statusViewport.SetContent(fixedLines(statusContent, fixedPanelHeight))
 
 	m.settingsViewport.Width = panelContentWidth
 	m.settingsViewport.Height = fixedPanelHeight
-	m.settingsViewport.SetContent(fixedLines(m.settingsContent(), fixedPanelHeight))
+	settingsContent := lipgloss.NewStyle().MaxWidth(panelContentWidth).Render(m.settingsContent())
+	m.settingsViewport.SetContent(fixedLines(settingsContent, fixedPanelHeight))
 
 	cloudHeight := m.cloudViewportHeight()
 	m.cloudViewport.Width = width
@@ -1234,13 +1206,6 @@ func fetchDetailsCmd(appID int) tea.Cmd {
 	return func() tea.Msg {
 		info, err := metadata.FetchAppDetails(appID)
 		return detailsDoneMsg{info: info, err: err}
-	}
-}
-
-func fetchDepotMetadataCmd(appID int) tea.Cmd {
-	return func() tea.Msg {
-		meta, err := metadata.FetchAppDepots(appID)
-		return depotMetadataDoneMsg{meta: meta, err: err}
 	}
 }
 
@@ -1553,72 +1518,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, dlcID := range msg.info.DLCAppIDs {
 			m.selectedDLCs[dlcID] = true
 		}
-		depotMeta := metadata.ResolveAppDepotsMeta(msg.info.AppID)
-		m.depotCatalog = depotMeta.Depots
-		m.depotSource = depotMeta.Source
-		m.depotFetchedAt = ""
-		if !depotMeta.FetchedAt.IsZero() {
-			m.depotFetchedAt = depotMeta.FetchedAt.Format(time.RFC3339)
-		}
-		m.depotFetching = false
-		m.depotFetchError = ""
+		m.depotCatalog = metadata.ResolveDepotCatalog(msg.info.AppID)
 		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
 		for _, depot := range m.depotCatalog {
 			m.selectedDepots[depot.ID] = true
 			if depot.DLCAppID > 0 {
 				m.selectedDLCs[depot.DLCAppID] = true
 			}
-		}
-		if len(m.depotCatalog) == 0 {
-			if metadata.DepotMetadataEnabled() {
-				m.depotFetching = true
-				m.statusMsg = "Fetching depot metadata..."
-				cmds = append(cmds, fetchDepotMetadataCmd(msg.info.AppID))
-			} else {
-				m.depotFetchError = "depot metadata unavailable; remote refresh is disabled"
-			}
-		} else if metadata.DepotMetadataStale(depotMeta) && metadata.DepotMetadataEnabled() {
-			m.depotFetching = true
-			m.statusMsg = "Refreshing stale depot metadata..."
-			cmds = append(cmds, fetchDepotMetadataCmd(msg.info.AppID))
-		}
-
-	case depotMetadataDoneMsg:
-		m.depotFetching = false
-		if m.activeDetails == nil || msg.meta.AppID != m.activeDetails.AppID {
-			break
-		}
-		if msg.err != nil {
-			m.depotFetchError = msg.err.Error()
-			m.statusMsg = fmt.Sprintf("Depot metadata refresh failed: %v", msg.err)
-			break
-		}
-		m.depotCatalog = msg.meta.Depots
-		m.depotSource = msg.meta.Source
-		m.depotFetchedAt = ""
-		if !msg.meta.FetchedAt.IsZero() {
-			m.depotFetchedAt = msg.meta.FetchedAt.Format(time.RFC3339)
-		}
-		m.depotFetchError = ""
-		oldSelected := m.selectedDepots
-		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
-		for _, depot := range m.depotCatalog {
-			selected := true
-			if depot.DLCAppID > 0 {
-				selected = m.selectedDLCs[depot.DLCAppID]
-			}
-			if previous, ok := oldSelected[depot.ID]; ok {
-				selected = previous
-			}
-			m.selectedDepots[depot.ID] = selected
-		}
-		if len(m.depotCatalog) > 0 {
-			m.depotCursor = 0
-			m.depotScrollOffset = 0
-			m.focusFirstDepot()
-			m.statusMsg = fmt.Sprintf("✓ Depot metadata loaded from %s", m.depotSource)
-		} else {
-			m.statusMsg = "No depot metadata returned"
 		}
 
 	case handoffDoneMsg:
@@ -1920,6 +1826,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "o":
+			if m.inDetailsView && m.activeDetails != nil {
+				url := fmt.Sprintf("https://steamdb.info/app/%d/subs", m.activeDetails.AppID)
+				if m.inDepotView {
+					rows := m.depotRows()
+					if m.depotCursor >= 0 && m.depotCursor < len(rows) && rows[m.depotCursor].header == "" {
+						url = fmt.Sprintf("https://steamdb.info/depot/%d/", rows[m.depotCursor].depot.ID)
+					}
+				}
+				if err := openBrowserURL(url); err != nil {
+					m.statusMsg = "SteamDB: " + url
+				} else {
+					m.statusMsg = "Opened " + url
+				}
+				break
+			}
 			if m.activeTab == tabLibrary && !m.inDetailsView && !m.libSearchInput.Focused() {
 				m.librarySort = (m.librarySort + 1) % 3
 				switch m.librarySort {
@@ -2040,7 +1961,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabLibrary:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, true))
 					}
 				} else if m.libSearchInput.Focused() {
 					m.libSearchInput.Blur()
@@ -2053,7 +1974,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabSearch:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, true))
 					}
 				} else if m.searchInput.Focused() {
 					query := strings.TrimSpace(m.searchInput.Value())
@@ -2079,7 +2000,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "i":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, true))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, true))
 			}
 
 		case "s":
@@ -2091,7 +2012,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "a":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, false))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, false))
 			}
 
 		case "g":
@@ -2123,14 +2044,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.depotScrollOffset = 0
 					m.focusFirstDepot()
 				}
-			}
-
-		case "F":
-			if m.inDetailsView && m.activeDetails != nil && !m.depotFetching {
-				m.depotFetching = true
-				m.depotFetchError = ""
-				m.statusMsg = "Refreshing depot metadata..."
-				cmds = append(cmds, fetchDepotMetadataCmd(m.activeDetails.AppID))
 			}
 
 		case " ":
@@ -2533,17 +2446,15 @@ func (m model) detailsContent() string {
 			}
 		}
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
-			fmt.Sprintf("Depot metadata: %s   [F] Refresh", m.depotMetadataLabel())) + "\n")
-		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
 			fmt.Sprintf("Selected content: %s   [D] Depots", formatSize(selectedSize))) + "\n")
 		if largeBaseDepots > 1 {
 			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonYellow).Render(
-				fmt.Sprintf("Warning: %d large base depots selected; check [D] before installing.", largeBaseDepots)) + "\n")
+				fmt.Sprintf("Warning: %d large base depots selected; check [D] and [o] SteamDB before installing.", largeBaseDepots)) + "\n")
 		}
 		b.WriteString("\n")
 	} else {
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
-			fmt.Sprintf("Depot metadata: %s   [F] Refresh", m.depotMetadataLabel())) + "\n\n")
+			"Depot metadata unavailable; use [o] to inspect SteamDB.") + "\n\n")
 	}
 
 	if len(info.DLCAppIDs) > 0 {
@@ -2615,7 +2526,7 @@ func (m model) depotContent() string {
 	title := lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("✦ " + displayAppName(info.Name, info.AppID))
 	b.WriteString(title + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(
-		fmt.Sprintf("AppID: %d  │  Depot Selection  │  %s", info.AppID, m.depotMetadataLabel())) + "\n\n")
+		fmt.Sprintf("AppID: %d  │  Depot Selection  │  [o] SteamDB", info.AppID)) + "\n\n")
 
 	selectedSize := int64(0)
 	for _, depot := range m.depotCatalog {
@@ -2907,13 +2818,45 @@ func (m model) renderSettingsView() string {
 	return panelBoxStyle(m.contentWidth(120)).Render(m.settingsViewport.View()) + "\n"
 }
 
+func wrapHelp(text string, width int) string {
+	if width <= 0 {
+		width = 72
+	}
+	parts := strings.Split(text, "   ")
+	lines := make([]string, 0, 3)
+	current := ""
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if len([]rune(part)) > width {
+			part = truncateRunes(part, width)
+		}
+		if current == "" {
+			current = part
+			continue
+		}
+		if len([]rune(current))+3+len([]rune(part)) <= width {
+			current += "   " + part
+			continue
+		}
+		lines = append(lines, current)
+		current = part
+	}
+	if current != "" {
+		lines = append(lines, current)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [q] Quit"
 	switch {
 	case m.inDepotView:
-		keys = "[↑/↓] Depots   [Space] Toggle   [Shift+Space/A] All   [F] Refresh Meta   [D/Esc] Back   [q] Quit"
+		keys = "[↑/↓] Depots   [Space] Toggle   [Shift+Space/A] All   [o] SteamDB   [D/Esc] Back   [q] Quit"
 	case m.inDetailsView:
-		keys = "[↑/↓] DLCs   [Space] Toggle   [Shift+Space/A] All   [D] Depots   [F] Refresh Meta   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Esc] Back   [q] Quit"
+		keys = "[↑/↓] DLCs   [Space] Toggle   [Shift+Space/A] All   [D] Depots   [o] SteamDB   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Esc] Back   [q] Quit"
 	case m.activeTab == tabLibrary:
 		if m.libSearchInput.Focused() {
 			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"
@@ -2941,7 +2884,7 @@ func (m model) renderFooter() string {
 			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   " + budgetLabel + "   [r] Refresh   [q] Quit"
 		}
 	}
-	return StyleHelp.Render(keys)
+	return StyleHelp.Render(wrapHelp(keys, m.contentWidth(defaultSeparatorWidth)))
 }
 
 // RunTUI launches the interactive terminal interface.

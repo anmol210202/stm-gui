@@ -1167,7 +1167,7 @@ func mergeDLCSources(opts *HandoffOptions, mgr *install.SLSConfigManager, storeI
 }
 
 func filterSelectedDepotMaps(opts *HandoffOptions) {
-	if opts.SelectedDepots == nil {
+	if len(opts.SelectedDepots) == 0 {
 		return
 	}
 	keep := func(depotID int) bool {
@@ -1213,7 +1213,7 @@ func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager)
 	if opts.SelectedDepots == nil {
 		return
 	}
-	for _, depot := range metadata.ResolveAppDepots(opts.AppID) {
+	for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
 		if depot.Shared || opts.SelectedDepots[depot.ID] {
 			continue
 		}

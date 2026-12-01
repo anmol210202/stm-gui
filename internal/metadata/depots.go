@@ -22,7 +22,8 @@ type AppDepot struct {
 	DepotFromApp int
 }
 
-func resolveLocalAppDepots(appID int) []AppDepot {
+// ResolveAppDepots reads depot metadata from Steam's local appinfo cache.
+func ResolveAppDepots(appID int) []AppDepot {
 	if appID <= 0 {
 		return nil
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -22,6 +23,10 @@ var (
 	fileRe            = regexp.MustCompile(`^(\d+)(?:_(\d+))?$`)
 	luaCommentRe      = regexp.MustCompile(`--\s*(.*)$`)
 	luaAppIDCommentRe = regexp.MustCompile(`(?i)\(?\bapp\s*id\s*[:=]\s*(\d+)\)?`)
+	luaSectionMainRe  = regexp.MustCompile(`(?i)\b(main\s+(?:app\s+)?depots?|base\s+content)\b`)
+	luaSectionDLCRe   = regexp.MustCompile(`(?i)\b(dlc'?s?|downloadable\s+content)\b`)
+	luaSectionShareRe = regexp.MustCompile(`(?i)\b(shared\s+depots?|runtimes?|redistributables?)\b`)
+	luaOSTagRe        = regexp.MustCompile(`(?i)\b(windows|linux|macosx?|android)\b`)
 )
 
 // CommentAppNames extracts human-readable names for bare addappid entries from
@@ -82,6 +87,26 @@ func commentAppIDs(comment string) []int {
 	return ids
 }
 
+func luaOSList(line string) []string {
+	matches := luaOSTagRe.FindAllStringSubmatch(line, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	result := make([]string, 0, len(matches))
+	for _, match := range matches {
+		value := strings.ToLower(match[1])
+		if value == "macosx" {
+			value = "macos"
+		}
+		if !seen[value] {
+			seen[value] = true
+			result = append(result, value)
+		}
+	}
+	return result
+}
+
 func trailingCommentName(line string, appID int) string {
 	match := luaCommentRe.FindStringSubmatch(line)
 	if match == nil {
@@ -125,6 +150,15 @@ type Pin struct {
 	Line       int
 }
 
+// Depot is a depot declaration discovered in a Lua script.
+type Depot struct {
+	ID       int
+	Role     string
+	Size     int64
+	OSList   []string
+	DLCAppID int
+}
+
 // File is a statically parsed SteamTools/LuaTools/Lumen Lua script.
 type File struct {
 	SourcePath string
@@ -133,6 +167,7 @@ type File struct {
 	BuildID    string
 	Entries    []Entry
 	Pins       []Pin
+	Depots     []Depot
 	Tokens     map[int]string
 }
 
@@ -158,12 +193,59 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 	commentNames := CommentAppNames(string(data))
 
 	var legacy []Pin
+	depots := make(map[int]*Depot)
+	sectionRole := "base"
+	sectionDLCID := 0
+	ensureDepot := func(id int) *Depot {
+		depot := depots[id]
+		if depot == nil {
+			depot = &Depot{ID: id, Role: sectionRole}
+			if sectionRole == "dlc" {
+				depot.DLCAppID = sectionDLCID
+			}
+			depots[id] = depot
+		}
+		if sectionRole == "dlc" && depot.DLCAppID <= 0 {
+			depot.DLCAppID = sectionDLCID
+		}
+		return depot
+	}
+	mergeOS := func(depot *Depot, values []string) {
+		seen := make(map[string]bool, len(depot.OSList))
+		for _, value := range depot.OSList {
+			seen[value] = true
+		}
+		for _, value := range values {
+			if !seen[value] {
+				seen[value] = true
+				depot.OSList = append(depot.OSList, value)
+			}
+		}
+	}
+
 	for lineNo, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
 		commented := strings.HasPrefix(line, "--")
+		if commented {
+			comment := strings.TrimSpace(strings.TrimPrefix(line, "--"))
+			switch {
+			case luaSectionShareRe.MatchString(comment):
+				sectionRole = "shared"
+				sectionDLCID = 0
+			case luaSectionDLCRe.MatchString(comment):
+				sectionRole = "dlc"
+				sectionDLCID = 0
+			case luaSectionMainRe.MatchString(comment):
+				sectionRole = "base"
+				sectionDLCID = 0
+			}
+			if ids := commentAppIDs(comment); len(ids) > 0 {
+				sectionDLCID = ids[0]
+			}
+		}
 
 		for _, match := range addAppRe.FindAllStringSubmatch(line, -1) {
 			id, err := strconv.Atoi(match[1])
@@ -188,6 +270,16 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 				Enabled: !commented,
 				Line:    lineNo + 1,
 			})
+			if commented {
+				continue
+			}
+			if key != "" {
+				if id != f.AppID {
+					mergeOS(ensureDepot(id), luaOSList(line))
+				}
+			} else if sectionRole == "dlc" {
+				sectionDLCID = id
+			}
 		}
 
 		for _, match := range pinRe.FindAllStringSubmatch(line, -1) {
@@ -196,6 +288,13 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 				return nil, err
 			}
 			f.Pins = append(f.Pins, pin)
+			if !commented && pin.Locked && pin.DepotID > 0 && pin.DepotID != f.AppID {
+				depot := ensureDepot(pin.DepotID)
+				if pin.Size > 0 {
+					depot.Size = pin.Size
+				}
+				mergeOS(depot, luaOSList(line))
+			}
 		}
 
 		for _, match := range legacyRe.FindAllStringSubmatch(line, -1) {
@@ -219,6 +318,20 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 
 	if f.AppID <= 0 {
 		f.AppID = f.firstKeyedID()
+	}
+	delete(depots, f.AppID)
+	depotIDs := make([]int, 0, len(depots))
+	for id := range depots {
+		depotIDs = append(depotIDs, id)
+	}
+	sort.Ints(depotIDs)
+	f.Depots = make([]Depot, 0, len(depotIDs))
+	for _, id := range depotIDs {
+		depot := depots[id]
+		if depot.Role == "" {
+			depot.Role = "base"
+		}
+		f.Depots = append(f.Depots, *depot)
 	}
 	if err := f.resolveLegacyPins(legacy); err != nil {
 		return nil, err

@@ -2,6 +2,18 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.8
+
+Constrained System Status and Settings content to their panel width, and wrapped the footer key hints across multiple lines when the terminal is narrow. Long paths and URLs no longer stretch the panels, and the detail/action footer no longer runs off-screen.
+
+## v3.6.7
+
+Depot Selection can now fall back to a Lua-derived catalog parsed from imported `.lua` files and cached Hubcap/LuaTools scripts when local appinfo is missing. The catalog carries depot IDs, sizes, OS tags, DLC AppIDs, and base/DLC/shared sections; DLC choices are authoritative even without appinfo. The duplicate-large-base-depot warning now points at `[o]` SteamDB package/depot pages for manual verification. No network fetch was added.
+
+## v3.6.6
+
+Removed the SteamCMD depot metadata fetch and cache. Depot Selection now uses Steam’s local `appinfo.vdf` only, keeping stm offline and free of a third-party metadata dependency. Details and Depot Selection gained an `o` shortcut to open the app’s SteamDB package list, or the highlighted depot’s package page in the browser. No config, save, or install semantics changed.
+
 ## v3.6.5
 
 Kept the detail-pane install/back buttons visible when an app has a long DLC list by limiting the visible DLC rows and keeping the rest scrollable. No data, config, or install behavior changed.

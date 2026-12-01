@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"stm/internal/appstate"
 	"stm/internal/assurance"
 	"stm/internal/cloud"
@@ -1432,43 +1434,102 @@ func TestTUIDepotViewTogglesAndSizes(t *testing.T) {
 	}
 }
 
-func TestTUIDepotMetadataAsyncUpdate(t *testing.T) {
+func TestTUIDetailsOpensSteamDBLinks(t *testing.T) {
 	setupTUITestEnv(t)
-	t.Setenv("STM_DEPOT_METADATA", "auto")
 
 	m := initialModel()
 	m.activeDetails = &metadata.GameInfo{AppID: 2050650, Name: "Resident Evil 4"}
 	m.inDetailsView = true
-	m.depotFetching = true
-	m.selectedDLCs = map[int]bool{2109300: true}
 
-	next, _ := m.Update(depotMetadataDoneMsg{meta: metadata.DepotMetadata{
-		AppID:  2050650,
-		Source: "steamcmd-api",
-		Depots: []metadata.AppDepot{
-			{ID: 2050651, Role: "base", Size: 61570727500},
-			{ID: 2050652, Role: "base", Size: 67437524207},
-			{ID: 2050655, Role: "dlc", DLCAppID: 2109300, Size: 10733473822},
-		},
-	}})
+	var opened string
+	original := openBrowserURL
+	openBrowserURL = func(url string) error {
+		opened = url
+		return nil
+	}
+	t.Cleanup(func() { openBrowserURL = original })
+
+	next, _ := m.Update(runeKey('o'))
 	m = next.(model)
-	if m.depotFetching {
-		t.Fatal("expected fetching flag to clear")
-	}
-	if m.depotSource != "steamcmd-api" || len(m.depotCatalog) != 3 {
-		t.Fatalf("unexpected metadata state: source=%q catalog=%d", m.depotSource, len(m.depotCatalog))
-	}
-	if !m.selectedDepots[2050651] || !m.selectedDepots[2050655] {
-		t.Fatalf("expected depots selected by default: %+v", m.selectedDepots)
-	}
-	if strings.Contains(m.statusMsg, "failed") {
-		t.Fatalf("unexpected status: %q", m.statusMsg)
+	if opened != "https://steamdb.info/app/2050650/subs" {
+		t.Fatalf("unexpected app URL: %q", opened)
 	}
 
-	m.depotFetching = false
-	next, cmd := m.Update(runeKey('F'))
+	m.depotCatalog = []metadata.AppDepot{{ID: 2050651, Role: "base"}}
+	m.selectedDepots = map[int]bool{2050651: true}
+	m.inDepotView = true
+	m.depotCursor = 1
+	next, _ = m.Update(runeKey('o'))
 	m = next.(model)
-	if !m.depotFetching || cmd == nil {
-		t.Fatal("expected F to start a depot metadata refresh")
+	if opened != "https://steamdb.info/depot/2050651/" {
+		t.Fatalf("unexpected depot URL: %q", opened)
+	}
+}
+
+func TestTUIDetailsUsesLuaDepotCatalogFallback(t *testing.T) {
+	home := setupTUITestEnv(t)
+	stateHome := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	key := strings.Repeat("c", 64)
+	lua := `-- 2050650 - Resident Evil 4
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `") -- (windows)
+setManifestid(2050651, "1", 61570727500)
+`
+	cacheDir := filepath.Join(stateHome, "stm", "cache", "luatools")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "2050650.lua"), []byte(lua), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := initialModel()
+	next, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 2050650, Name: "Resident Evil 4"}})
+	m = next.(model)
+	if len(m.depotCatalog) != 1 || m.depotCatalog[0].ID != 2050651 {
+		t.Fatalf("expected Lua-derived depot catalog, got %+v", m.depotCatalog)
+	}
+	if !m.selectedDepots[2050651] {
+		t.Fatalf("expected Lua depot selected by default: %+v", m.selectedDepots)
+	}
+}
+
+func TestWrapHelpWrapsToWidth(t *testing.T) {
+	text := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Details   [Space] Toggle   [Shift+Space/A] All   [o] SteamDB   [q] Quit"
+	wrapped := wrapHelp(text, 40)
+	lines := strings.Split(wrapped, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected multiple footer lines, got %q", wrapped)
+	}
+	for _, line := range lines {
+		if len([]rune(line)) > 40 {
+			t.Fatalf("footer line exceeds width: %q", line)
+		}
+	}
+}
+
+func TestStatusAndSettingsViewportsStayWithinWidth(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.width = 50
+	m.height = 30
+	for _, tab := range []tabIndex{tabStatus, tabSettings} {
+		m.activeTab = tab
+		m.syncViewports()
+		var viewport string
+		if tab == tabStatus {
+			viewport = m.statusViewport.View()
+		} else {
+			viewport = m.settingsViewport.View()
+		}
+		maxWidth := m.statusViewport.Width
+		for _, line := range strings.Split(viewport, "\n") {
+			if lipgloss.Width(line) > maxWidth {
+				t.Fatalf("tab %d line exceeds width %d: %q", tab, maxWidth, line)
+			}
+		}
 	}
 }

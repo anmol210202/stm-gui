@@ -128,3 +128,39 @@ setManifestid("333")
 		}
 	})
 }
+
+func TestParseDepotCatalogFromSections(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	content := `-- 2050650 - Resident Evil 4
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `") -- (windows)
+setManifestid(2050651, "1", 61570727500)
+-- DLC's (with depot keys)
+-- Resident Evil 4 - Separate Ways (AppID: 2109300)
+addappid(2109300)
+addappid(2050655, 1, "` + key + `")
+setManifestid(2050655, "2", 10733473822)
+-- SHARED DEPOTS
+addappid(228989, 1, "` + key + `")
+`
+	file, err := ParseBytes("2050650.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Depots) != 3 {
+		t.Fatalf("expected 3 depots, got %+v", file.Depots)
+	}
+	byID := make(map[int]Depot)
+	for _, depot := range file.Depots {
+		byID[depot.ID] = depot
+	}
+	if got := byID[2050651]; got.Role != "base" || got.Size != 61570727500 || len(got.OSList) != 1 || got.OSList[0] != "windows" {
+		t.Fatalf("unexpected base depot: %+v", got)
+	}
+	if got := byID[2050655]; got.Role != "dlc" || got.DLCAppID != 2109300 || got.Size != 10733473822 {
+		t.Fatalf("unexpected DLC depot: %+v", got)
+	}
+	if got := byID[228989]; got.Role != "shared" {
+		t.Fatalf("unexpected shared depot: %+v", got)
+	}
+}

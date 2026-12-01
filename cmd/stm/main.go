@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	Version = "3.6.5"
+	Version = "3.6.8"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -1591,6 +1591,8 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 		}
 		appID = overrideAppID
 	}
+	parsed.AppID = appID
+	_ = metadata.SaveLuaDepotCatalog(parsed)
 	if appID <= 0 {
 		return preparedAdd{}, fmt.Errorf("could not determine AppID from %s; use --appid", source)
 	}
