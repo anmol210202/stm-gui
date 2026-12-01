@@ -394,7 +394,7 @@ Cache root is `$XDG_STATE_HOME/stm/cache`, which defaults to `~/.local/state/stm
 | :--- | :--- | :--- | :--- |
 | Hubcap | `hubcap/<appid>-<keyhash>.json` | 24h | `STM_HUBCAP_NO_CACHE` |
 | LuaTools | `luatools/<appid>.lua` | 24h | `STM_LUATOOLS_NO_CACHE` |
-| SteamCMD | `steamcmd/<appid>.json` | 24h | explicit refresh |
+| SteamCMD | `steamcmd/<appid>.json` | 24h | delete the cache file |
 | Depot keys | `keys.json` | Persistent | none |
 
 Hubcap keys cache by AppID plus a hash of the API key, so changing keys does not reuse someone else's answer. Negative "no manifest" results are cached too.
