@@ -1729,3 +1729,48 @@ setManifestid(2050652, "2", 200)
 		t.Fatalf("expected other depot selected: %+v", m.selectedDepots)
 	}
 }
+
+func TestTUIDepotCatalogMsgAppliesSteamCMDFallback(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{AppID: 620, Name: "Portal 2"}
+	m.inDetailsView = true
+	m.selectedDLCs = map[int]bool{900: true}
+	m.depotCatalogPending = true
+
+	next, _ := m.Update(depotCatalogMsg{
+		appID: 620,
+		depots: []metadata.AppDepot{
+			{ID: 621, Role: "base", Size: 100, OSList: []string{"linux"}},
+			{ID: 622, Role: "dlc", Size: 200, DLCAppID: 901},
+		},
+	})
+	m = next.(model)
+	if m.depotCatalogPending {
+		t.Fatal("expected pending state to clear")
+	}
+	if len(m.depotCatalog) != 2 {
+		t.Fatalf("expected fallback catalog, got %+v", m.depotCatalog)
+	}
+	if !m.selectedDepots[621] || !m.selectedDepots[622] {
+		t.Fatalf("expected fallback depots selected: %+v", m.selectedDepots)
+	}
+	if !m.selectedDLCs[901] {
+		t.Fatalf("expected DLC mapping from fallback catalog: %+v", m.selectedDLCs)
+	}
+}
+
+func TestTUIDetailsMarksMissingDepotCatalogPending(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	next, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 620, Name: "Portal 2"}})
+	m = next.(model)
+	if !m.depotCatalogPending {
+		t.Fatal("expected missing local depot catalog to start SteamCMD fallback")
+	}
+	if !strings.Contains(m.statusMsg, "SteamCMD") {
+		t.Fatalf("expected SteamCMD status, got %q", m.statusMsg)
+	}
+}

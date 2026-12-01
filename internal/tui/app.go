@@ -104,6 +104,7 @@ type model struct {
 	selectedDepots      map[int]bool
 	excludedDepots      map[int]bool
 	depotCatalog        []metadata.AppDepot
+	depotCatalogPending bool
 	detailsDLCIdx       int
 	depotCursor         int
 	depotScrollOffset   int
@@ -143,6 +144,12 @@ type searchDoneMsg struct {
 type detailsDoneMsg struct {
 	info *metadata.GameInfo
 	err  error
+}
+
+type depotCatalogMsg struct {
+	appID  int
+	depots []metadata.AppDepot
+	err    error
 }
 
 type packageDoneMsg struct {
@@ -234,6 +241,34 @@ func configuredDepotBlacklist() map[int]bool {
 		}
 	}
 	return blacklist
+}
+
+func (m *model) applyDepotCatalog(catalog []metadata.AppDepot) {
+	m.depotCatalog = catalog
+	m.depotCatalogPending = false
+	m.selectedDepots = make(map[int]bool, len(catalog))
+	m.excludedDepots = make(map[int]bool)
+	if m.selectedDLCs == nil {
+		m.selectedDLCs = make(map[int]bool)
+	}
+	configured := configuredDepotBlacklist()
+	preferNative := metadata.HasNativeBase(catalog, runtime.GOOS)
+	for _, depot := range catalog {
+		selected := !depot.Blacklisted && depot.RunsOn(runtime.GOOS)
+		if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
+			selected = false
+		}
+		if configured[depot.ID] && !depot.Blacklisted && !depot.Shared {
+			selected = false
+			m.excludedDepots[depot.ID] = true
+		}
+		m.selectedDepots[depot.ID] = selected
+		if selected && depot.DLCAppID > 0 {
+			if _, exists := m.selectedDLCs[depot.DLCAppID]; !exists {
+				m.selectedDLCs[depot.DLCAppID] = true
+			}
+		}
+	}
 }
 
 func initialModel() model {
@@ -825,6 +860,7 @@ func exitDetails(m *model) {
 	m.depotCursor = 0
 	m.depotScrollOffset = 0
 	m.depotCatalog = nil
+	m.depotCatalogPending = false
 	m.selectedDepots = make(map[int]bool)
 	m.excludedDepots = make(map[int]bool)
 }
@@ -1286,6 +1322,13 @@ func fetchPackageCmd(packageID int) tea.Cmd {
 	}
 }
 
+func fetchSteamCMDCatalogCmd(appID int) tea.Cmd {
+	return func() tea.Msg {
+		depots, err := metadata.ResolveSteamCMDDepots(appID, false)
+		return depotCatalogMsg{appID: appID, depots: depots, err: err}
+	}
+}
+
 func (m model) preserveUnlistedDLCs() bool {
 	return m.activeDetails == nil || len(m.activeDetails.DLCAppIDs) == 0
 }
@@ -1600,6 +1643,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.srcScrollOffset = 0
 		m.statusMsg = fmt.Sprintf("%s: %d app(s); select one", msg.info.Name, len(results))
 
+	case depotCatalogMsg:
+		m.depotCatalogPending = false
+		if m.activeDetails == nil || m.activeDetails.AppID != msg.appID {
+			break
+		}
+		if len(msg.depots) == 0 {
+			if msg.err != nil {
+				m.statusMsg = fmt.Sprintf("Depot metadata unavailable: %v", msg.err)
+			}
+			break
+		}
+		m.applyDepotCatalog(msg.depots)
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Depot metadata: %d depot(s) from SteamCMD cache (%v)", len(msg.depots), msg.err)
+		} else {
+			m.statusMsg = fmt.Sprintf("Depot metadata: %d depot(s) from SteamCMD", len(msg.depots))
+		}
+
 	case detailsDoneMsg:
 		m.loading = false
 		if msg.err != nil {
@@ -1623,24 +1684,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, dlcID := range msg.info.DLCAppIDs {
 			m.selectedDLCs[dlcID] = true
 		}
-		m.depotCatalog = metadata.ResolveDepotCatalog(msg.info.AppID)
-		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
-		m.excludedDepots = make(map[int]bool)
-		configured := configuredDepotBlacklist()
-		preferNative := metadata.HasNativeBase(m.depotCatalog, runtime.GOOS)
-		for _, depot := range m.depotCatalog {
-			selected := !depot.Blacklisted && depot.RunsOn(runtime.GOOS)
-			if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
-				selected = false
-			}
-			if configured[depot.ID] && !depot.Blacklisted && !depot.Shared {
-				selected = false
-				m.excludedDepots[depot.ID] = true
-			}
-			m.selectedDepots[depot.ID] = selected
-			if selected && depot.DLCAppID > 0 {
-				m.selectedDLCs[depot.DLCAppID] = true
-			}
+		m.applyDepotCatalog(metadata.ResolveDepotCatalog(msg.info.AppID))
+		if len(m.depotCatalog) == 0 {
+			m.depotCatalogPending = true
+			m.statusMsg = "Depot metadata unavailable; checking SteamCMD..."
+			cmds = append(cmds, fetchSteamCMDCatalogCmd(msg.info.AppID))
 		}
 
 	case handoffDoneMsg:
@@ -2582,6 +2630,9 @@ func (m model) detailsContent() string {
 				fmt.Sprintf("Warning: %d large base depots selected; check [D] and [o] SteamDB before installing.", largeBaseDepots)) + "\n")
 		}
 		b.WriteString("\n")
+	} else if m.depotCatalogPending {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
+			"Checking SteamCMD for depot metadata...") + "\n\n")
 	} else {
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
 			"Depot metadata unavailable; use [o] to inspect SteamDB.") + "\n\n")
