@@ -40,7 +40,7 @@ import (
 )
 
 const (
-	Version = "3.6.13"
+	Version = "3.6.17"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -1677,6 +1677,7 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 			PinnedManifests:      translated.ManifestIDs,
 			PreservePins:         lock,
 			LocalManifestFiles:   manifests,
+			BlacklistedDepots:    parsed.BlacklistedDepots,
 			IgnoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
 		},
 	}, nil

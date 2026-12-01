@@ -93,3 +93,46 @@ func TestBuildUnreadyPlanAddsRepairActions(t *testing.T) {
 		t.Fatal("expected install error warning")
 	}
 }
+
+func TestBuildFiltersUnrelatedDepots(t *testing.T) {
+	plan := Build(Input{
+		AppID:       620,
+		DLCIDs:      []int{621},
+		Keys:        map[string]string{"620": "key", "6860": "other-key"},
+		ManifestIDs: map[string]string{"620": "manifest", "6860": "other-manifest"},
+	})
+	if len(plan.Depots) != 2 {
+		t.Fatalf("expected only app and DLC depots, got %+v", plan.Depots)
+	}
+	for _, depot := range plan.Depots {
+		if depot.DepotID != "620" && depot.DepotID != "621" {
+			t.Fatalf("unexpected unrelated depot in plan: %+v", depot)
+		}
+	}
+}
+
+func TestBuildIncludesDepotCatalog(t *testing.T) {
+	plan := Build(Input{
+		AppID:       620,
+		DLCIDs:      []int{621},
+		DepotIDs:    []int{621, 622, 623},
+		Keys:        map[string]string{"621": "key", "622": "key", "6860": "other-key"},
+		ManifestIDs: map[string]string{"623": "manifest", "6860": "other-manifest"},
+	})
+	if len(plan.Depots) != 4 {
+		t.Fatalf("expected app, DLC, and catalog depots, got %+v", plan.Depots)
+	}
+	seen := make(map[string]DepotPlan, len(plan.Depots))
+	for _, depot := range plan.Depots {
+		seen[depot.DepotID] = depot
+	}
+	if _, ok := seen["6860"]; ok {
+		t.Fatalf("unrelated depot leaked into plan: %+v", plan.Depots)
+	}
+	if !seen["621"].KeyReady || !seen["622"].KeyReady {
+		t.Fatalf("expected catalog keys to be reported: %+v", plan.Depots)
+	}
+	if !seen["623"].ManifestReady {
+		t.Fatalf("expected catalog manifest to be reported: %+v", plan.Depots)
+	}
+}

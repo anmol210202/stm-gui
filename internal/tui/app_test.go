@@ -1583,3 +1583,42 @@ func TestTUIPackageResultExpandsToApps(t *testing.T) {
 		t.Fatalf("unexpected status: %q", m.statusMsg)
 	}
 }
+
+func TestTUIDetailsDeselectsBlacklistedDepots(t *testing.T) {
+	home := setupTUITestEnv(t)
+	stateHome := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	key := strings.Repeat("d", 64)
+	lua := `-- 2050650's Lua and Manifest Created by Hubcap Manifest
+-- Blacklisted Depots: 1
+--   Depot 2050652: Blacklisted
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `")
+setManifestid(2050651, "1", 100)
+addappid(2050652, 1, "` + key + `")
+setManifestid(2050652, "2", 200)
+`
+	cacheDir := filepath.Join(stateHome, "stm", "cache", "luatools")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "2050650.lua"), []byte(lua), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := initialModel()
+	next, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 2050650, Name: "Resident Evil 4"}})
+	m = next.(model)
+	if !m.selectedDepots[2050651] {
+		t.Fatalf("expected normal depot selected: %+v", m.selectedDepots)
+	}
+	if m.selectedDepots[2050652] {
+		t.Fatalf("expected blacklisted depot deselected: %+v", m.selectedDepots)
+	}
+
+	m.toggleAllDepots()
+	if m.selectedDepots[2050652] {
+		t.Fatalf("toggle-all selected a blacklisted depot: %+v", m.selectedDepots)
+	}
+}

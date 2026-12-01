@@ -230,3 +230,21 @@ func TestParseBytesIgnoresBuildCommentAfterCode(t *testing.T) {
 		t.Fatalf("expected no build ID from post-code comment, got %q", file.BuildID)
 	}
 }
+
+func TestParseBytesReadsHubcapBlacklist(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	content := `-- 2050650's Lua and Manifest Created by Hubcap Manifest
+-- Blacklisted Depots: 2
+--   Depot 2050652, 2050655: Blacklisted
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `")
+setManifestid(2050651, "1", 100)
+`
+	file, err := ParseBytes("2050650.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file.BlacklistedDepots) != 2 || file.BlacklistedDepots[0] != 2050652 || file.BlacklistedDepots[1] != 2050655 {
+		t.Fatalf("unexpected blacklisted depots: %v", file.BlacklistedDepots)
+	}
+}

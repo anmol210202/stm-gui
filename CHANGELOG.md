@@ -2,6 +2,22 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.17
+
+Hubcap zip imports now read the Lua header's blacklisted depot list. Those depots are marked excluded by default in the TUI, blocked from toggle-all, and written to SLSsteam's `DepotBlacklist`; CLI imports filter them from keys, pins, and manifest seeding. This prevents Steam from requesting build variants that Hubcap did not ship and rejecting the manifest with HTTP 401.
+
+## v3.6.16
+
+Deselecting a depot now adds it to SLSsteam's `DepotBlacklist`, and reselecting removes it. Previously an unselected depot could still be auto-added by SLSsteam from appinfo after its key was pruned, causing Steam to abort with `Missing decryption key` / `content still encrypted`.
+
+## v3.6.15
+
+SLSsteam config saves are now atomic. `stm add`, `stm remove`, and other config updates write a temporary file and rename it into place, so SLSsteam can no longer observe a truncated or partially written `config.yaml` and fall back to defaults. The STM backup file is written the same way.
+
+## v3.6.14
+
+`stm plan` now scopes depot readiness to the app and its resolved depot catalog instead of listing every depot key and manifest in the keystore. Unrelated games no longer flood the plan output.
+
 ## v3.6.13
 
 Hubcap Manifest zip bundles now import as version-locked snapshots. The `-- Build:` header enables locking automatically, and every bundled `<depot>_<manifest>.manifest` that matches an active pin is seeded into the local depot cache. Unmatched manifests are ignored. lua.tools/Luie imports keep their existing filename-based locking behavior.

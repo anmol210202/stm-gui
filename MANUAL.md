@@ -185,7 +185,7 @@ Metadata comes from Steam’s local `appinfo.vdf`, then from a Lua-derived catal
 * `D` or `Esc` — return to details.
 * The selected-size line updates as you toggle.
 
-Use this when a Lua file lists multiple base or DLC depot variants. Deselecting content affects the next install; files already downloaded remain until Steam removes or verifies them.
+Use this when a Lua file lists multiple base or DLC depot variants. Deselecting a depot also adds it to SLSsteam's `DepotBlacklist`, so Steam does not request it and fail on a missing key; reselecting it removes the blacklist entry. Files already downloaded remain until Steam removes or verifies them.
 
 **Cloud Saves**
 

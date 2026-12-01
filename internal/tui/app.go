@@ -576,7 +576,7 @@ func (m *model) toggleDepotRow() {
 		return
 	}
 	depot := rows[m.depotCursor].depot
-	if depot.Shared {
+	if depot.Shared || depot.Blacklisted {
 		return
 	}
 	selected := !m.selectedDepots[depot.ID]
@@ -596,12 +596,19 @@ func (m *model) toggleDepotRow() {
 func (m *model) toggleAllDepots() {
 	allSelected := true
 	for _, depot := range m.depotCatalog {
-		if !depot.Shared && !m.selectedDepots[depot.ID] {
+		if depot.Shared || depot.Blacklisted {
+			continue
+		}
+		if !m.selectedDepots[depot.ID] {
 			allSelected = false
 			break
 		}
 	}
 	for _, depot := range m.depotCatalog {
+		if depot.Blacklisted {
+			m.selectedDepots[depot.ID] = false
+			continue
+		}
 		if depot.Shared {
 			m.selectedDepots[depot.ID] = true
 			continue
@@ -634,7 +641,7 @@ func (m *model) toggleDLC(dlcID int) {
 	selected := !m.selectedDLCs[dlcID]
 	m.selectedDLCs[dlcID] = selected
 	for _, depot := range m.depotCatalog {
-		if depot.DLCAppID == dlcID {
+		if depot.DLCAppID == dlcID && !depot.Blacklisted {
 			m.selectedDepots[depot.ID] = selected
 		}
 	}
@@ -656,7 +663,7 @@ func (m *model) toggleAllDLCs() {
 	for _, dlcID := range m.activeDetails.DLCAppIDs {
 		m.selectedDLCs[dlcID] = !allSelected
 		for _, depot := range m.depotCatalog {
-			if depot.DLCAppID == dlcID {
+			if depot.DLCAppID == dlcID && !depot.Blacklisted {
 				m.selectedDepots[depot.ID] = !allSelected
 			}
 		}
@@ -1566,8 +1573,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.depotCatalog = metadata.ResolveDepotCatalog(msg.info.AppID)
 		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
 		for _, depot := range m.depotCatalog {
-			m.selectedDepots[depot.ID] = true
-			if depot.DLCAppID > 0 {
+			selected := !depot.Blacklisted
+			m.selectedDepots[depot.ID] = selected
+			if selected && depot.DLCAppID > 0 {
 				m.selectedDLCs[depot.DLCAppID] = true
 			}
 		}
@@ -2608,7 +2616,9 @@ func (m model) depotContent() string {
 		}
 		depot := row.depot
 		box := lipgloss.NewStyle().Foreground(ColorOverlay).Render("[ ]")
-		if depot.Shared {
+		if depot.Blacklisted {
+			box = lipgloss.NewStyle().Foreground(ColorNeonYellow).Render("[✖]")
+		} else if depot.Shared {
 			box = lipgloss.NewStyle().Foreground(ColorSubtext).Render("[🔒]")
 		} else if m.selectedDepots[depot.ID] {
 			box = lipgloss.NewStyle().Foreground(ColorNeonGreen).Bold(true).Render("[✓]")

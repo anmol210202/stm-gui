@@ -424,3 +424,34 @@ func TestSLSConfigSaveWithBackup(t *testing.T) {
 		t.Errorf("expected backup file to have initial content: %s", string(backup))
 	}
 }
+
+func TestSLSConfigSaveWithBackupIsAtomic(t *testing.T) {
+	tempDir := t.TempDir()
+	cfgPath := filepath.Join(tempDir, "config.yaml")
+
+	mgr := ParseSLSConfig("UseWhitelist: no\n")
+	for i := 0; i < 10; i++ {
+		mgr.SetScalar("UseWhitelist", "yes")
+		if err := mgr.SaveWithBackup(cfgPath); err != nil {
+			t.Fatalf("SaveWithBackup failed: %v", err)
+		}
+	}
+
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".stm-config-") {
+			t.Fatalf("temporary config file was left behind: %s", entry.Name())
+		}
+	}
+
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0644 {
+		t.Fatalf("unexpected config permissions: %o", info.Mode().Perm())
+	}
+}

@@ -15,7 +15,10 @@ import (
 	"stm/internal/paths"
 )
 
+const luaDepotCacheVersion = 2
+
 type luaDepotCache struct {
+	Version       int        `json:"version"`
 	AppID         int        `json:"app_id"`
 	Source        string     `json:"source"`
 	SourcePath    string     `json:"source_path,omitempty"`
@@ -34,7 +37,12 @@ func loadLuaDepotCache(appID int) *luaDepotCache {
 		return nil
 	}
 	var cache luaDepotCache
-	if err := json.Unmarshal(data, &cache); err != nil || cache.AppID != appID || len(cache.Depots) == 0 {
+	if err := json.Unmarshal(data, &cache); err != nil ||
+		cache.AppID != appID ||
+		len(cache.Depots) == 0 {
+		return nil
+	}
+	if cache.Source != "lua-import" && cache.Version != luaDepotCacheVersion {
 		return nil
 	}
 	return &cache
@@ -56,7 +64,7 @@ func saveLuaDepotCache(appID int, source, sourcePath string, depots []AppDepot) 
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	cache := luaDepotCache{AppID: appID, Source: source, SourcePath: sourcePath, Depots: depots}
+	cache := luaDepotCache{Version: luaDepotCacheVersion, AppID: appID, Source: source, SourcePath: sourcePath, Depots: depots}
 	if sourcePath != "" {
 		if info, err := os.Stat(sourcePath); err == nil && !info.IsDir() {
 			cache.SourceSize = info.Size()
@@ -95,18 +103,23 @@ func luaDepots(file *luafile.File) []AppDepot {
 	if file == nil || file.AppID <= 0 || len(file.Depots) == 0 {
 		return nil
 	}
+	blacklisted := make(map[int]bool, len(file.BlacklistedDepots))
+	for _, id := range file.BlacklistedDepots {
+		blacklisted[id] = true
+	}
 	depots := make([]AppDepot, 0, len(file.Depots))
 	for _, depot := range file.Depots {
 		if depot.ID <= 0 || depot.ID == file.AppID {
 			continue
 		}
 		depots = append(depots, AppDepot{
-			ID:       depot.ID,
-			Role:     depot.Role,
-			Size:     depot.Size,
-			OSList:   depot.OSList,
-			DLCAppID: depot.DLCAppID,
-			Shared:   depot.Role == "shared",
+			ID:          depot.ID,
+			Role:        depot.Role,
+			Size:        depot.Size,
+			OSList:      depot.OSList,
+			DLCAppID:    depot.DLCAppID,
+			Shared:      depot.Role == "shared",
+			Blacklisted: blacklisted[depot.ID],
 		})
 	}
 	return depots
@@ -313,6 +326,9 @@ func mergeDepot(appinfo, lua AppDepot) AppDepot {
 		if merged.Role == "base" {
 			merged.Role = "shared"
 		}
+	}
+	if lua.Blacklisted {
+		merged.Blacklisted = true
 	}
 	merged.OSList = mergeStringLists(merged.OSList, lua.OSList)
 	if lua.Size > 0 {

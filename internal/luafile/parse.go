@@ -28,6 +28,7 @@ var (
 	luaSectionShareRe = regexp.MustCompile(`(?i)\b(shared\s+depots?|runtimes?|redistributables?)\b`)
 	luaOSTagRe        = regexp.MustCompile(`(?i)\b(windows|linux|macosx?|android)\b`)
 	luaBuildCommentRe = regexp.MustCompile(`(?i)^--\s*build\s*:\s*(\d+)`)
+	luaBlacklistRe    = regexp.MustCompile(`(?i)\bdepots?\s+([0-9][0-9,\s]*):\s*blacklisted`)
 )
 
 // CommentAppNames extracts human-readable names for bare addappid entries from
@@ -162,14 +163,15 @@ type Depot struct {
 
 // File is a statically parsed SteamTools/LuaTools/Lumen Lua script.
 type File struct {
-	SourcePath string
-	SHA256     string
-	AppID      int
-	BuildID    string
-	Entries    []Entry
-	Pins       []Pin
-	Depots     []Depot
-	Tokens     map[int]string
+	SourcePath        string
+	SHA256            string
+	AppID             int
+	BuildID           string
+	Entries           []Entry
+	Pins              []Pin
+	Depots            []Depot
+	BlacklistedDepots []int
+	Tokens            map[int]string
 }
 
 // ParseBytes parses a Lua file without executing it.
@@ -198,6 +200,7 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 
 	var legacy []Pin
 	depots := make(map[int]*Depot)
+	blacklisted := make(map[int]bool)
 	sectionRole := "base"
 	sectionDLCID := 0
 	sawSection := false
@@ -255,6 +258,14 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 				if f.AppID > 0 && ids[0] != f.AppID {
 					sectionRole = "dlc"
 					sawSection = true
+				}
+			}
+			if match := luaBlacklistRe.FindStringSubmatch(comment); match != nil {
+				for _, part := range strings.Split(match[1], ",") {
+					id, err := strconv.Atoi(strings.TrimSpace(part))
+					if err == nil && id > 0 {
+						blacklisted[id] = true
+					}
 				}
 			}
 		}
@@ -348,6 +359,10 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 		}
 		f.Depots = append(f.Depots, *depot)
 	}
+	for id := range blacklisted {
+		f.BlacklistedDepots = append(f.BlacklistedDepots, id)
+	}
+	sort.Ints(f.BlacklistedDepots)
 	if err := f.resolveLegacyPins(legacy); err != nil {
 		return nil, err
 	}

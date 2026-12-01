@@ -105,6 +105,7 @@ type HandoffOptions struct {
 	PreservePins           bool
 	LocalManifestFiles     map[int][]byte
 	SelectedDepots         map[int]bool
+	BlacklistedDepots      []int
 	SelectionAuthoritative bool
 	PreserveUnlistedDLCs   bool
 	IgnoreMetadataBudget   bool
@@ -188,6 +189,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	if opts.AppTokens == nil {
 		opts.AppTokens = make(map[int]string)
 	}
+	filterBlacklistedDepots(&opts)
 	storeDLCIDs := append([]int(nil), opts.DLCAppIDs...)
 	if opts.SelectionAuthoritative {
 		filterSelectedDepotMaps(&opts)
@@ -241,6 +243,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 
 	mgr := install.ParseSLSConfig(string(content))
+	applyBlacklistedDepots(&opts, mgr)
 	if opts.SelectionAuthoritative {
 		pruneUnselectedContent(&opts, mgr)
 	}
@@ -1196,7 +1199,35 @@ func filterSelectedDepotMaps(opts *HandoffOptions) {
 	}
 }
 
+func filterBlacklistedDepots(opts *HandoffOptions) {
+	for _, depotID := range opts.BlacklistedDepots {
+		if depotID <= 0 {
+			continue
+		}
+		delete(opts.DepotKeys, depotID)
+		delete(opts.ManifestIDs, depotID)
+		delete(opts.PinnedManifests, depotID)
+		delete(opts.LocalManifestFiles, depotID)
+		if opts.SelectedDepots != nil {
+			opts.SelectedDepots[depotID] = false
+		}
+	}
+}
+
+func applyBlacklistedDepots(opts *HandoffOptions, mgr *install.SLSConfigManager) {
+	for _, depotID := range opts.BlacklistedDepots {
+		if depotID <= 0 {
+			continue
+		}
+		mgr.AddAppID("DepotBlacklist", depotID)
+		mgr.RemoveAppID("AdditionalDepots", depotID)
+		mgr.RemoveMapEntry("ManifestIds", strconv.Itoa(depotID))
+		mgr.RemoveMapEntry("DecryptionKeys", strconv.Itoa(depotID))
+	}
+}
+
 func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager) {
+	catalog := metadata.ResolveDepotCatalog(opts.AppID)
 	if !opts.PreserveUnlistedDLCs {
 		selectedDLCs := make(map[int]bool, len(opts.DLCAppIDs))
 		for _, id := range opts.DLCAppIDs {
@@ -1216,13 +1247,43 @@ func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager)
 	if opts.SelectedDepots == nil {
 		return
 	}
-	for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
+	syncDepotBlacklist(opts, mgr, catalog)
+	for _, depot := range catalog {
 		if depot.Shared || opts.SelectedDepots[depot.ID] {
 			continue
 		}
 		mgr.RemoveAppID("AdditionalDepots", depot.ID)
 		mgr.RemoveMapEntry("ManifestIds", strconv.Itoa(depot.ID))
 		mgr.RemoveMapEntry("DecryptionKeys", strconv.Itoa(depot.ID))
+	}
+}
+
+// syncDepotBlacklist prevents Steam from requesting depots the user did not
+// select. Without this, SLSsteam can still auto-add an appinfo depot and fail
+// with "Missing decryption key" after the key was pruned.
+func syncDepotBlacklist(opts *HandoffOptions, mgr *install.SLSConfigManager, catalog []metadata.AppDepot) {
+	known := make(map[int]bool, len(catalog))
+	for _, depot := range catalog {
+		known[depot.ID] = true
+		selected, ok := opts.SelectedDepots[depot.ID]
+		if !ok {
+			continue
+		}
+		if depot.Shared || selected {
+			mgr.RemoveAppID("DepotBlacklist", depot.ID)
+			continue
+		}
+		mgr.AddAppID("DepotBlacklist", depot.ID)
+	}
+	for depotID, selected := range opts.SelectedDepots {
+		if known[depotID] {
+			continue
+		}
+		if selected {
+			mgr.RemoveAppID("DepotBlacklist", depotID)
+			continue
+		}
+		mgr.AddAppID("DepotBlacklist", depotID)
 	}
 }
 

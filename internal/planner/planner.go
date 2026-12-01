@@ -42,6 +42,7 @@ type Input struct {
 	Type             string
 	Language         string
 	DLCIDs           []int
+	DepotIDs         []int
 	Keys             map[string]string
 	ManifestIDs      map[string]string
 	ConfigKeys       map[string]string
@@ -73,6 +74,11 @@ func Collect(appID int, name, appType string, dlcIDs []int, language string) Inp
 	}
 	if input.Language == "" {
 		input.Language = "english"
+	}
+	for _, depot := range metadata.ResolveDepotCatalog(appID) {
+		if depot.ID > 0 {
+			input.DepotIDs = append(input.DepotIDs, depot.ID)
+		}
 	}
 
 	if ks, err := metadata.LoadKeyStore(); err == nil && ks != nil {
@@ -123,19 +129,14 @@ func Build(input Input) Plan {
 
 	depotIDs := map[string]bool{strconv.Itoa(input.AppID): true}
 	for _, id := range input.DLCIDs {
-		depotIDs[strconv.Itoa(id)] = true
+		if id > 0 {
+			depotIDs[strconv.Itoa(id)] = true
+		}
 	}
-	for id := range input.Keys {
-		depotIDs[id] = true
-	}
-	for id := range input.ManifestIDs {
-		depotIDs[id] = true
-	}
-	for id := range input.ConfigKeys {
-		depotIDs[id] = true
-	}
-	for id := range input.ConfigManifests {
-		depotIDs[id] = true
+	for _, id := range input.DepotIDs {
+		if id > 0 {
+			depotIDs[strconv.Itoa(id)] = true
+		}
 	}
 	for id := range depotIDs {
 		key := input.Keys[id]

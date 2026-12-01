@@ -1447,3 +1447,93 @@ func TestPerformHandoffPreservesUnlistedDLCsWhenDLCListIncomplete(t *testing.T) 
 		t.Fatalf("expected existing DLC 622 preserved, got %v", ids)
 	}
 }
+
+func TestSyncDepotBlacklistTracksSelection(t *testing.T) {
+	mgr := install.ParseSLSConfig("")
+	opts := HandoffOptions{
+		SelectedDepots: map[int]bool{
+			100: true,
+			200: false,
+			300: false,
+		},
+	}
+	catalog := []metadata.AppDepot{
+		{ID: 100},
+		{ID: 200},
+		{ID: 300, Shared: true},
+	}
+
+	syncDepotBlacklist(&opts, mgr, catalog)
+	ids := mgr.GetAppIDs("DepotBlacklist")
+	if containsAppID(ids, 100) {
+		t.Fatalf("selected depot was blacklisted: %v", ids)
+	}
+	if !containsAppID(ids, 200) {
+		t.Fatalf("deselected depot was not blacklisted: %v", ids)
+	}
+	if containsAppID(ids, 300) {
+		t.Fatalf("shared depot was blacklisted: %v", ids)
+	}
+
+	opts.SelectedDepots[100] = false
+	opts.SelectedDepots[200] = true
+	syncDepotBlacklist(&opts, mgr, catalog)
+	ids = mgr.GetAppIDs("DepotBlacklist")
+	if !containsAppID(ids, 100) || containsAppID(ids, 200) {
+		t.Fatalf("blacklist did not follow selection changes: %v", ids)
+	}
+}
+
+func TestBlacklistedDepotsAreFilteredAndApplied(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	opts := HandoffOptions{
+		BlacklistedDepots: []int{2050652},
+		DepotKeys:         map[int]string{2050652: key, 2050651: key},
+		ManifestIDs:       map[int]string{2050652: "1", 2050651: "2"},
+		PinnedManifests:   map[int]string{2050652: "1", 2050651: "2"},
+		LocalManifestFiles: map[int][]byte{
+			2050652: []byte("blacklisted"),
+			2050651: []byte("kept"),
+		},
+		SelectedDepots: map[int]bool{2050652: true, 2050651: true},
+	}
+
+	filterBlacklistedDepots(&opts)
+	if _, ok := opts.DepotKeys[2050652]; ok {
+		t.Fatal("blacklisted depot key was not removed")
+	}
+	if _, ok := opts.ManifestIDs[2050652]; ok {
+		t.Fatal("blacklisted depot manifest was not removed")
+	}
+	if _, ok := opts.PinnedManifests[2050652]; ok {
+		t.Fatal("blacklisted depot pin was not removed")
+	}
+	if _, ok := opts.LocalManifestFiles[2050652]; ok {
+		t.Fatal("blacklisted depot manifest file was not removed")
+	}
+	if opts.SelectedDepots[2050652] {
+		t.Fatal("blacklisted depot remained selected")
+	}
+	if _, ok := opts.DepotKeys[2050651]; !ok {
+		t.Fatal("non-blacklisted depot key was removed")
+	}
+
+	mgr := install.ParseSLSConfig("")
+	mgr.AddAppID("AdditionalDepots", 2050652)
+	mgr.SetMapEntry("ManifestIds", "2050652", "1")
+	mgr.SetMapEntry("DecryptionKeys", "2050652", key)
+	applyBlacklistedDepots(&opts, mgr)
+
+	if !containsAppID(mgr.GetAppIDs("DepotBlacklist"), 2050652) {
+		t.Fatalf("blacklisted depot missing from DepotBlacklist: %v", mgr.GetAppIDs("DepotBlacklist"))
+	}
+	if containsAppID(mgr.GetAppIDs("AdditionalDepots"), 2050652) {
+		t.Fatalf("blacklisted depot remained in AdditionalDepots: %v", mgr.GetAppIDs("AdditionalDepots"))
+	}
+	if _, ok := mgr.GetMapEntry("ManifestIds", "2050652"); ok {
+		t.Fatal("blacklisted depot manifest remained in config")
+	}
+	if _, ok := mgr.GetMapEntry("DecryptionKeys", "2050652"); ok {
+		t.Fatal("blacklisted depot key remained in config")
+	}
+}

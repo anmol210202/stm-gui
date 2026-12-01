@@ -3,6 +3,7 @@ package install
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -569,11 +570,45 @@ func (m *SLSConfigManager) Serialize() string {
 func (m *SLSConfigManager) SaveWithBackup(filePath string) error {
 	if data, err := os.ReadFile(filePath); err == nil && len(data) > 0 {
 		bakPath := filePath + ".stm.bak"
-		_ = os.WriteFile(bakPath, data, 0644)
+		_ = writeFileAtomic(bakPath, data, 0644)
 	}
 
 	content := m.Serialize()
-	return os.WriteFile(filePath, []byte(content), 0644)
+	return writeFileAtomic(filePath, []byte(content), 0644)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".stm-config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func appIDEntryMatches(e *yamlElement, section, appIDStr string) bool {

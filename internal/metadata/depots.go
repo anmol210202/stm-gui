@@ -19,6 +19,7 @@ type AppDepot struct {
 	Arch         string
 	DLCAppID     int
 	Shared       bool
+	Blacklisted  bool
 	DepotFromApp int
 }
 

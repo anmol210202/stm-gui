@@ -564,6 +564,8 @@ func TestPrepareLuaImportHubcapZipSeedsManifests(t *testing.T) {
 	keyC := strings.Repeat("c", 64)
 	lua := `-- 2050650's Lua and Manifest Created by Hubcap Manifest
 -- Build: 22377325 (public branch)
+-- Blacklisted Depots: 1
+--   Depot 2050652: Blacklisted
 -- MAIN APP DEPOTS
 addappid(2050650, 1, "` + keyA + `")
 addappid(2050651, 1, "` + keyB + `")
@@ -619,6 +621,9 @@ setManifestid(2109300, "5618180671040197314", 10657209584)
 	}
 	if len(prepared.opts.LocalManifestFiles) != 2 {
 		t.Fatalf("expected two matching manifests, got %+v", prepared.opts.LocalManifestFiles)
+	}
+	if len(prepared.opts.BlacklistedDepots) != 1 || prepared.opts.BlacklistedDepots[0] != 2050652 {
+		t.Fatalf("unexpected blacklisted depots: %v", prepared.opts.BlacklistedDepots)
 	}
 	if string(prepared.opts.LocalManifestFiles[2050651]) != "base-manifest" {
 		t.Fatalf("missing base manifest: %+v", prepared.opts.LocalManifestFiles)
