@@ -5,11 +5,26 @@ dist/
 *.o
 *.a
 *.so
+*.test
+*.out
+coverage.*
+*.prof
 
 # Test & diagnostic logs
 log
 *.log
 .stm_test_*
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local scratch
+*.tmp
+.cache/
 
 # IDE / Editor clutter
 .idea/
