@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"stm/internal/paths"
@@ -28,6 +30,11 @@ const (
 var downloadURLs = []string{archiveURL, archiveFallback}
 
 var httpClient = &http.Client{Timeout: 45 * time.Second}
+
+var (
+	ensureMu sync.Mutex
+	infoMu   sync.Mutex
+)
 
 // InstallDir is the managed portable SteamCMD location.
 func InstallDir() string {
@@ -70,6 +77,8 @@ func Path() (string, error) {
 
 // EnsureInstalled downloads and extracts the managed portable SteamCMD archive.
 func EnsureInstalled() error {
+	ensureMu.Lock()
+	defer ensureMu.Unlock()
 	if Installed() {
 		return nil
 	}
@@ -216,6 +225,8 @@ func Info(appID int) ([]byte, error) {
 	if appID <= 0 {
 		return nil, fmt.Errorf("invalid app ID: %d", appID)
 	}
+	infoMu.Lock()
+	defer infoMu.Unlock()
 	path, err := Path()
 	if err != nil {
 		return nil, err
@@ -234,6 +245,14 @@ func Info(appID int) ([]byte, error) {
 	} else {
 		cmd.Dir = os.TempDir()
 	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
 
 	var stdout, stderr limitedBuffer
 	stdout.limit = maxOutputSize
