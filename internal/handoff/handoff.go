@@ -90,21 +90,23 @@ func (t *phaseTimer) close() {
 
 // HandoffOptions configures the handoff operation for an application.
 type HandoffOptions struct {
-	AppID                int
-	AppName              string
-	DLCAppIDs            []int
-	DLCDetails           map[int]string
-	DepotKeys            map[int]string
-	ManifestIDs          map[int]string
-	AppTokens            map[int]string
-	LibraryIndex         int
-	AutoInstall          bool
-	ConfigPath           string
-	ImportSource         string
-	PinnedManifests      map[int]string
-	PreservePins         bool
-	LocalManifestFiles   map[int][]byte
-	IgnoreMetadataBudget bool
+	AppID                  int
+	AppName                string
+	DLCAppIDs              []int
+	DLCDetails             map[int]string
+	DepotKeys              map[int]string
+	ManifestIDs            map[int]string
+	AppTokens              map[int]string
+	LibraryIndex           int
+	AutoInstall            bool
+	ConfigPath             string
+	ImportSource           string
+	PinnedManifests        map[int]string
+	PreservePins           bool
+	LocalManifestFiles     map[int][]byte
+	SelectedDepots         map[int]bool
+	SelectionAuthoritative bool
+	IgnoreMetadataBudget   bool
 }
 
 // HandoffResult contains the outcome of the handoff operation.
@@ -186,6 +188,9 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		opts.AppTokens = make(map[int]string)
 	}
 	storeDLCIDs := append([]int(nil), opts.DLCAppIDs...)
+	if opts.SelectionAuthoritative {
+		filterSelectedDepotMaps(&opts)
+	}
 	pinConflicts := applyPinnedManifests(&opts)
 
 	CleanZeroDepotACF(opts.AppID)
@@ -217,6 +222,9 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	luaResult := <-luaCh
 	luaDLCIDs := append([]int(nil), luaResult.opts.DLCAppIDs...)
 	mergeHandoffOptions(&opts, luaResult.opts)
+	if opts.SelectionAuthoritative {
+		filterSelectedDepotMaps(&opts)
+	}
 	metadataWarning := luaResult.warning
 	if len(pinConflicts) > 0 {
 		if metadataWarning != "" {
@@ -232,6 +240,9 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 
 	mgr := install.ParseSLSConfig(string(content))
+	if opts.SelectionAuthoritative {
+		pruneUnselectedContent(&opts, mgr)
+	}
 	mgr.EnsureStandardSchema()
 	mgr.SetScalar("API", "yes")
 	mgr.SetScalar("Plugins", "yes")
@@ -1066,6 +1077,28 @@ func dlcDetailsFor(parentID int, appIDs []int, names map[int]string) map[int]str
 }
 
 func mergeDLCSources(opts *HandoffOptions, mgr *install.SLSConfigManager, storeIDs, luaIDs []int) map[string]int {
+	if opts.SelectionAuthoritative {
+		names := cloneIntStringMap(opts.DLCDetails)
+		ids := make([]int, 0, len(opts.DLCAppIDs))
+		seen := make(map[int]bool, len(opts.DLCAppIDs))
+		for _, id := range opts.DLCAppIDs {
+			if id <= 0 || id == opts.AppID || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+			if metadata.IsPlaceholderDLCName(id, names[id]) {
+				if name := strings.TrimSpace(metadata.ResolveAppName(id)); name != "" {
+					names[id] = name
+				}
+			}
+		}
+		sort.Ints(ids)
+		opts.DLCAppIDs = ids
+		opts.DLCDetails = names
+		return map[string]int{"store": len(ids), "lua": 0, "config": 0, "state": 0, "final": len(ids)}
+	}
+
 	configured := mgr.GetDLCData(opts.AppID)
 	stateIDs := []int{}
 	if record, ok, err := appstate.Get(opts.AppID); err == nil && ok {
@@ -1133,6 +1166,63 @@ func mergeDLCSources(opts *HandoffOptions, mgr *install.SLSConfigManager, storeI
 	}
 }
 
+func filterSelectedDepotMaps(opts *HandoffOptions) {
+	if opts.SelectedDepots == nil {
+		return
+	}
+	keep := func(depotID int) bool {
+		return opts.SelectedDepots[depotID]
+	}
+	for id := range opts.DepotKeys {
+		if !keep(id) {
+			delete(opts.DepotKeys, id)
+		}
+	}
+	for id := range opts.ManifestIDs {
+		if !keep(id) {
+			delete(opts.ManifestIDs, id)
+		}
+	}
+	for id := range opts.PinnedManifests {
+		if !keep(id) {
+			delete(opts.PinnedManifests, id)
+		}
+	}
+	for id := range opts.LocalManifestFiles {
+		if !keep(id) {
+			delete(opts.LocalManifestFiles, id)
+		}
+	}
+}
+
+func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager) {
+	selectedDLCs := make(map[int]bool, len(opts.DLCAppIDs))
+	for _, id := range opts.DLCAppIDs {
+		selectedDLCs[id] = true
+	}
+	for dlcID := range mgr.GetDLCData(opts.AppID) {
+		if selectedDLCs[dlcID] {
+			continue
+		}
+		mgr.RemoveAppID("AdditionalApps", dlcID)
+		mgr.RemoveAppID("AdditionalDepots", dlcID)
+		mgr.RemoveMapEntry("ManifestIds", strconv.Itoa(dlcID))
+		mgr.RemoveMapEntry("DecryptionKeys", strconv.Itoa(dlcID))
+	}
+
+	if opts.SelectedDepots == nil {
+		return
+	}
+	for _, depot := range metadata.ResolveAppDepots(opts.AppID) {
+		if depot.Shared || opts.SelectedDepots[depot.ID] {
+			continue
+		}
+		mgr.RemoveAppID("AdditionalDepots", depot.ID)
+		mgr.RemoveMapEntry("ManifestIds", strconv.Itoa(depot.ID))
+		mgr.RemoveMapEntry("DecryptionKeys", strconv.Itoa(depot.ID))
+	}
+}
+
 func installPrerequisiteIssues(opts HandoffOptions, mrcs map[string]string, manifestsSeeded int) []string {
 	var issues []string
 	usableDepots := 0
@@ -1162,6 +1252,10 @@ func cloneHandoffOptions(opts *HandoffOptions) *HandoffOptions {
 	clone.ManifestIDs = cloneIntStringMap(opts.ManifestIDs)
 	clone.AppTokens = cloneIntStringMap(opts.AppTokens)
 	clone.PinnedManifests = cloneIntStringMap(opts.PinnedManifests)
+	clone.SelectedDepots = make(map[int]bool, len(opts.SelectedDepots))
+	for id, selected := range opts.SelectedDepots {
+		clone.SelectedDepots[id] = selected
+	}
 	clone.LocalManifestFiles = make(map[int][]byte, len(opts.LocalManifestFiles))
 	for depotID, data := range opts.LocalManifestFiles {
 		clone.LocalManifestFiles[depotID] = append([]byte(nil), data...)

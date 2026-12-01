@@ -19,6 +19,7 @@ const (
 type binaryVDFNode struct {
 	children map[string]*binaryVDFNode
 	value    string
+	number   uint64
 }
 
 type appInfoParser struct {
@@ -65,13 +66,25 @@ func ResolveAppNameFromAppInfo(appID int) string {
 }
 
 func parseAppInfoName(data []byte, appID int) string {
-	if len(data) < 16 {
+	appInfo := parseAppInfoNode(data, appID)
+	if appInfo == nil {
 		return ""
+	}
+	common := appInfo.children["common"]
+	if common == nil || common.children["name"] == nil {
+		return ""
+	}
+	return strings.TrimSpace(common.children["name"].value)
+}
+
+func parseAppInfoNode(data []byte, appID int) *binaryVDFNode {
+	if len(data) < 16 {
+		return nil
 	}
 	magic := binary.LittleEndian.Uint32(data)
 	v41 := magic == appInfoMagicV41
 	if !v41 && magic != appInfoMagicV40 {
-		return ""
+		return nil
 	}
 
 	parser := &appInfoParser{data: data}
@@ -79,7 +92,7 @@ func parseAppInfoName(data []byte, appID int) string {
 	if v41 {
 		tableOffset := binary.LittleEndian.Uint64(data[8:16])
 		if tableOffset >= uint64(len(data)) {
-			return ""
+			return nil
 		}
 		parser.pos = int(tableOffset) + 4
 		parser.strings = parser.parseStringTable()
@@ -91,31 +104,23 @@ func parseAppInfoName(data []byte, appID int) string {
 		id := binary.LittleEndian.Uint32(data[pos : pos+4])
 		size := binary.LittleEndian.Uint32(data[pos+4 : pos+8])
 		if id == 0 {
-			return ""
+			return nil
 		}
 		if size < 60 || uint64(pos)+8+uint64(size) > uint64(len(data)) {
-			return ""
+			return nil
 		}
 		end := pos + 8 + int(size)
 		if int(id) == appID {
 			parser.pos = pos + 68
 			node, ok := parser.parseObject(0)
 			if !ok || node == nil {
-				return ""
+				return nil
 			}
-			appInfo := node.children["appinfo"]
-			if appInfo == nil {
-				return ""
-			}
-			common := appInfo.children["common"]
-			if common == nil || common.children["name"] == nil {
-				return ""
-			}
-			return strings.TrimSpace(common.children["name"].value)
+			return node.children["appinfo"]
 		}
 		pos = end
 	}
-	return ""
+	return nil
 }
 
 func (p *appInfoParser) parseStringTable() []string {
@@ -164,17 +169,21 @@ func (p *appInfoParser) parseObject(depth int) (*binaryVDFNode, bool) {
 			}
 			child.value = value
 		case 0x02, 0x03, 0x04, 0x06:
-			if !p.skip(4) {
+			if p.pos+4 > len(p.data) {
 				return node, false
 			}
+			child.number = uint64(binary.LittleEndian.Uint32(p.data[p.pos : p.pos+4]))
+			p.pos += 4
 		case 0x05:
 			if _, ok := p.readWideString(); !ok {
 				return node, false
 			}
 		case 0x07:
-			if !p.skip(8) {
+			if p.pos+8 > len(p.data) {
 				return node, false
 			}
+			child.number = binary.LittleEndian.Uint64(p.data[p.pos : p.pos+8])
+			p.pos += 8
 		default:
 			return node, false
 		}

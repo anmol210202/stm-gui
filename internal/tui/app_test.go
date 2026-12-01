@@ -612,11 +612,23 @@ func TestTUIDetailsViewAndDLCToggle(t *testing.T) {
 
 	newM2, _ := updated.Update(runeKey(' '))
 	toggled := newM2.(model)
-	if toggled.selectedDLCs[621] || toggled.selectedDLCs[622] {
-		t.Fatalf("expected DLCs to be toggled off after space")
+	if toggled.selectedDLCs[621] || !toggled.selectedDLCs[622] {
+		t.Fatalf("expected space to toggle only the first DLC, got %+v", toggled.selectedDLCs)
 	}
 
-	view := toggled.View()
+	newM3, _ := toggled.Update(runeKey('A'))
+	allOn := newM3.(model)
+	if !allOn.selectedDLCs[621] || !allOn.selectedDLCs[622] {
+		t.Fatalf("expected A to toggle all DLCs on, got %+v", allOn.selectedDLCs)
+	}
+
+	newM4, _ := allOn.Update(runeKey('A'))
+	allOff := newM4.(model)
+	if allOff.selectedDLCs[621] || allOff.selectedDLCs[622] {
+		t.Fatalf("expected A to toggle all DLCs off, got %+v", allOff.selectedDLCs)
+	}
+
+	view := allOff.View()
 	if !strings.Contains(view, "Portal 2") || !strings.Contains(view, "Install in Steam") {
 		t.Fatalf("expected details view to contain title and action buttons, got:\n%s", view)
 	}
@@ -1373,5 +1385,90 @@ func TestTUICloudScanFailureKeepsCachedApps(t *testing.T) {
 	}
 	if updated.cloudStatus.ScanState != "error" {
 		t.Fatalf("expected error scan state, got %q", updated.cloudStatus.ScanState)
+	}
+}
+
+func TestTUIDepotViewTogglesAndSizes(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{AppID: 2050650, Name: "Resident Evil 4"}
+	m.inDetailsView = true
+	m.depotCatalog = []metadata.AppDepot{
+		{ID: 2050651, Role: "base", Size: 61570727500, Branch: "public"},
+		{ID: 2050652, Role: "base", Size: 67437524207, Branch: "public"},
+		{ID: 228988, Role: "shared", Shared: true},
+	}
+	m.selectedDepots = map[int]bool{2050651: true, 2050652: true, 228988: true}
+
+	next, _ := m.Update(runeKey('D'))
+	m = next.(model)
+	if !m.inDepotView {
+		t.Fatal("expected D to open depot view")
+	}
+	view := m.View()
+	for _, want := range []string{"Base Content", "57.3 GiB", "62.8 GiB", "Selected size:", "Shared / Runtime"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected depot view to contain %q, got:\n%s", want, view)
+		}
+	}
+
+	next, _ = m.Update(runeKey(' '))
+	m = next.(model)
+	if m.selectedDepots[2050651] || !m.selectedDepots[2050652] {
+		t.Fatalf("expected space to toggle only the first base depot, got %+v", m.selectedDepots)
+	}
+
+	next, _ = m.Update(runeKey('A'))
+	m = next.(model)
+	if !m.selectedDepots[2050651] || !m.selectedDepots[2050652] || !m.selectedDepots[228988] {
+		t.Fatalf("expected A to select all depots, got %+v", m.selectedDepots)
+	}
+
+	next, _ = m.Update(runeKey('A'))
+	m = next.(model)
+	if m.selectedDepots[2050651] || m.selectedDepots[2050652] || !m.selectedDepots[228988] {
+		t.Fatalf("expected A to deselect selectable depots but keep shared, got %+v", m.selectedDepots)
+	}
+}
+
+func TestTUIDepotMetadataAsyncUpdate(t *testing.T) {
+	setupTUITestEnv(t)
+	t.Setenv("STM_DEPOT_METADATA", "auto")
+
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{AppID: 2050650, Name: "Resident Evil 4"}
+	m.inDetailsView = true
+	m.depotFetching = true
+	m.selectedDLCs = map[int]bool{2109300: true}
+
+	next, _ := m.Update(depotMetadataDoneMsg{meta: metadata.DepotMetadata{
+		AppID:  2050650,
+		Source: "steamcmd-api",
+		Depots: []metadata.AppDepot{
+			{ID: 2050651, Role: "base", Size: 61570727500},
+			{ID: 2050652, Role: "base", Size: 67437524207},
+			{ID: 2050655, Role: "dlc", DLCAppID: 2109300, Size: 10733473822},
+		},
+	}})
+	m = next.(model)
+	if m.depotFetching {
+		t.Fatal("expected fetching flag to clear")
+	}
+	if m.depotSource != "steamcmd-api" || len(m.depotCatalog) != 3 {
+		t.Fatalf("unexpected metadata state: source=%q catalog=%d", m.depotSource, len(m.depotCatalog))
+	}
+	if !m.selectedDepots[2050651] || !m.selectedDepots[2050655] {
+		t.Fatalf("expected depots selected by default: %+v", m.selectedDepots)
+	}
+	if strings.Contains(m.statusMsg, "failed") {
+		t.Fatalf("unexpected status: %q", m.statusMsg)
+	}
+
+	m.depotFetching = false
+	next, cmd := m.Update(runeKey('F'))
+	m = next.(model)
+	if !m.depotFetching || cmd == nil {
+		t.Fatal("expected F to start a depot metadata refresh")
 	}
 }

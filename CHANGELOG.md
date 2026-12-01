@@ -2,6 +2,18 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.5
+
+Kept the detail-pane install/back buttons visible when an app has a long DLC list by limiting the visible DLC rows and keeping the rest scrollable. No data, config, or install behavior changed.
+
+## v3.6.4
+
+Depot Selection now self-heals when Steam’s local `appinfo.vdf` lacks an app. It reads the normalized appinfo cache, then refreshes from the SteamCMD appinfo API with a 24-hour TTL and atomic cache writes. TUI fetches run asynchronously; `F` forces a refresh and `STM_DEPOT_METADATA=off` keeps metadata local-only. Local appinfo wins when present, and manual depot selection remains the fallback.
+
+## v3.6.3
+
+Added metadata-driven Depot Selection to the TUI. Details now distinguishes base, DLC, shared/runtime, and unknown depots by Steam appinfo metadata, shows sizes, and lets the user select exact depots without hardcoded IDs. DLC selection is authoritative for TUI installs: `Space` toggles the highlighted DLC, `Shift+Space`/`A` toggles all, and deselected DLCs/depots are pruned from the managed config. This fixes duplicate base/DLC depots inflating installs and previously deselected DLCs remaining unlocked.
+
 ## v3.6.2
 
 Cloud status and list no longer block on remote scans. They render local/auth state and the last cached scan immediately, while a background scan refreshes the app list. `--wait` blocks for a fresh scan, `--no-scan` stays on the cache, and `STM_CLOUD_SCAN_TIMEOUT` controls the scan budget. Human-facing status now calls the synced hook mode `local-first`; the `local-only` token remains unchanged for launcher compatibility.

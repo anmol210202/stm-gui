@@ -1316,3 +1316,76 @@ func TestIgnoreMetadataBudgetFromEnv(t *testing.T) {
 		t.Fatal("non-empty env must ignore the budget")
 	}
 }
+
+func TestPerformHandoffAuthoritativeSelectionPrunesDLCs(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	mgr.SetDLCData(620, map[int]string{621: "DLC One", 622: "DLC Two"})
+	for _, id := range []int{620, 621, 622} {
+		mgr.AddAppID("AdditionalApps", id)
+	}
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Portal 2",
+		DLCAppIDs:              []int{621},
+		DLCDetails:             map[int]string{621: "DLC One"},
+		DepotKeys:              map[int]string{621: strings.Repeat("a", 64)},
+		ManifestIDs:            map[int]string{621: "9876543210987654321"},
+		SelectedDepots:         map[int]bool{621: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr = install.ParseSLSConfig(string(content))
+	if dlcData := mgr.GetDLCData(620); len(dlcData) != 1 || dlcData[621] != "DLC One" {
+		t.Fatalf("unexpected DlcData: %+v", dlcData)
+	}
+	if ids := mgr.GetAppIDs("AdditionalApps"); containsAppID(ids, 622) {
+		t.Fatalf("deselected DLC 622 remained in AdditionalApps: %v", ids)
+	}
+}
+
+func TestFilterSelectedDepotMaps(t *testing.T) {
+	opts := HandoffOptions{
+		SelectedDepots:     map[int]bool{621: true},
+		DepotKeys:          map[int]string{621: "a", 622: "b"},
+		ManifestIDs:        map[int]string{621: "1", 622: "2"},
+		PinnedManifests:    map[int]string{621: "1", 622: "2"},
+		LocalManifestFiles: map[int][]byte{621: []byte("a"), 622: []byte("b")},
+	}
+	filterSelectedDepotMaps(&opts)
+	if len(opts.DepotKeys) != 1 || opts.DepotKeys[621] == "" {
+		t.Fatalf("unexpected depot keys: %+v", opts.DepotKeys)
+	}
+	if len(opts.ManifestIDs) != 1 || opts.ManifestIDs[621] == "" {
+		t.Fatalf("unexpected manifests: %+v", opts.ManifestIDs)
+	}
+	if len(opts.PinnedManifests) != 1 || opts.PinnedManifests[621] == "" {
+		t.Fatalf("unexpected pinned manifests: %+v", opts.PinnedManifests)
+	}
+	if len(opts.LocalManifestFiles) != 1 || len(opts.LocalManifestFiles[621]) == 0 {
+		t.Fatalf("unexpected local manifests: %+v", opts.LocalManifestFiles)
+	}
+}

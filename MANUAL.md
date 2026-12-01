@@ -161,12 +161,30 @@ The TUI has five tabs:
 
 **Details**
 
-* `↑`/`↓` — scroll the DLC list.
-* `Space` — toggle all DLCs.
+* `↑`/`↓` — move the DLC cursor.
+* `Space` — toggle the highlighted DLC.
+* `Shift+Space` or `A` — toggle all DLCs.
+* `D` — open Depot Selection.
 * `Enter` or `i` — add and install in Steam.
 * `a` — unlock in the library only.
 * `g` — generate achievements.
 * `Esc` — back.
+
+**Depot Selection**
+
+Depot Selection lists the app’s base content, DLC depots, shared/runtime depots, and unknown/optional depots with their sizes. It is metadata-driven; no app or depot IDs are hardcoded.
+
+Metadata comes from Steam’s local `appinfo.vdf`, a cached normalized copy, or the public SteamCMD appinfo mirror (`api.steamcmd.net`) when the local cache is missing or older than 24 hours. `F` refreshes it. Set `STM_DEPOT_METADATA=off` to keep metadata local-only.
+
+* `↑`/`↓` — move the depot cursor.
+* `Space` — toggle the highlighted depot.
+* `Shift+Space` or `A` — toggle all selectable depots.
+* `F` — refresh depot metadata.
+* Shared/runtime depots stay selected and cannot be removed.
+* `D` or `Esc` — return to details.
+* The selected-size line updates as you toggle.
+
+Use this when a Lua file lists multiple base or DLC depot variants. Deselecting content affects the next install; files already downloaded remain until Steam removes or verifies them.
 
 **Cloud Saves**
 
@@ -475,6 +493,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STM_NO_SELF_UPDATE` | Exactly `1` disables self-update |
 | `STM_CLOUDREDIRECT` | CloudRedirect hook gate: `off` skips, `on`/`auto` follows readiness, `force` injects a 64-bit hook and overrides disable gates |
 | `STM_CLOUD_SCAN_TIMEOUT` | Remote cloud scan timeout, default `60s`; clamped to `10s`–`10m` |
+| `STM_DEPOT_METADATA` | `auto` (default) or `off`; controls SteamCMD API refresh for depot metadata |
 | `XDG_STATE_HOME` | Absolute state root for metadata caches and `stm purge`; default `~/.local/state` |
 | `PATH` | Must contain `~/.local/bin` before system Steam paths |
 

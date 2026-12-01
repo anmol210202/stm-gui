@@ -97,6 +97,16 @@ type model struct {
 	searchSeq           uint64
 	activeDetails       *metadata.GameInfo
 	selectedDLCs        map[int]bool
+	selectedDepots      map[int]bool
+	depotCatalog        []metadata.AppDepot
+	detailsDLCIdx       int
+	depotCursor         int
+	depotScrollOffset   int
+	depotSource         string
+	depotFetchedAt      string
+	depotFetching       bool
+	depotFetchError     string
+	inDepotView         bool
 	inDetailsView       bool
 
 	// System Status
@@ -131,6 +141,11 @@ type searchDoneMsg struct {
 
 type detailsDoneMsg struct {
 	info *metadata.GameInfo
+	err  error
+}
+
+type depotMetadataDoneMsg struct {
+	meta metadata.DepotMetadata
 	err  error
 }
 
@@ -252,6 +267,7 @@ func initialModel() model {
 		appStates:            make(map[int]appstate.Record),
 		librarySort:          sortByAppID,
 		selectedDLCs:         make(map[int]bool),
+		selectedDepots:       make(map[int]bool),
 		systemStatus:         slsapi.GetSystemStatus(),
 		hubcapKey:            config.GetHubcapKey(),
 		steamAPIKey:          config.GetSteamAPIKey(),
@@ -375,6 +391,19 @@ func scrollOffsetForSelection(offset, selected, total, visible int) int {
 	return offset
 }
 
+func clampIndex(index, total int) int {
+	if total <= 0 {
+		return 0
+	}
+	if index < 0 {
+		return 0
+	}
+	if index >= total {
+		return total - 1
+	}
+	return index
+}
+
 func clampScrollOffset(offset, total, visible int) int {
 	if visible <= 0 || total <= visible {
 		return 0
@@ -433,6 +462,221 @@ func listTableHeader(withStatus bool, width int) string {
 	}
 	return lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(header) + "\n" +
 		"  " + lipgloss.NewStyle().Foreground(ColorBorder).Render(strings.Repeat("─", width)) + "\n"
+}
+
+func (m model) depotMetadataLabel() string {
+	if m.depotFetching {
+		return "fetching..."
+	}
+	source := strings.TrimSpace(m.depotSource)
+	if source == "" || source == "missing" {
+		if m.depotFetchError != "" {
+			return "unavailable (" + truncateRunes(m.depotFetchError, 48) + ")"
+		}
+		return "unavailable"
+	}
+	if m.depotFetchedAt != "" {
+		return source + " @ " + m.depotFetchedAt
+	}
+	return source
+}
+
+func formatSize(bytes int64) string {
+	if bytes <= 0 {
+		return "-"
+	}
+	const unit = 1024
+	value := float64(bytes)
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
+	for _, label := range units {
+		if value < unit || label == "TiB" {
+			if label == "B" {
+				return fmt.Sprintf("%.0f %s", value, label)
+			}
+			return fmt.Sprintf("%.1f %s", value, label)
+		}
+		value /= unit
+	}
+	return fmt.Sprintf("%.1f TiB", value)
+}
+
+type depotRow struct {
+	header string
+	depot  metadata.AppDepot
+}
+
+func (m model) depotRows() []depotRow {
+	if len(m.depotCatalog) == 0 {
+		return nil
+	}
+	groups := []struct {
+		role  string
+		label string
+	}{
+		{"base", "Base Content"},
+		{"dlc", "DLC Content"},
+		{"shared", "Shared / Runtime"},
+		{"unknown", "Optional / Unknown"},
+	}
+	rows := make([]depotRow, 0, len(m.depotCatalog)+len(groups))
+	for _, group := range groups {
+		headerAdded := false
+		for _, depot := range m.depotCatalog {
+			role := depot.Role
+			if role == "" {
+				role = "unknown"
+			}
+			if role != group.role {
+				continue
+			}
+			if !headerAdded {
+				rows = append(rows, depotRow{header: group.label})
+				headerAdded = true
+			}
+			rows = append(rows, depotRow{depot: depot})
+		}
+	}
+	return rows
+}
+
+func (m model) depotLabel(depot metadata.AppDepot) string {
+	label := fmt.Sprintf("Depot %d", depot.ID)
+	if depot.DLCAppID > 0 && m.activeDetails != nil {
+		name := strings.TrimSpace(m.activeDetails.DLCNames[depot.DLCAppID])
+		if name != "" {
+			label += "  " + truncateRunes(name, 28)
+		}
+	}
+	if depot.Language != "" {
+		label += "  [" + depot.Language + "]"
+	}
+	if len(depot.OSList) > 0 {
+		label += "  [" + strings.Join(depot.OSList, ",") + "]"
+	}
+	return label
+}
+
+func (m *model) focusFirstDepot() {
+	m.depotCursor = 0
+	for i, row := range m.depotRows() {
+		if row.header == "" {
+			m.depotCursor = i
+			return
+		}
+	}
+}
+
+func (m *model) moveDepotCursor(delta int) {
+	rows := m.depotRows()
+	if len(rows) == 0 {
+		return
+	}
+	if m.depotCursor < 0 || m.depotCursor >= len(rows) {
+		m.depotCursor = 0
+	}
+	for i := 0; i < len(rows); i++ {
+		next := m.depotCursor + delta
+		if next < 0 || next >= len(rows) {
+			return
+		}
+		m.depotCursor = next
+		if rows[next].header == "" {
+			return
+		}
+	}
+}
+
+func (m *model) toggleDepotRow() {
+	rows := m.depotRows()
+	if m.depotCursor < 0 || m.depotCursor >= len(rows) || rows[m.depotCursor].header != "" {
+		return
+	}
+	depot := rows[m.depotCursor].depot
+	if depot.Shared {
+		return
+	}
+	selected := !m.selectedDepots[depot.ID]
+	m.selectedDepots[depot.ID] = selected
+	if depot.DLCAppID > 0 {
+		anySelected := false
+		for _, candidate := range m.depotCatalog {
+			if candidate.DLCAppID == depot.DLCAppID && m.selectedDepots[candidate.ID] {
+				anySelected = true
+				break
+			}
+		}
+		m.selectedDLCs[depot.DLCAppID] = anySelected
+	}
+}
+
+func (m *model) toggleAllDepots() {
+	allSelected := true
+	for _, depot := range m.depotCatalog {
+		if !depot.Shared && !m.selectedDepots[depot.ID] {
+			allSelected = false
+			break
+		}
+	}
+	for _, depot := range m.depotCatalog {
+		if depot.Shared {
+			m.selectedDepots[depot.ID] = true
+			continue
+		}
+		m.selectedDepots[depot.ID] = !allSelected
+		if depot.DLCAppID > 0 {
+			m.selectedDLCs[depot.DLCAppID] = !allSelected
+		}
+	}
+	if m.activeDetails != nil {
+		for _, dlcID := range m.activeDetails.DLCAppIDs {
+			hasDepot := false
+			for _, depot := range m.depotCatalog {
+				if depot.DLCAppID == dlcID {
+					hasDepot = true
+					break
+				}
+			}
+			if !hasDepot {
+				m.selectedDLCs[dlcID] = !allSelected
+			}
+		}
+	}
+}
+
+func (m *model) toggleDLC(dlcID int) {
+	if dlcID <= 0 {
+		return
+	}
+	selected := !m.selectedDLCs[dlcID]
+	m.selectedDLCs[dlcID] = selected
+	for _, depot := range m.depotCatalog {
+		if depot.DLCAppID == dlcID {
+			m.selectedDepots[depot.ID] = selected
+		}
+	}
+}
+
+func (m *model) toggleAllDLCs() {
+	allSelected := true
+	if m.activeDetails != nil {
+		for _, dlcID := range m.activeDetails.DLCAppIDs {
+			if !m.selectedDLCs[dlcID] {
+				allSelected = false
+				break
+			}
+		}
+	}
+	if m.activeDetails == nil {
+		return
+	}
+	for _, dlcID := range m.activeDetails.DLCAppIDs {
+		m.selectedDLCs[dlcID] = !allSelected
+		for _, depot := range m.depotCatalog {
+			if depot.DLCAppID == dlcID {
+				m.selectedDepots[depot.ID] = !allSelected
+			}
+		}
+	}
 }
 
 func luaToolsSessionValue() string {
@@ -531,8 +775,18 @@ func systemStatusSet(st slsapi.SystemStatus) bool {
 
 func exitDetails(m *model) {
 	m.inDetailsView = false
+	m.inDepotView = false
 	m.activeDetails = nil
 	m.detailsScrollOffset = 0
+	m.detailsDLCIdx = 0
+	m.depotCursor = 0
+	m.depotScrollOffset = 0
+	m.depotCatalog = nil
+	m.selectedDepots = make(map[int]bool)
+	m.depotSource = ""
+	m.depotFetchedAt = ""
+	m.depotFetching = false
+	m.depotFetchError = ""
 }
 
 func clearSettingsInput(m *model) {
@@ -983,7 +1237,14 @@ func fetchDetailsCmd(appID int) tea.Cmd {
 	}
 }
 
-func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, ignoreBudget bool, autoInstall ...bool) tea.Cmd {
+func fetchDepotMetadataCmd(appID int) tea.Cmd {
+	return func() tea.Msg {
+		meta, err := metadata.FetchAppDepots(appID)
+		return depotMetadataDoneMsg{meta: meta, err: err}
+	}
+}
+
+func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map[int]bool, authoritative, ignoreBudget bool, autoInstall ...bool) tea.Cmd {
 	install := false
 	if len(autoInstall) > 0 {
 		install = autoInstall[0]
@@ -1004,13 +1265,15 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs map[int]bool, ignor
 
 	return func() tea.Msg {
 		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
-			AppID:                info.AppID,
-			AppName:              info.Name,
-			DLCAppIDs:            dlcList,
-			DLCDetails:           info.DLCNames,
-			LibraryIndex:         0,
-			AutoInstall:          install,
-			IgnoreMetadataBudget: ignoreBudget,
+			AppID:                  info.AppID,
+			AppName:                info.Name,
+			DLCAppIDs:              dlcList,
+			DLCDetails:             info.DLCNames,
+			SelectedDepots:         selectedDepots,
+			SelectionAuthoritative: authoritative,
+			LibraryIndex:           0,
+			AutoInstall:            install,
+			IgnoreMetadataBudget:   ignoreBudget,
 		})
 		return handoffDoneMsg{res: res, err: err}
 	}
@@ -1281,10 +1544,81 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.activeDetails = msg.info
 		m.inDetailsView = true
+		m.inDepotView = false
 		m.detailsScrollOffset = 0
+		m.detailsDLCIdx = 0
+		m.depotCursor = 0
+		m.depotScrollOffset = 0
 		m.selectedDLCs = make(map[int]bool)
 		for _, dlcID := range msg.info.DLCAppIDs {
 			m.selectedDLCs[dlcID] = true
+		}
+		depotMeta := metadata.ResolveAppDepotsMeta(msg.info.AppID)
+		m.depotCatalog = depotMeta.Depots
+		m.depotSource = depotMeta.Source
+		m.depotFetchedAt = ""
+		if !depotMeta.FetchedAt.IsZero() {
+			m.depotFetchedAt = depotMeta.FetchedAt.Format(time.RFC3339)
+		}
+		m.depotFetching = false
+		m.depotFetchError = ""
+		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
+		for _, depot := range m.depotCatalog {
+			m.selectedDepots[depot.ID] = true
+			if depot.DLCAppID > 0 {
+				m.selectedDLCs[depot.DLCAppID] = true
+			}
+		}
+		if len(m.depotCatalog) == 0 {
+			if metadata.DepotMetadataEnabled() {
+				m.depotFetching = true
+				m.statusMsg = "Fetching depot metadata..."
+				cmds = append(cmds, fetchDepotMetadataCmd(msg.info.AppID))
+			} else {
+				m.depotFetchError = "depot metadata unavailable; remote refresh is disabled"
+			}
+		} else if metadata.DepotMetadataStale(depotMeta) && metadata.DepotMetadataEnabled() {
+			m.depotFetching = true
+			m.statusMsg = "Refreshing stale depot metadata..."
+			cmds = append(cmds, fetchDepotMetadataCmd(msg.info.AppID))
+		}
+
+	case depotMetadataDoneMsg:
+		m.depotFetching = false
+		if m.activeDetails == nil || msg.meta.AppID != m.activeDetails.AppID {
+			break
+		}
+		if msg.err != nil {
+			m.depotFetchError = msg.err.Error()
+			m.statusMsg = fmt.Sprintf("Depot metadata refresh failed: %v", msg.err)
+			break
+		}
+		m.depotCatalog = msg.meta.Depots
+		m.depotSource = msg.meta.Source
+		m.depotFetchedAt = ""
+		if !msg.meta.FetchedAt.IsZero() {
+			m.depotFetchedAt = msg.meta.FetchedAt.Format(time.RFC3339)
+		}
+		m.depotFetchError = ""
+		oldSelected := m.selectedDepots
+		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
+		for _, depot := range m.depotCatalog {
+			selected := true
+			if depot.DLCAppID > 0 {
+				selected = m.selectedDLCs[depot.DLCAppID]
+			}
+			if previous, ok := oldSelected[depot.ID]; ok {
+				selected = previous
+			}
+			m.selectedDepots[depot.ID] = selected
+		}
+		if len(m.depotCatalog) > 0 {
+			m.depotCursor = 0
+			m.depotScrollOffset = 0
+			m.focusFirstDepot()
+			m.statusMsg = fmt.Sprintf("✓ Depot metadata loaded from %s", m.depotSource)
+		} else {
+			m.statusMsg = "No depot metadata returned"
 		}
 
 	case handoffDoneMsg:
@@ -1620,8 +1954,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			if m.inDetailsView && m.activeDetails != nil {
-				total := len(m.activeDetails.DLCAppIDs)
-				m.detailsScrollOffset = clampScrollOffset(m.detailsScrollOffset-1, total, m.listHeight())
+				if m.inDepotView {
+					m.moveDepotCursor(-1)
+					rows := m.depotRows()
+					m.depotScrollOffset = scrollOffsetForSelection(m.depotScrollOffset, m.depotCursor, len(rows), m.listHeight())
+				} else {
+					total := len(m.activeDetails.DLCAppIDs)
+					m.detailsDLCIdx = clampIndex(m.detailsDLCIdx-1, total)
+					m.detailsScrollOffset = scrollOffsetForSelection(m.detailsScrollOffset, m.detailsDLCIdx, total, m.listHeight())
+				}
 				break
 			}
 			if m.activeTab == tabLibrary && !m.inDetailsView {
@@ -1650,8 +1991,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 			if m.inDetailsView && m.activeDetails != nil {
-				total := len(m.activeDetails.DLCAppIDs)
-				m.detailsScrollOffset = clampScrollOffset(m.detailsScrollOffset+1, total, m.listHeight())
+				if m.inDepotView {
+					m.moveDepotCursor(1)
+					rows := m.depotRows()
+					m.depotScrollOffset = scrollOffsetForSelection(m.depotScrollOffset, m.depotCursor, len(rows), m.listHeight())
+				} else {
+					total := len(m.activeDetails.DLCAppIDs)
+					m.detailsDLCIdx = clampIndex(m.detailsDLCIdx+1, total)
+					m.detailsScrollOffset = scrollOffsetForSelection(m.detailsScrollOffset, m.detailsDLCIdx, total, m.listHeight())
+				}
 				break
 			}
 			if m.activeTab == tabLibrary && !m.inDetailsView {
@@ -1692,7 +2040,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabLibrary:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, true))
 					}
 				} else if m.libSearchInput.Focused() {
 					m.libSearchInput.Blur()
@@ -1705,7 +2053,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabSearch:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, true))
 					}
 				} else if m.searchInput.Focused() {
 					query := strings.TrimSpace(m.searchInput.Value())
@@ -1731,7 +2079,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "i":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, true))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, true))
 			}
 
 		case "s":
@@ -1743,7 +2091,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "a":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.ignoreMetadataBudget, false))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, len(m.depotCatalog) > 0, m.ignoreMetadataBudget, false))
 			}
 
 		case "g":
@@ -1766,25 +2114,49 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
+		case "D":
+			if m.inDetailsView && m.activeDetails != nil {
+				if m.inDepotView {
+					m.inDepotView = false
+				} else if len(m.depotCatalog) > 0 {
+					m.inDepotView = true
+					m.depotScrollOffset = 0
+					m.focusFirstDepot()
+				}
+			}
+
+		case "F":
+			if m.inDetailsView && m.activeDetails != nil && !m.depotFetching {
+				m.depotFetching = true
+				m.depotFetchError = ""
+				m.statusMsg = "Refreshing depot metadata..."
+				cmds = append(cmds, fetchDepotMetadataCmd(m.activeDetails.AppID))
+			}
+
 		case " ":
-			if m.inDetailsView && m.activeDetails != nil && len(m.activeDetails.DLCAppIDs) > 0 {
-				allSelected := true
-				for _, dlcID := range m.activeDetails.DLCAppIDs {
-					if !m.selectedDLCs[dlcID] {
-						allSelected = false
-						break
-					}
+			if m.inDetailsView && m.activeDetails != nil {
+				if m.inDepotView {
+					m.toggleDepotRow()
+				} else if len(m.activeDetails.DLCAppIDs) > 0 {
+					idx := clampIndex(m.detailsDLCIdx, len(m.activeDetails.DLCAppIDs))
+					m.toggleDLC(m.activeDetails.DLCAppIDs[idx])
 				}
-				selected := make(map[int]bool, len(m.activeDetails.DLCAppIDs))
-				for _, dlcID := range m.activeDetails.DLCAppIDs {
-					selected[dlcID] = !allSelected
+			}
+
+		case "shift+space", "A":
+			if m.inDetailsView && m.activeDetails != nil {
+				if m.inDepotView {
+					m.toggleAllDepots()
+				} else {
+					m.toggleAllDLCs()
 				}
-				m.selectedDLCs = selected
 			}
 
 		case "esc":
 			cancelLuaToolsLogin(&m)
-			if m.inDetailsView {
+			if m.inDepotView {
+				m.inDepotView = false
+			} else if m.inDetailsView {
 				exitDetails(&m)
 			} else if m.libSearchInput.Focused() || m.libSearchInput.Value() != "" {
 				m.libSearchInput.Blur()
@@ -2125,6 +2497,9 @@ func (m model) detailsContent() string {
 	if info == nil {
 		return ""
 	}
+	if m.inDepotView {
+		return m.depotContent()
+	}
 
 	var b strings.Builder
 	title := lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("✦ " + displayAppName(info.Name, info.AppID))
@@ -2145,6 +2520,32 @@ func (m model) detailsContent() string {
 		b.WriteString(lipgloss.NewStyle().Italic(true).Foreground(ColorText).Render(truncateRunes(info.ShortDescription, 160)) + "\n\n")
 	}
 
+	if len(m.depotCatalog) > 0 {
+		selectedSize := int64(0)
+		largeBaseDepots := 0
+		for _, depot := range m.depotCatalog {
+			if !m.selectedDepots[depot.ID] {
+				continue
+			}
+			selectedSize += depot.Size
+			if depot.Role == "base" && depot.Size > 10*1024*1024*1024 {
+				largeBaseDepots++
+			}
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
+			fmt.Sprintf("Depot metadata: %s   [F] Refresh", m.depotMetadataLabel())) + "\n")
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
+			fmt.Sprintf("Selected content: %s   [D] Depots", formatSize(selectedSize))) + "\n")
+		if largeBaseDepots > 1 {
+			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonYellow).Render(
+				fmt.Sprintf("Warning: %d large base depots selected; check [D] before installing.", largeBaseDepots)) + "\n")
+		}
+		b.WriteString("\n")
+	} else {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
+			fmt.Sprintf("Depot metadata: %s   [F] Refresh", m.depotMetadataLabel())) + "\n\n")
+	}
+
 	if len(info.DLCAppIDs) > 0 {
 		selectedCount := 0
 		for _, dlcID := range info.DLCAppIDs {
@@ -2152,27 +2553,33 @@ func (m model) detailsContent() string {
 				selectedCount++
 			}
 		}
-		b.WriteString(fmt.Sprintf("DLCs (%d/%d selected) [Space to toggle all]:\n", selectedCount, len(info.DLCAppIDs)))
+		b.WriteString(fmt.Sprintf("DLCs (%d/%d selected) [Space] toggle  [Shift+Space/A] all:\n", selectedCount, len(info.DLCAppIDs)))
 
-		visible := m.listHeight()
-		offset := clampScrollOffset(m.detailsScrollOffset, len(info.DLCAppIDs), visible)
+		visible := min(m.listHeight(), 6)
+		cursor := clampIndex(m.detailsDLCIdx, len(info.DLCAppIDs))
+		offset := scrollOffsetForSelection(m.detailsScrollOffset, cursor, len(info.DLCAppIDs), visible)
 		end := min(len(info.DLCAppIDs), offset+visible)
 		if offset > 0 {
 			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▲ %d more above", offset)) + "\n")
 		} else {
 			b.WriteString(" \n")
 		}
-		for _, dlcID := range info.DLCAppIDs[offset:end] {
+		for i := offset; i < end; i++ {
+			dlcID := info.DLCAppIDs[i]
 			box := lipgloss.NewStyle().Foreground(ColorOverlay).Render("[ ]")
 			if m.selectedDLCs[dlcID] {
 				box = lipgloss.NewStyle().Foreground(ColorNeonGreen).Bold(true).Render("[✓]")
 			}
+			prefix := "  "
+			if i == cursor {
+				prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
+			}
 			name := strings.TrimSpace(info.DLCNames[dlcID])
 			if name == "" || name == fmt.Sprintf("App %d", dlcID) {
-				b.WriteString(fmt.Sprintf("  %s AppID %d\n", box, dlcID))
+				b.WriteString(fmt.Sprintf("%s%s AppID %d\n", prefix, box, dlcID))
 				continue
 			}
-			b.WriteString(fmt.Sprintf("  %s AppID %-8d %s\n", box, dlcID, truncateRunes(name, 38)))
+			b.WriteString(fmt.Sprintf("%s%s AppID %-8d %s\n", prefix, box, dlcID, truncateRunes(name, 38)))
 		}
 		remaining := len(info.DLCAppIDs) - end
 		if remaining > 0 {
@@ -2186,9 +2593,76 @@ func (m model) detailsContent() string {
 	btnInstall := StyleBadgeSuccess.Render(" [i / Enter] Install in Steam ")
 	btnUnlock := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#052238")).Background(ColorNeonCyan).Padding(0, 1).Render(" [a] Unlock in Library Only ")
 	btnCheevo := StyleBadgeWarning.Render(" [g] Generate Achievements ")
+	btnDepots := StyleTabInactive.Render(" [D] Depots ")
 	btnBack := StyleTabInactive.Render(" [Esc] Back ")
 
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, btnInstall, "  ", btnUnlock, "  ", btnCheevo, "  ", btnBack) + "\n")
+	buttons := []string{btnInstall, btnUnlock, btnCheevo}
+	if len(m.depotCatalog) > 0 {
+		buttons = append(buttons, btnDepots)
+	}
+	buttons = append(buttons, btnBack)
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Center, buttons...) + "\n")
+	return b.String()
+}
+
+func (m model) depotContent() string {
+	info := m.activeDetails
+	if info == nil {
+		return ""
+	}
+	rows := m.depotRows()
+	var b strings.Builder
+	title := lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("✦ " + displayAppName(info.Name, info.AppID))
+	b.WriteString(title + "\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(
+		fmt.Sprintf("AppID: %d  │  Depot Selection  │  %s", info.AppID, m.depotMetadataLabel())) + "\n\n")
+
+	selectedSize := int64(0)
+	for _, depot := range m.depotCatalog {
+		if m.selectedDepots[depot.ID] {
+			selectedSize += depot.Size
+		}
+	}
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(
+		fmt.Sprintf("Selected size: %s   [Space] toggle  [Shift+Space/A] all  [Esc] back", formatSize(selectedSize))) + "\n\n")
+
+	visible := m.listHeight()
+	cursor := clampIndex(m.depotCursor, len(rows))
+	offset := scrollOffsetForSelection(m.depotScrollOffset, cursor, len(rows), visible)
+	end := min(len(rows), offset+visible)
+	if offset > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▲ %d more above", offset)) + "\n")
+	} else {
+		b.WriteString(" \n")
+	}
+	for i := offset; i < end; i++ {
+		row := rows[i]
+		if row.header != "" {
+			b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("  "+row.header) + "\n")
+			continue
+		}
+		depot := row.depot
+		box := lipgloss.NewStyle().Foreground(ColorOverlay).Render("[ ]")
+		if depot.Shared {
+			box = lipgloss.NewStyle().Foreground(ColorSubtext).Render("[🔒]")
+		} else if m.selectedDepots[depot.ID] {
+			box = lipgloss.NewStyle().Foreground(ColorNeonGreen).Bold(true).Render("[✓]")
+		}
+		prefix := "  "
+		if i == cursor {
+			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
+		}
+		b.WriteString(fmt.Sprintf("%s%s %-*d %-34s %s\n", prefix, box, listAppIDWidth, depot.ID,
+			truncateRunes(m.depotLabel(depot), 32), formatSize(depot.Size)))
+	}
+	remaining := len(rows) - end
+	if remaining > 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▼ %d more below", remaining)) + "\n")
+	} else {
+		b.WriteString(" \n")
+	}
+	b.WriteString("\n")
+	b.WriteString(StyleTabInactive.Render(" [D/Esc] Back to DLCs ") + "\n")
 	return b.String()
 }
 
@@ -2436,8 +2910,10 @@ func (m model) renderSettingsView() string {
 func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [q] Quit"
 	switch {
+	case m.inDepotView:
+		keys = "[↑/↓] Depots   [Space] Toggle   [Shift+Space/A] All   [F] Refresh Meta   [D/Esc] Back   [q] Quit"
 	case m.inDetailsView:
-		keys = "[↑/↓] Scroll DLCs   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Space] DLCs   [Esc] Back   [q] Quit"
+		keys = "[↑/↓] DLCs   [Space] Toggle   [Shift+Space/A] All   [D] Depots   [F] Refresh Meta   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Esc] Back   [q] Quit"
 	case m.activeTab == tabLibrary:
 		if m.libSearchInput.Focused() {
 			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"
