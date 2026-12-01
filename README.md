@@ -76,7 +76,7 @@ If something looks off, do not guess. Start with `stm doctor`, then read [MANUAL
 | `stm doctor [--status\|--fix [AppID]]` | Check health, show install state, or repair drift |
 | `stm tui` | Browse managed games, search the Store, inspect cloud/status |
 | `stm search <title>` | Search the Steam Store by title |
-| `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua file, with optional version locking |
+| `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua/Luie/Hubcap bundle, with optional version locking |
 | `stm plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements, and next actions |
 | `stm post <appid> [--shortcuts]` | Refresh managed Steam shortcuts after install |
 | `stm remove <appid>` | Remove an AppID from the managed config |

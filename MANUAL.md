@@ -260,7 +260,7 @@ Exit codes from `stm add`:
 
 ### Importing `.lua` files and locking builds
 
-`stm add` accepts `.lua` files and `.zip` bundles. Parsing is static. `stm` reads the text; it never executes Lua and never starts CEF/Lumen.
+`stm add` accepts `.lua` files, directories containing one, and `.zip` bundles exported by lua.tools/Luie or Hubcap Manifest. Parsing is static. `stm` reads the text; it never executes Lua and never starts CEF/Lumen.
 
 It understands:
 
@@ -272,18 +272,18 @@ It understands:
 * legacy `__index`-style pins;
 * filenames like `<appid>_<buildid>.lua`.
 
-Files are limited to 8 MiB for the `.lua` and 16 MiB for adjacent `.manifest` files. A `.zip` bundle may contain the `.lua` and matching `.manifest` files; absolute paths and `..` entries are rejected.
+Files are limited to 8 MiB for the `.lua` and 16 MiB for each `.manifest`. A `.zip` bundle may contain the `.lua` plus any number of `<depotID>_<manifestID>.manifest` files, as produced by Hubcap Manifest. Absolute paths and `..` entries are rejected.
 
 Locking rules:
 
 * Active `setManifestid` lines are pins. Commented lines are not.
 * `--lock` imports those pins, freezing only the depots that have one.
 * `--no-lock` drops all pins but still imports depot keys, tokens, and DLCs.
-* With neither flag, a filename containing a build ID locks automatically; a plain `.lua` with no build ID does not.
+* With neither flag, a filename containing a build ID or a Hubcap `-- Build:` header locks automatically; a plain `.lua` with no build ID does not.
 * Unpinned DLC depots can still update. A lock is not a full-game freezer unless every depot is pinned.
 * To move to a newer build, import the newer `.lua` with `--lock`.
 
-Adjacent files named `<depotID>_<manifestID>.manifest` seed the local depot cache for active pins. SHA-256 is computed from the file content and shown in the import note.
+Adjacent or bundled files named `<depotID>_<manifestID>.manifest` seed the local depot cache for active pins. Manifests that do not match an active pin are ignored. SHA-256 is computed from the file content and shown in the import note.
 
 If both Hubcap and LuaTools know about the same depot key or manifest ID, Hubcap wins. LuaTools fills the gaps.
 

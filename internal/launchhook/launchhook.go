@@ -204,6 +204,8 @@ func WatchGameLaunches(sdir string, apiKey string, stopCh <-chan struct{}) {
 	processedRecently := make(map[int]time.Time)
 	runningApps := make(map[int]bool)
 	cloudPublishedRecently := make(map[int]time.Time)
+	var publishWG sync.WaitGroup
+	defer publishWG.Wait()
 
 	for {
 		select {
@@ -253,7 +255,11 @@ func WatchGameLaunches(sdir string, apiKey string, stopCh <-chan struct{}) {
 				continue
 			}
 			cloudPublishedRecently[appID] = time.Now()
-			go publishCloudAppAfterExit(appID, stopCh)
+			publishWG.Add(1)
+			go func(id int) {
+				defer publishWG.Done()
+				publishCloudAppAfterExit(id, stopCh)
+			}(appID)
 		} else if err == io.EOF {
 			time.Sleep(pollInterval)
 
@@ -271,7 +277,11 @@ func WatchGameLaunches(sdir string, apiKey string, stopCh <-chan struct{}) {
 
 			if !steam.IsSteamRunning() {
 				for appID := range runningApps {
-					go publishCloudAppAfterExit(appID, stopCh)
+					publishWG.Add(1)
+					go func(id int) {
+						defer publishWG.Done()
+						publishCloudAppAfterExit(id, stopCh)
+					}(appID)
 				}
 				return
 			}

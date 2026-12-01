@@ -2,6 +2,26 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.13
+
+Hubcap Manifest zip bundles now import as version-locked snapshots. The `-- Build:` header enables locking automatically, and every bundled `<depot>_<manifest>.manifest` that matches an active pin is seeded into the local depot cache. Unmatched manifests are ignored. lua.tools/Luie imports keep their existing filename-based locking behavior.
+
+## v3.6.12
+
+Closed the remaining metadata and TUI regressions. Authoritative installs no longer prune existing DLCs when the Store returns no DLC list, Lua depot caches now refresh when their local lua.tools or Hubcap source changes, and pasting a numeric package ID resolves it as a bundle instead of failing. Footer hints now measure terminal display width and only advertise depot selection when a catalog exists, and Lua depots without a recognized section are marked unknown instead of being assumed base content.
+
+## v3.6.11
+
+Depot catalogs now merge local appinfo with Lua-derived data instead of discarding Lua whenever appinfo has any depots. Incomplete or stale appinfo no longer hides DLC and shared depots, and Lua-derived shared depots are marked correctly so they stay locked in the selector.
+
+## v3.6.10
+
+System Status and Settings now use the same panel width as the other views instead of stretching across the terminal. Long paths and URLs wrap to the panel width rather than being cut off, and the redundant Settings action list was removed because the wrapped footer already carries the keys.
+
+## v3.6.9
+
+Steam search results that are packages/bundles are now marked `[bundle]` and expand into their included apps when opened, instead of failing with “app details not found.” This fixes SubIDs such as MGS V: The Definitive Experience being mistaken for AppIDs.
+
 ## v3.6.8
 
 Constrained System Status and Settings content to their panel width, and wrapped the footer key hints across multiple lines when the terminal is narrow. Long paths and URLs no longer stretch the panels, and the detail/action footer no longer runs off-screen.

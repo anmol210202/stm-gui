@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -15,16 +16,19 @@ import (
 )
 
 type luaDepotCache struct {
-	AppID  int        `json:"app_id"`
-	Source string     `json:"source"`
-	Depots []AppDepot `json:"depots"`
+	AppID         int        `json:"app_id"`
+	Source        string     `json:"source"`
+	SourcePath    string     `json:"source_path,omitempty"`
+	SourceSize    int64      `json:"source_size,omitempty"`
+	SourceModTime int64      `json:"source_mod_time,omitempty"`
+	Depots        []AppDepot `json:"depots"`
 }
 
 func luaDepotCachePath(appID int) string {
 	return filepath.Join(paths.StateHome(), "stm", "depots", strconv.Itoa(appID)+".json")
 }
 
-func loadLuaDepotCache(appID int) []AppDepot {
+func loadLuaDepotCache(appID int) *luaDepotCache {
 	data, err := os.ReadFile(luaDepotCachePath(appID))
 	if err != nil {
 		return nil
@@ -33,10 +37,17 @@ func loadLuaDepotCache(appID int) []AppDepot {
 	if err := json.Unmarshal(data, &cache); err != nil || cache.AppID != appID || len(cache.Depots) == 0 {
 		return nil
 	}
-	return cache.Depots
+	return &cache
 }
 
-func saveLuaDepotCache(appID int, source string, depots []AppDepot) error {
+func (c *luaDepotCache) matches(source luaDepotSource, info os.FileInfo) bool {
+	return c.Source == source.kind &&
+		c.SourcePath == source.path &&
+		c.SourceSize == info.Size() &&
+		c.SourceModTime == info.ModTime().UnixNano()
+}
+
+func saveLuaDepotCache(appID int, source, sourcePath string, depots []AppDepot) error {
 	if appID <= 0 || len(depots) == 0 {
 		return nil
 	}
@@ -45,7 +56,14 @@ func saveLuaDepotCache(appID int, source string, depots []AppDepot) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(luaDepotCache{AppID: appID, Source: source, Depots: depots}, "", "  ")
+	cache := luaDepotCache{AppID: appID, Source: source, SourcePath: sourcePath, Depots: depots}
+	if sourcePath != "" {
+		if info, err := os.Stat(sourcePath); err == nil && !info.IsDir() {
+			cache.SourceSize = info.Size()
+			cache.SourceModTime = info.ModTime().UnixNano()
+		}
+	}
+	data, err := json.MarshalIndent(cache, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -88,6 +106,7 @@ func luaDepots(file *luafile.File) []AppDepot {
 			Size:     depot.Size,
 			OSList:   depot.OSList,
 			DLCAppID: depot.DLCAppID,
+			Shared:   depot.Role == "shared",
 		})
 	}
 	return depots
@@ -99,84 +118,223 @@ func SaveLuaDepotCatalog(file *luafile.File) error {
 	if len(depots) == 0 {
 		return nil
 	}
-	return saveLuaDepotCache(file.AppID, "lua-import", depots)
+	return saveLuaDepotCache(file.AppID, "lua-import", file.SourcePath, depots)
 }
 
-// ResolveLuaDepots returns a cached Lua-derived depot catalog, falling back to
-// the cached lua.tools script for the app.
+type luaDepotSource struct {
+	kind string
+	path string
+}
+
+func luaDepotSources(appID int) []luaDepotSource {
+	sources := make([]luaDepotSource, 0, 2)
+	if path := filepath.Join(cacheRoot(), "luatools", strconv.Itoa(appID)+".lua"); regularFile(path) {
+		sources = append(sources, luaDepotSource{kind: "luatools-cache", path: path})
+	}
+	if paths := hubcapCachePaths(appID); len(paths) > 0 {
+		sources = append(sources, luaDepotSource{kind: "hubcap-cache", path: paths[0]})
+	}
+	return sources
+}
+
+func regularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+// ResolveLuaDepots returns a cached Lua-derived depot catalog, refreshing it
+// when the underlying local Lua or Hubcap source changes.
 func ResolveLuaDepots(appID int) []AppDepot {
 	if appID <= 0 {
 		return nil
 	}
-	if depots := loadLuaDepotCache(appID); len(depots) > 0 {
-		return depots
+	cache := loadLuaDepotCache(appID)
+	if cache != nil && cache.Source == "lua-import" {
+		return cache.Depots
 	}
-	path := filepath.Join(cacheRoot(), "luatools", strconv.Itoa(appID)+".lua")
-	if data, err := os.ReadFile(path); err == nil {
-		if file, err := luafile.ParseBytes(path, data); err == nil {
-			if depots := luaDepots(file); len(depots) > 0 {
-				if err := saveLuaDepotCache(appID, "luatools-cache", depots); err == nil {
-					return depots
-				}
-				return depots
-			}
+	sources := luaDepotSources(appID)
+	if cache != nil && len(sources) > 0 {
+		if info, err := os.Stat(sources[0].path); err == nil && cache.matches(sources[0], info) {
+			return cache.Depots
 		}
 	}
-	if file := cachedHubcapLua(appID); file != nil {
+	for _, source := range sources {
+		file := luaFileForSource(source)
+		if file == nil {
+			continue
+		}
 		depots := luaDepots(file)
-		if len(depots) > 0 {
-			_ = saveLuaDepotCache(appID, "hubcap-cache", depots)
-			return depots
+		if len(depots) == 0 {
+			continue
 		}
+		_ = saveLuaDepotCache(appID, source.kind, source.path, depots)
+		return depots
 	}
 	return nil
 }
 
-func cachedHubcapLua(appID int) *luafile.File {
+func luaFileForSource(source luaDepotSource) *luafile.File {
+	switch source.kind {
+	case "luatools-cache":
+		data, err := os.ReadFile(source.path)
+		if err != nil {
+			return nil
+		}
+		file, err := luafile.ParseBytes(source.path, data)
+		if err != nil {
+			return nil
+		}
+		return file
+	case "hubcap-cache":
+		return hubcapLuaFromPath(source.path)
+	default:
+		return nil
+	}
+}
+
+func hubcapCachePaths(appID int) []string {
 	pattern := filepath.Join(cacheRoot(), "hubcap", strconv.Itoa(appID)+"-*.json")
 	paths, err := filepath.Glob(pattern)
 	if err != nil {
 		return nil
 	}
+	type candidate struct {
+		path    string
+		modTime int64
+	}
+	candidates := make([]candidate, 0, len(paths))
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{path: path, modTime: info.ModTime().UnixNano()})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].modTime == candidates[j].modTime {
+			return candidates[i].path < candidates[j].path
+		}
+		return candidates[i].modTime > candidates[j].modTime
+	})
+	result := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		result = append(result, candidate.path)
+	}
+	return result
+}
+
+func hubcapLuaFromPath(path string) *luafile.File {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var entry hubcapCacheEntry
+	if err := json.Unmarshal(data, &entry); err != nil || len(entry.Archive) == 0 {
+		return nil
+	}
+	reader, err := zip.NewReader(bytes.NewReader(entry.Archive), int64(len(entry.Archive)))
+	if err != nil {
+		return nil
+	}
+	for _, file := range reader.File {
+		if !strings.HasSuffix(strings.ToLower(file.Name), ".lua") {
+			continue
+		}
+		rc, err := file.Open()
 		if err != nil {
 			continue
 		}
-		var entry hubcapCacheEntry
-		if err := json.Unmarshal(data, &entry); err != nil || len(entry.Archive) == 0 {
+		content, readErr := io.ReadAll(io.LimitReader(rc, 8<<20))
+		_ = rc.Close()
+		if readErr != nil {
 			continue
 		}
-		reader, err := zip.NewReader(bytes.NewReader(entry.Archive), int64(len(entry.Archive)))
-		if err != nil {
-			continue
-		}
-		for _, file := range reader.File {
-			if !strings.HasSuffix(strings.ToLower(file.Name), ".lua") {
-				continue
-			}
-			rc, err := file.Open()
-			if err != nil {
-				continue
-			}
-			content, readErr := io.ReadAll(io.LimitReader(rc, 8<<20))
-			_ = rc.Close()
-			if readErr != nil {
-				continue
-			}
-			parsed, err := luafile.ParseBytes(file.Name, content)
-			if err == nil {
-				return parsed
-			}
+		parsed, err := luafile.ParseBytes(file.Name, content)
+		if err == nil {
+			return parsed
 		}
 	}
 	return nil
 }
 
-// ResolveDepotCatalog prefers local appinfo and falls back to Lua-derived data.
+// ResolveDepotCatalog merges local appinfo with Lua-derived data. Appinfo
+// supplies branch and language details; Lua supplies the pinned size and any
+// DLC or shared-depot roles missing from appinfo.
 func ResolveDepotCatalog(appID int) []AppDepot {
-	if depots := ResolveAppDepots(appID); len(depots) > 0 {
-		return depots
+	return mergeDepotCatalogs(ResolveAppDepots(appID), ResolveLuaDepots(appID))
+}
+
+func mergeDepotCatalogs(appinfo, lua []AppDepot) []AppDepot {
+	if len(appinfo) == 0 {
+		return lua
 	}
-	return ResolveLuaDepots(appID)
+	if len(lua) == 0 {
+		return appinfo
+	}
+	luaByID := make(map[int]AppDepot, len(lua))
+	for _, depot := range lua {
+		luaByID[depot.ID] = depot
+	}
+	merged := make([]AppDepot, 0, len(appinfo)+len(lua))
+	seen := make(map[int]bool, len(appinfo)+len(lua))
+	for _, depot := range appinfo {
+		seen[depot.ID] = true
+		if luaDepot, ok := luaByID[depot.ID]; ok {
+			depot = mergeDepot(depot, luaDepot)
+		}
+		merged = append(merged, depot)
+	}
+	for _, depot := range lua {
+		if seen[depot.ID] {
+			continue
+		}
+		seen[depot.ID] = true
+		merged = append(merged, depot)
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].ID < merged[j].ID })
+	return merged
+}
+
+func mergeDepot(appinfo, lua AppDepot) AppDepot {
+	merged := appinfo
+	if merged.Role == "" || merged.Role == "base" || merged.Role == "unknown" {
+		if lua.Role != "" && lua.Role != "unknown" {
+			merged.Role = lua.Role
+		}
+	}
+	if merged.DLCAppID <= 0 {
+		merged.DLCAppID = lua.DLCAppID
+	}
+	if merged.DLCAppID > 0 && merged.Role == "base" {
+		merged.Role = "dlc"
+	}
+	if merged.Shared || lua.Shared {
+		merged.Shared = true
+		if merged.Role == "base" {
+			merged.Role = "shared"
+		}
+	}
+	merged.OSList = mergeStringLists(merged.OSList, lua.OSList)
+	if lua.Size > 0 {
+		merged.Size = lua.Size
+	}
+	return merged
+}
+
+func mergeStringLists(primary, secondary []string) []string {
+	if len(secondary) == 0 {
+		return primary
+	}
+	seen := make(map[string]bool, len(primary)+len(secondary))
+	merged := make([]string, 0, len(primary)+len(secondary))
+	for _, list := range [][]string{primary, secondary} {
+		for _, value := range list {
+			if value == "" || seen[value] {
+				continue
+			}
+			seen[value] = true
+			merged = append(merged, value)
+		}
+	}
+	return merged
 }

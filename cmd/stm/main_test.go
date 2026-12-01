@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"fmt"
 	"io"
@@ -541,5 +542,91 @@ func TestCloudScanIsStale(t *testing.T) {
 	}
 	if !cloudScanIsStale(&cloud.CloudStatus{ScannedAt: time.Now().Add(-11 * time.Minute).Format(time.RFC3339)}) {
 		t.Fatal("old scan should be stale")
+	}
+}
+
+func TestPrepareLuaImportHubcapZipSeedsManifests(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, ".local/share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, ".local/state"))
+	t.Setenv("STEAM_DIR", filepath.Join(tmp, "steam"))
+
+	origDetails := fetchAppDetails
+	fetchAppDetails = func(int) (*metadata.GameInfo, error) {
+		return nil, fmt.Errorf("offline")
+	}
+	t.Cleanup(func() { fetchAppDetails = origDetails })
+
+	keyA := strings.Repeat("a", 64)
+	keyB := strings.Repeat("b", 64)
+	keyC := strings.Repeat("c", 64)
+	lua := `-- 2050650's Lua and Manifest Created by Hubcap Manifest
+-- Build: 22377325 (public branch)
+-- MAIN APP DEPOTS
+addappid(2050650, 1, "` + keyA + `")
+addappid(2050651, 1, "` + keyB + `")
+setManifestid(2050651, "293145186259371865", 61570727500)
+-- DLCS WITH DEDICATED DEPOTS
+-- Test DLC (AppID: 2109300)
+addappid(2109300)
+addappid(2109300, 1, "` + keyC + `")
+setManifestid(2109300, "5618180671040197314", 10657209584)
+`
+	zipPath := filepath.Join(tmp, "hubcap.zip")
+	file, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	for name, content := range map[string]string{
+		"2050650.lua":                          lua,
+		"2050651_293145186259371865.manifest":  "base-manifest",
+		"2109300_5618180671040197314.manifest": "dlc-manifest",
+		"999_111.manifest":                     "unmatched-manifest",
+	} {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prepared, err := prepareLuaImport(zipPath, false, 0, "Hubcap Game", -1)
+	if err != nil {
+		t.Fatalf("prepareLuaImport failed: %v", err)
+	}
+	if prepared.appID != 2050650 || prepared.appName != "Hubcap Game" {
+		t.Fatalf("unexpected prepared app: %d %q", prepared.appID, prepared.appName)
+	}
+	if len(prepared.dlcs) != 1 || prepared.dlcs[0] != 2109300 {
+		t.Fatalf("unexpected DLCs: %v", prepared.dlcs)
+	}
+	if !prepared.opts.PreservePins {
+		t.Fatal("expected Hubcap build comment to enable locking")
+	}
+	if len(prepared.opts.PinnedManifests) != 2 {
+		t.Fatalf("unexpected pinned manifests: %+v", prepared.opts.PinnedManifests)
+	}
+	if len(prepared.opts.LocalManifestFiles) != 2 {
+		t.Fatalf("expected two matching manifests, got %+v", prepared.opts.LocalManifestFiles)
+	}
+	if string(prepared.opts.LocalManifestFiles[2050651]) != "base-manifest" {
+		t.Fatalf("missing base manifest: %+v", prepared.opts.LocalManifestFiles)
+	}
+	if string(prepared.opts.LocalManifestFiles[2109300]) != "dlc-manifest" {
+		t.Fatalf("missing DLC manifest: %+v", prepared.opts.LocalManifestFiles)
+	}
+	if _, ok := prepared.opts.LocalManifestFiles[999]; ok {
+		t.Fatal("unmatched manifest should not be imported")
 	}
 }

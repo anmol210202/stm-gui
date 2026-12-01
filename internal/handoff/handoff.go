@@ -106,6 +106,7 @@ type HandoffOptions struct {
 	LocalManifestFiles     map[int][]byte
 	SelectedDepots         map[int]bool
 	SelectionAuthoritative bool
+	PreserveUnlistedDLCs   bool
 	IgnoreMetadataBudget   bool
 }
 
@@ -1077,7 +1078,7 @@ func dlcDetailsFor(parentID int, appIDs []int, names map[int]string) map[int]str
 }
 
 func mergeDLCSources(opts *HandoffOptions, mgr *install.SLSConfigManager, storeIDs, luaIDs []int) map[string]int {
-	if opts.SelectionAuthoritative {
+	if opts.SelectionAuthoritative && !opts.PreserveUnlistedDLCs {
 		names := cloneIntStringMap(opts.DLCDetails)
 		ids := make([]int, 0, len(opts.DLCAppIDs))
 		seen := make(map[int]bool, len(opts.DLCAppIDs))
@@ -1196,18 +1197,20 @@ func filterSelectedDepotMaps(opts *HandoffOptions) {
 }
 
 func pruneUnselectedContent(opts *HandoffOptions, mgr *install.SLSConfigManager) {
-	selectedDLCs := make(map[int]bool, len(opts.DLCAppIDs))
-	for _, id := range opts.DLCAppIDs {
-		selectedDLCs[id] = true
-	}
-	for dlcID := range mgr.GetDLCData(opts.AppID) {
-		if selectedDLCs[dlcID] {
-			continue
+	if !opts.PreserveUnlistedDLCs {
+		selectedDLCs := make(map[int]bool, len(opts.DLCAppIDs))
+		for _, id := range opts.DLCAppIDs {
+			selectedDLCs[id] = true
 		}
-		mgr.RemoveAppID("AdditionalApps", dlcID)
-		mgr.RemoveAppID("AdditionalDepots", dlcID)
-		mgr.RemoveMapEntry("ManifestIds", strconv.Itoa(dlcID))
-		mgr.RemoveMapEntry("DecryptionKeys", strconv.Itoa(dlcID))
+		for dlcID := range mgr.GetDLCData(opts.AppID) {
+			if selectedDLCs[dlcID] {
+				continue
+			}
+			mgr.RemoveAppID("AdditionalApps", dlcID)
+			mgr.RemoveAppID("AdditionalDepots", dlcID)
+			mgr.RemoveMapEntry("ManifestIds", strconv.Itoa(dlcID))
+			mgr.RemoveMapEntry("DecryptionKeys", strconv.Itoa(dlcID))
+		}
 	}
 
 	if opts.SelectedDepots == nil {

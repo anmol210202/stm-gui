@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"stm/internal/appstate"
 	"stm/internal/assurance"
@@ -137,6 +138,11 @@ type searchDoneMsg struct {
 
 type detailsDoneMsg struct {
 	info *metadata.GameInfo
+	err  error
+}
+
+type packageDoneMsg struct {
+	info *metadata.PackageInfo
 	err  error
 }
 
@@ -356,6 +362,10 @@ func (m model) contentWidth(fallback int) int {
 		return fallback
 	}
 	return max(20, m.width-4)
+}
+
+func (m model) panelWidth() int {
+	return min(68, m.contentWidth(120))
 }
 
 func fixedLines(content string, height int) string {
@@ -944,16 +954,16 @@ func (m *model) syncViewports() {
 	m.searchViewport.Height = listHeight + 5
 	m.searchViewport.SetContent(fixedLines(m.searchListContent(), listHeight+5))
 
-	panelWidth := m.contentWidth(120)
+	panelWidth := m.panelWidth()
 	panelContentWidth := max(20, panelWidth-4)
 	m.statusViewport.Width = panelContentWidth
 	m.statusViewport.Height = fixedPanelHeight
-	statusContent := lipgloss.NewStyle().MaxWidth(panelContentWidth).Render(m.statusContent())
+	statusContent := ansi.Wrap(m.statusContent(), panelContentWidth, " -/")
 	m.statusViewport.SetContent(fixedLines(statusContent, fixedPanelHeight))
 
 	m.settingsViewport.Width = panelContentWidth
 	m.settingsViewport.Height = fixedPanelHeight
-	settingsContent := lipgloss.NewStyle().MaxWidth(panelContentWidth).Render(m.settingsContent())
+	settingsContent := ansi.Wrap(m.settingsContent(), panelContentWidth, " -/")
 	m.settingsViewport.SetContent(fixedLines(settingsContent, fixedPanelHeight))
 
 	cloudHeight := m.cloudViewportHeight()
@@ -1182,17 +1192,17 @@ func searchStoreCmd(query string, seq uint64) tea.Cmd {
 	trimmed := strings.TrimSpace(query)
 	if appID, err := strconv.Atoi(trimmed); err == nil && appID > 0 {
 		return func() tea.Msg {
-			info, err := metadata.FetchAppDetails(appID)
+			item, err := metadata.ResolveStoreApp(appID)
 			if err != nil {
 				return searchDoneMsg{query: trimmed, seq: seq, err: err}
 			}
-			if info == nil {
+			if item == nil {
 				return searchDoneMsg{query: trimmed, seq: seq, err: fmt.Errorf("no app details returned")}
 			}
 			return searchDoneMsg{
 				query: trimmed,
 				seq:   seq,
-				items: []metadata.SearchItem{{AppID: info.AppID, Name: info.Name}},
+				items: []metadata.SearchItem{*item},
 			}
 		}
 	}
@@ -1209,7 +1219,18 @@ func fetchDetailsCmd(appID int) tea.Cmd {
 	}
 }
 
-func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map[int]bool, authoritative, ignoreBudget bool, autoInstall ...bool) tea.Cmd {
+func fetchPackageCmd(packageID int) tea.Cmd {
+	return func() tea.Msg {
+		info, err := metadata.FetchPackageDetails(packageID)
+		return packageDoneMsg{info: info, err: err}
+	}
+}
+
+func (m model) preserveUnlistedDLCs() bool {
+	return m.activeDetails == nil || len(m.activeDetails.DLCAppIDs) == 0
+}
+
+func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map[int]bool, authoritative, preserveUnlistedDLCs, ignoreBudget bool, autoInstall ...bool) tea.Cmd {
 	install := false
 	if len(autoInstall) > 0 {
 		install = autoInstall[0]
@@ -1236,6 +1257,7 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map
 			DLCDetails:             info.DLCNames,
 			SelectedDepots:         selectedDepots,
 			SelectionAuthoritative: authoritative,
+			PreserveUnlistedDLCs:   preserveUnlistedDLCs,
 			LibraryIndex:           0,
 			AutoInstall:            install,
 			IgnoreMetadataBudget:   ignoreBudget,
@@ -1494,6 +1516,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.searchResults) == 0 {
 			m.statusMsg = "No matching games found"
 		}
+
+	case packageDoneMsg:
+		m.loading = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Package lookup failed: %v", msg.err)
+			break
+		}
+		if msg.info == nil || len(msg.info.Apps) == 0 {
+			m.statusMsg = "Package contains no selectable apps"
+			break
+		}
+		results := make([]metadata.SearchItem, 0, len(msg.info.Apps))
+		for _, app := range msg.info.Apps {
+			name := app.Name
+			if name == "" {
+				name = fmt.Sprintf("App %d", app.AppID)
+			}
+			results = append(results, metadata.SearchItem{AppID: app.AppID, Name: name, Type: "app"})
+		}
+		m.searchResults = results
+		m.selectedSrcIdx = 0
+		m.srcScrollOffset = 0
+		m.statusMsg = fmt.Sprintf("%s: %d app(s); select one", msg.info.Name, len(results))
 
 	case detailsDoneMsg:
 		m.loading = false
@@ -1961,7 +2006,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabLibrary:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, true))
 					}
 				} else if m.libSearchInput.Focused() {
 					m.libSearchInput.Blur()
@@ -1974,7 +2019,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabSearch:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, true))
 					}
 				} else if m.searchInput.Focused() {
 					query := strings.TrimSpace(m.searchInput.Value())
@@ -1988,7 +2033,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						cmds = append(cmds, beginLoading(&m), searchStoreCmd(query, m.searchSeq))
 					}
 				} else if m.selectedSrcIdx >= 0 && m.selectedSrcIdx < len(m.searchResults) {
-					cmds = append(cmds, beginLoading(&m), fetchDetailsCmd(m.searchResults[m.selectedSrcIdx].AppID))
+					item := m.searchResults[m.selectedSrcIdx]
+					if item.Type == "sub" {
+						cmds = append(cmds, beginLoading(&m), fetchPackageCmd(item.AppID))
+					} else {
+						cmds = append(cmds, beginLoading(&m), fetchDetailsCmd(item.AppID))
+					}
 				}
 			case tabCloud:
 				if !m.inDetailsView {
@@ -2000,7 +2050,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "i":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, true))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, true))
 			}
 
 		case "s":
@@ -2012,7 +2062,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "a":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.ignoreMetadataBudget, false))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, false))
 			}
 
 		case "g":
@@ -2375,7 +2425,11 @@ func (m model) searchListContent() string {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 			style = StyleSelectedRow
 		}
-		name := truncateRunes(displayAppName(item.Name, item.AppID), listNameMaxRunes)
+		label := displayAppName(item.Name, item.AppID)
+		if item.Type == "sub" {
+			label += " [bundle]"
+		}
+		name := truncateRunes(label, listNameMaxRunes)
 		row := fmt.Sprintf("%s%-*d %-*s", prefix, listAppIDWidth, item.AppID, listNameWidth, name)
 		b.WriteString(style.Render(row) + "\n")
 	}
@@ -2795,27 +2849,15 @@ func (m model) settingsContent() string {
 		return b.String()
 	}
 
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("  Actions & Quick Setup:") + "\n")
-	b.WriteString("  • Press [w] to set Steam Web API key (achievement schemas).\n")
-	b.WriteString("  • Press [h] to set Hubcap API key (from hubcapmanifest.com).\n")
-	b.WriteString("  • Press [l] for 1-click Discord browser login.\n")
-	b.WriteString("  • Press [c] to use a 6-character login code from the Discord bot /login.\n")
-	b.WriteString("  • Press [t] to paste an existing lua.tools access token.\n")
-	b.WriteString("  • Press [B] to toggle ignoring the local metadata budget for add/repair.\n")
-	b.WriteString("  • Metadata is fetched lazily during add/repair; no global cache refresh is needed.\n")
-	b.WriteString("  • Or use terminal: 'stm cheevo set-key <KEY>'\n")
-	b.WriteString("                     'stm config set hubcap_key <KEY>'\n")
-	b.WriteString("                     'stm config set luatools_token <TOKEN>'\n")
-
 	return b.String()
 }
 
 func (m model) renderStatusView() string {
-	return panelBoxStyle(m.contentWidth(120)).Render(m.statusViewport.View()) + "\n"
+	return panelBoxStyle(m.panelWidth()).Render(m.statusViewport.View()) + "\n"
 }
 
 func (m model) renderSettingsView() string {
-	return panelBoxStyle(m.contentWidth(120)).Render(m.settingsViewport.View()) + "\n"
+	return panelBoxStyle(m.panelWidth()).Render(m.settingsViewport.View()) + "\n"
 }
 
 func wrapHelp(text string, width int) string {
@@ -2830,14 +2872,14 @@ func wrapHelp(text string, width int) string {
 		if part == "" {
 			continue
 		}
-		if len([]rune(part)) > width {
-			part = truncateRunes(part, width)
+		if ansi.StringWidth(part) > width {
+			part = ansi.Truncate(part, width, "")
 		}
 		if current == "" {
 			current = part
 			continue
 		}
-		if len([]rune(current))+3+len([]rune(part)) <= width {
+		if ansi.StringWidth(current)+3+ansi.StringWidth(part) <= width {
 			current += "   " + part
 			continue
 		}
@@ -2856,7 +2898,11 @@ func (m model) renderFooter() string {
 	case m.inDepotView:
 		keys = "[↑/↓] Depots   [Space] Toggle   [Shift+Space/A] All   [o] SteamDB   [D/Esc] Back   [q] Quit"
 	case m.inDetailsView:
-		keys = "[↑/↓] DLCs   [Space] Toggle   [Shift+Space/A] All   [D] Depots   [o] SteamDB   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Esc] Back   [q] Quit"
+		keys = "[↑/↓] DLCs   [Space] Toggle   [Shift+Space/A] All"
+		if len(m.depotCatalog) > 0 {
+			keys += "   [D] Depots"
+		}
+		keys += "   [o] SteamDB   [i/Enter] Install   [a] Unlock Only   [g] Achievements   [v] Verify   [R] Repair   [p] Post   [Esc] Back   [q] Quit"
 	case m.activeTab == tabLibrary:
 		if m.libSearchInput.Focused() {
 			keys = "[Enter] Select List   [Esc] Clear Filter   [Tab] Switch Tabs"

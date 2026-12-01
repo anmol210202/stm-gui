@@ -1401,3 +1401,49 @@ func TestFilterSelectedDepotMapsEmptyDoesNotDropMaps(t *testing.T) {
 		t.Fatalf("empty selection must not drop depot maps: %+v", opts)
 	}
 }
+
+func TestPerformHandoffPreservesUnlistedDLCsWhenDLCListIncomplete(t *testing.T) {
+	stubNativeInstallDeps(t)
+	disableDepotSources(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("HUBCAP_API_KEY", "")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	mgr.SetDLCData(620, map[int]string{621: "DLC One", 622: "DLC Two"})
+	for _, id := range []int{620, 621, 622} {
+		mgr.AddAppID("AdditionalApps", id)
+	}
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Portal 2",
+		SelectionAuthoritative: true,
+		PreserveUnlistedDLCs:   true,
+		ConfigPath:             cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr = install.ParseSLSConfig(string(content))
+	if dlcData := mgr.GetDLCData(620); len(dlcData) != 2 {
+		t.Fatalf("expected existing DLCs preserved, got %+v", dlcData)
+	}
+	if ids := mgr.GetAppIDs("AdditionalApps"); !containsAppID(ids, 622) {
+		t.Fatalf("expected existing DLC 622 preserved, got %v", ids)
+	}
+}

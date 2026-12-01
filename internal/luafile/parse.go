@@ -27,6 +27,7 @@ var (
 	luaSectionDLCRe   = regexp.MustCompile(`(?i)\b(dlc'?s?|downloadable\s+content)\b`)
 	luaSectionShareRe = regexp.MustCompile(`(?i)\b(shared\s+depots?|runtimes?|redistributables?)\b`)
 	luaOSTagRe        = regexp.MustCompile(`(?i)\b(windows|linux|macosx?|android)\b`)
+	luaBuildCommentRe = regexp.MustCompile(`(?i)^--\s*build\s*:\s*(\d+)`)
 )
 
 // CommentAppNames extracts human-readable names for bare addappid entries from
@@ -190,12 +191,16 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 		Tokens:     make(map[int]string),
 	}
 	f.AppID, f.BuildID = parseFileName(sourcePath)
+	if f.BuildID == "" {
+		f.BuildID = headerBuildID(string(data))
+	}
 	commentNames := CommentAppNames(string(data))
 
 	var legacy []Pin
 	depots := make(map[int]*Depot)
 	sectionRole := "base"
 	sectionDLCID := 0
+	sawSection := false
 	ensureDepot := func(id int) *Depot {
 		depot := depots[id]
 		if depot == nil {
@@ -235,15 +240,22 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 			case luaSectionShareRe.MatchString(comment):
 				sectionRole = "shared"
 				sectionDLCID = 0
+				sawSection = true
 			case luaSectionDLCRe.MatchString(comment):
 				sectionRole = "dlc"
 				sectionDLCID = 0
+				sawSection = true
 			case luaSectionMainRe.MatchString(comment):
 				sectionRole = "base"
 				sectionDLCID = 0
+				sawSection = true
 			}
 			if ids := commentAppIDs(comment); len(ids) > 0 {
 				sectionDLCID = ids[0]
+				if f.AppID > 0 && ids[0] != f.AppID {
+					sectionRole = "dlc"
+					sawSection = true
+				}
 			}
 		}
 
@@ -331,6 +343,9 @@ func ParseBytes(sourcePath string, data []byte) (*File, error) {
 		if depot.Role == "" {
 			depot.Role = "base"
 		}
+		if !sawSection && depot.Role == "base" {
+			depot.Role = "unknown"
+		}
 		f.Depots = append(f.Depots, *depot)
 	}
 	if err := f.resolveLegacyPins(legacy); err != nil {
@@ -395,6 +410,22 @@ func (f *File) firstKeyedID() int {
 		}
 	}
 	return 0
+}
+
+func headerBuildID(content string) string {
+	for _, raw := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "--") {
+			break
+		}
+		if match := luaBuildCommentRe.FindStringSubmatch(line); match != nil {
+			return match[1]
+		}
+	}
+	return ""
 }
 
 func parseFileName(sourcePath string) (int, string) {

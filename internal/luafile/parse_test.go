@@ -164,3 +164,69 @@ addappid(228989, 1, "` + key + `")
 		t.Fatalf("unexpected shared depot: %+v", got)
 	}
 }
+
+func TestParseBytesInfersDLCFromAppIDComment(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	content := `-- Separate Ways (AppID: 2109300)
+addappid(2050655, 1, "` + key + `")
+setManifestid(2050655, "2", 10733473822)
+`
+	file, err := ParseBytes("2050650.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Depots) != 1 {
+		t.Fatalf("expected 1 depot, got %+v", file.Depots)
+	}
+	if got := file.Depots[0]; got.Role != "dlc" || got.DLCAppID != 2109300 {
+		t.Fatalf("expected DLC role from AppID comment, got %+v", got)
+	}
+}
+
+func TestParseBytesMarksUnclassifiedDepotsUnknown(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	content := `addappid(2050651, 1, "` + key + `")
+setManifestid(2050651, "1", 61570727500)
+`
+	file, err := ParseBytes("2050650.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Depots) != 1 {
+		t.Fatalf("expected 1 depot, got %+v", file.Depots)
+	}
+	if got := file.Depots[0]; got.Role != "unknown" {
+		t.Fatalf("expected unclassified depot role unknown, got %+v", got)
+	}
+}
+
+func TestParseBytesUsesHubcapBuildComment(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	content := `-- 2050650's Lua and Manifest Created by Hubcap Manifest
+-- Resident Evil 4
+-- Build: 22377325 (public branch)
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `")
+setManifestid(2050651, "293145186259371865", 61570727500)
+`
+	file, err := ParseBytes("2050650.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.BuildID != "22377325" {
+		t.Fatalf("expected Hubcap build 22377325, got %q", file.BuildID)
+	}
+}
+
+func TestParseBytesIgnoresBuildCommentAfterCode(t *testing.T) {
+	content := `addappid(2050651, 1, "` + strings.Repeat("a", 64) + `")
+-- Build: 999
+`
+	file, err := ParseBytes("2050650.lua", []byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.BuildID != "" {
+		t.Fatalf("expected no build ID from post-code comment, got %q", file.BuildID)
+	}
+}

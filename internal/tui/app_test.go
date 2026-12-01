@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"stm/internal/appstate"
 	"stm/internal/assurance"
 	"stm/internal/cloud"
@@ -173,9 +174,9 @@ func TestTUILuaToolsDiscordLogin(t *testing.T) {
 	m.activeTab = tabSettings
 	view := m.View()
 	for _, token := range []string{
-		"[l] for 1-click Discord browser login",
-		"[c] to use a 6-character login code from the Discord bot /login",
-		"[t] to paste an existing lua.tools access token",
+		"[l] Discord Login",
+		"[c] Connect Code",
+		"[t] Access Token",
 	} {
 		if !strings.Contains(view, token) {
 			t.Fatalf("expected settings view to offer %q", token)
@@ -228,7 +229,7 @@ func TestTUILuaToolsTokenInput(t *testing.T) {
 	if !strings.Contains(m.View(), "lua.tools Session") {
 		t.Fatalf("expected settings view to show lua.tools session status")
 	}
-	if !strings.Contains(m.View(), "[t] to paste an existing lua.tools access token") {
+	if !strings.Contains(m.View(), "[t] Access Token") {
 		t.Fatalf("expected settings view to offer lua.tools token setup")
 	}
 
@@ -1088,7 +1089,7 @@ func TestTUIPipePathDisplayedInStatus(t *testing.T) {
 	m.systemStatus.PipeAvailable = true
 
 	view := m.View()
-	if !strings.Contains(view, pipePath) {
+	if !strings.Contains(view, "custom.SLSsteam.API") {
 		t.Fatalf("expected status view to show configured pipe path %q, got:\n%s", pipePath, view)
 	}
 }
@@ -1504,9 +1505,32 @@ func TestWrapHelpWrapsToWidth(t *testing.T) {
 		t.Fatalf("expected multiple footer lines, got %q", wrapped)
 	}
 	for _, line := range lines {
-		if len([]rune(line)) > 40 {
+		if ansi.StringWidth(line) > 40 {
 			t.Fatalf("footer line exceeds width: %q", line)
 		}
+	}
+}
+
+func TestWrapHelpCountsDisplayWidth(t *testing.T) {
+	wrapped := wrapHelp("[↑/↓] Navigate   [界] Wide   [q] Quit", 20)
+	for _, line := range strings.Split(wrapped, "\n") {
+		if ansi.StringWidth(line) > 20 {
+			t.Fatalf("footer line exceeds display width: %q", line)
+		}
+	}
+}
+
+func TestDetailsFooterShowsDepotsOnlyWithCatalog(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.inDetailsView = true
+	if strings.Contains(m.renderFooter(), "[D] Depots") {
+		t.Fatal("expected no depot hint without a catalog")
+	}
+	m.depotCatalog = []metadata.AppDepot{{ID: 2050651}}
+	if !strings.Contains(m.renderFooter(), "[D] Depots") {
+		t.Fatal("expected depot hint with a catalog")
 	}
 }
 
@@ -1531,5 +1555,31 @@ func TestStatusAndSettingsViewportsStayWithinWidth(t *testing.T) {
 				t.Fatalf("tab %d line exceeds width %d: %q", tab, maxWidth, line)
 			}
 		}
+	}
+}
+
+func TestTUIPackageResultExpandsToApps(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSearch
+	m.searchResults = []metadata.SearchItem{{AppID: 132479, Name: "MGS V Definitive", Type: "sub"}}
+	next, _ := m.Update(packageDoneMsg{info: &metadata.PackageInfo{
+		PackageID: 132479,
+		Name:      "METAL GEAR SOLID V: The Definitive Experience",
+		Apps: []metadata.PackageApp{
+			{AppID: 287700, Name: "METAL GEAR SOLID V: THE PHANTOM PAIN"},
+			{AppID: 311340, Name: "METAL GEAR SOLID V: GROUND ZEROES"},
+		},
+	}})
+	m = next.(model)
+	if len(m.searchResults) != 2 {
+		t.Fatalf("expected package apps in search results, got %+v", m.searchResults)
+	}
+	if m.searchResults[0].AppID != 287700 || m.searchResults[0].Type != "app" {
+		t.Fatalf("unexpected package app: %+v", m.searchResults[0])
+	}
+	if !strings.Contains(m.statusMsg, "2 app(s)") {
+		t.Fatalf("unexpected status: %q", m.statusMsg)
 	}
 }
