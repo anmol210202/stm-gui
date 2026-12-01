@@ -19,6 +19,7 @@ import (
 	"stm/internal/nativeplugins"
 	"stm/internal/paths"
 	"stm/internal/steam"
+	"stm/internal/steamcmd"
 	"stm/internal/ui"
 	"stm/internal/updater"
 	"stm/internal/wrapper"
@@ -573,7 +574,7 @@ func Install(targetArch string, currentVersion ...string) error {
 	}
 
 	ui.Header(fmt.Sprintf("Steam Auto-Configuration [%s]", normalizedArch))
-	ui.Step(1, 4, "Creating safety snapshot...")
+	ui.Step(1, 5, "Creating safety snapshot...")
 	if _, err := CreateSnapshot(); err != nil {
 		return err
 	}
@@ -584,7 +585,7 @@ func Install(targetArch string, currentVersion ...string) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	ui.Step(2, 4, "Installing official SLSsteam release...")
+	ui.Step(2, 5, "Installing official SLSsteam release...")
 	slsComp, ok := manifest.Components["slsteam_64"]
 	if !ok || (slsComp.PrimaryURL == "" && slsComp.FallbackURL == "") {
 		return fmt.Errorf("manifest has no SLSsteam download")
@@ -600,12 +601,17 @@ func Install(targetArch string, currentVersion ...string) error {
 		return err
 	}
 
-	ui.Step(3, 4, "Configuring CloudRedirect saves sync...")
+	ui.Step(3, 5, "Configuring CloudRedirect saves sync...")
 	if err := installCloudRedirect(manifest.Components["cloudredirect_64"], normalizedArch); err != nil {
 		return err
 	}
 
-	ui.Step(4, 4, "Deploying universal launcher (~/.local/bin/steam)...")
+	ui.Step(4, 5, "Installing SteamCMD metadata helper...")
+	if err := steamcmd.EnsureInstalled(); err != nil {
+		ui.Warn(fmt.Sprintf("SteamCMD metadata helper unavailable: %v", err))
+	}
+
+	ui.Step(5, 5, "Deploying universal launcher (~/.local/bin/steam)...")
 	if _, err := nativeplugins.EnsureDeployed(); err != nil {
 		return err
 	}

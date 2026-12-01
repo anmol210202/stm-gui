@@ -69,6 +69,8 @@ No root is required, but the installer does write a few files outside `~/.local/
 
 You need a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`) for AceSLS archives. `stm` verifies the archive listing before extracting it, rejects path traversal, and checks the pinned SHA-256. If none is available, install fails loudly instead of pretending.
 
+`stm install` also downloads Valve’s portable SteamCMD archive into `$XDG_DATA_HOME/stm/steamcmd/`. It is used only as a depot-metadata fallback when local `appinfo.vdf` is missing or incomplete. It is not required for normal operation. The first metadata lookup may make SteamCMD self-update (about 40 MB), and SteamCMD needs 32-bit runtime libraries (`ld-linux.so.2`). Set `STEAMCMD_PATH` to use an existing binary. If SteamCMD is unavailable, stm falls back to local/cached Lua and Hubcap data and the SteamDB links.
+
 Only x86-64 Linux is supported. `stm install --32` is a hard error. Use `--64` only if you need to force the 64-bit path.
 
 After installing, run:
@@ -320,6 +322,7 @@ Paths use the XDG base directories. Defaults are shown; an absolute `XDG_DATA_HO
 | `$XDG_DATA_HOME/stm/snapshots/` | Install/config snapshots, with `latest` |
 | `$XDG_CONFIG_HOME/stm/manifest.json` | Local manifest override |
 | `$XDG_CONFIG_HOME/SLSsteam/config.yaml` | Native hook config |
+| `$XDG_DATA_HOME/stm/steamcmd/` | Portable SteamCMD metadata helper |
 | `$XDG_DATA_HOME/SLSsteam/` | Official AceSLS files |
 | `~/.local/bin/steam` | Managed launcher |
 | `$XDG_DATA_HOME/CloudRedirect/` | CloudRedirect library and CLI |
@@ -391,6 +394,7 @@ Cache root is `$XDG_STATE_HOME/stm/cache`, which defaults to `~/.local/state/stm
 | :--- | :--- | :--- | :--- |
 | Hubcap | `hubcap/<appid>-<keyhash>.json` | 24h | `STM_HUBCAP_NO_CACHE` |
 | LuaTools | `luatools/<appid>.lua` | 24h | `STM_LUATOOLS_NO_CACHE` |
+| SteamCMD | `steamcmd/<appid>.json` | 24h | explicit refresh |
 | Depot keys | `keys.json` | Persistent | none |
 
 Hubcap keys cache by AppID plus a hash of the API key, so changing keys does not reuse someone else's answer. Negative "no manifest" results are cached too.
@@ -487,6 +491,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `XDG_CONFIG_HOME` | Absolute config root for SLSsteam, CloudRedirect, and environment.d; default `~/.config` |
 | `ZDOTDIR` | zsh profile directory; default `HOME` |
 | `STEAM_DIR` | Explicit Steam directory; otherwise several standard locations are probed |
+| `STEAMCMD_PATH` | Use an existing SteamCMD binary instead of the managed portable copy |
 | `STEAM_API_KEY` | Override stored Steam Web API key |
 | `HUBCAP_API_KEY` | Override stored Hubcap key |
 | `LUATOOLS_TOKEN` | Raw lua.tools token; takes priority over stored session |

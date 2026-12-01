@@ -102,7 +102,7 @@ Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `roll
 * **Build locking.** Static `.lua` import reads active `setManifestid` pins without executing Lua. `--lock` imports pins; `--no-lock` ignores them.
 * **Still optional.** CloudRedirect, SLS-AH, Hubcap, and Store search are add-ons, not core hook requirements.
 
-Extraction of AceSLS archives needs a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`). Everything else is bundled in `stm`.
+Extraction of AceSLS archives needs a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`). `stm install` also downloads Valve’s portable SteamCMD into `~/.local/share/stm/steamcmd/` as an optional depot-metadata fallback; normal use does not require it.
 
 ### Troubleshooting
 
