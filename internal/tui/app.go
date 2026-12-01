@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -100,6 +102,7 @@ type model struct {
 	activeDetails       *metadata.GameInfo
 	selectedDLCs        map[int]bool
 	selectedDepots      map[int]bool
+	excludedDepots      map[int]bool
 	depotCatalog        []metadata.AppDepot
 	detailsDLCIdx       int
 	depotCursor         int
@@ -215,6 +218,22 @@ type appPostDoneMsg struct {
 	appID  int
 	result *postinstall.Result
 	err    error
+}
+
+func configuredDepotBlacklist() map[int]bool {
+	path := filepath.Join(slsapi.ResolveSLSConfigDir(), "config.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	mgr := install.ParseSLSConfig(string(data))
+	blacklist := make(map[int]bool)
+	for _, id := range mgr.GetAppIDs("DepotBlacklist") {
+		if id > 0 {
+			blacklist[id] = true
+		}
+	}
+	return blacklist
 }
 
 func initialModel() model {
@@ -580,8 +599,12 @@ func (m *model) toggleDepotRow() {
 	if depot.Shared || depot.Blacklisted {
 		return
 	}
+	if m.excludedDepots == nil {
+		m.excludedDepots = make(map[int]bool)
+	}
 	selected := !m.selectedDepots[depot.ID]
 	m.selectedDepots[depot.ID] = selected
+	m.excludedDepots[depot.ID] = !selected
 	if depot.DLCAppID > 0 {
 		anySelected := false
 		for _, candidate := range m.depotCatalog {
@@ -599,6 +622,9 @@ func (m model) prefersNativeBase() bool {
 }
 
 func (m *model) toggleAllDepots() {
+	if m.excludedDepots == nil {
+		m.excludedDepots = make(map[int]bool)
+	}
 	allSelected := true
 	preferNative := m.prefersNativeBase()
 	selectable := func(depot metadata.AppDepot) bool {
@@ -622,13 +648,16 @@ func (m *model) toggleAllDepots() {
 	for _, depot := range m.depotCatalog {
 		if depot.Shared {
 			m.selectedDepots[depot.ID] = true
+			delete(m.excludedDepots, depot.ID)
 			continue
 		}
 		if !selectable(depot) {
 			m.selectedDepots[depot.ID] = false
+			delete(m.excludedDepots, depot.ID)
 			continue
 		}
 		m.selectedDepots[depot.ID] = !allSelected
+		m.excludedDepots[depot.ID] = !allSelected
 		if depot.DLCAppID > 0 {
 			m.selectedDLCs[depot.DLCAppID] = !allSelected
 		}
@@ -653,16 +682,23 @@ func (m *model) toggleDLC(dlcID int) {
 	if dlcID <= 0 {
 		return
 	}
+	if m.excludedDepots == nil {
+		m.excludedDepots = make(map[int]bool)
+	}
 	selected := !m.selectedDLCs[dlcID]
 	m.selectedDLCs[dlcID] = selected
 	for _, depot := range m.depotCatalog {
 		if depot.DLCAppID == dlcID && !depot.Blacklisted && depot.RunsOn(runtime.GOOS) {
 			m.selectedDepots[depot.ID] = selected
+			m.excludedDepots[depot.ID] = !selected
 		}
 	}
 }
 
 func (m *model) toggleAllDLCs() {
+	if m.excludedDepots == nil {
+		m.excludedDepots = make(map[int]bool)
+	}
 	allSelected := true
 	if m.activeDetails != nil {
 		for _, dlcID := range m.activeDetails.DLCAppIDs {
@@ -680,6 +716,7 @@ func (m *model) toggleAllDLCs() {
 		for _, depot := range m.depotCatalog {
 			if depot.DLCAppID == dlcID && !depot.Blacklisted && depot.RunsOn(runtime.GOOS) {
 				m.selectedDepots[depot.ID] = !allSelected
+				m.excludedDepots[depot.ID] = allSelected
 			}
 		}
 	}
@@ -789,6 +826,7 @@ func exitDetails(m *model) {
 	m.depotScrollOffset = 0
 	m.depotCatalog = nil
 	m.selectedDepots = make(map[int]bool)
+	m.excludedDepots = make(map[int]bool)
 }
 
 func clearSettingsInput(m *model) {
@@ -1587,11 +1625,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.depotCatalog = metadata.ResolveDepotCatalog(msg.info.AppID)
 		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
+		m.excludedDepots = make(map[int]bool)
+		configured := configuredDepotBlacklist()
 		preferNative := metadata.HasNativeBase(m.depotCatalog, runtime.GOOS)
 		for _, depot := range m.depotCatalog {
 			selected := !depot.Blacklisted && depot.RunsOn(runtime.GOOS)
 			if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
 				selected = false
+			}
+			if configured[depot.ID] && !depot.Blacklisted && !depot.Shared {
+				selected = false
+				m.excludedDepots[depot.ID] = true
 			}
 			m.selectedDepots[depot.ID] = selected
 			if selected && depot.DLCAppID > 0 {
@@ -2615,13 +2659,21 @@ func (m model) depotContent() string {
 		fmt.Sprintf("AppID: %d  │  Depot Selection  │  [o] SteamDB", info.AppID)) + "\n\n")
 
 	selectedSize := int64(0)
+	excludedCount := 0
 	for _, depot := range m.depotCatalog {
+		if m.excludedDepots[depot.ID] {
+			excludedCount++
+		}
 		if m.selectedDepots[depot.ID] && depot.RunsOn(runtime.GOOS) {
 			selectedSize += depot.Size
 		}
 	}
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(
-		fmt.Sprintf("Selected size: %s   [Space] toggle  [A] all  [Esc] back", formatSize(selectedSize))) + "\n\n")
+	selectedLine := fmt.Sprintf("Selected size: %s", formatSize(selectedSize))
+	if excludedCount > 0 {
+		selectedLine += fmt.Sprintf("   %d excluded", excludedCount)
+	}
+	selectedLine += "   [Space] toggle  [A] all  [Esc] back"
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(selectedLine) + "\n\n")
 
 	visible := m.listHeight()
 	cursor := clampIndex(m.depotCursor, len(rows))
@@ -2651,8 +2703,12 @@ func (m model) depotContent() string {
 		if i == cursor {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 		}
+		label := m.depotLabel(depot)
+		if m.excludedDepots[depot.ID] {
+			label = "excluded · " + label
+		}
 		b.WriteString(fmt.Sprintf("%s%s %-*d %-34s %s\n", prefix, box, listAppIDWidth, depot.ID,
-			truncateRunes(m.depotLabel(depot), 32), formatSize(depot.Size)))
+			truncateRunes(label, 32), formatSize(depot.Size)))
 	}
 	remaining := len(rows) - end
 	if remaining > 0 {

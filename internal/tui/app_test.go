@@ -1686,3 +1686,46 @@ setManifestid(2050652, "2", 200)
 		}
 	}
 }
+
+func TestTUIDetailsLoadsConfiguredDepotBlacklist(t *testing.T) {
+	home := setupTUITestEnv(t)
+	stateHome := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	configDir := filepath.Join(home, ".config", "SLSsteam")
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte("DepotBlacklist:\n- 2050651\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	key := strings.Repeat("f", 64)
+	lua := `-- 2050650 - Test Game
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `") -- (windows)
+setManifestid(2050651, "1", 100)
+addappid(2050652, 1, "` + key + `") -- (windows)
+setManifestid(2050652, "2", 200)
+`
+	cacheDir := filepath.Join(stateHome, "stm", "cache", "luatools")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "2050650.lua"), []byte(lua), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := initialModel()
+	next, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 2050650, Name: "Test Game"}})
+	m = next.(model)
+	if m.selectedDepots[2050651] {
+		t.Fatalf("expected configured blacklist depot unselected: %+v", m.selectedDepots)
+	}
+	if !m.excludedDepots[2050651] {
+		t.Fatalf("expected configured blacklist depot marked excluded: %+v", m.excludedDepots)
+	}
+	if !m.selectedDepots[2050652] {
+		t.Fatalf("expected other depot selected: %+v", m.selectedDepots)
+	}
+}
