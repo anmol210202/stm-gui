@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,11 +55,6 @@ var (
 type phaseTimer struct {
 	file *os.File
 	last time.Time
-}
-
-type luaMetadataResult struct {
-	warning string
-	opts    *HandoffOptions
 }
 
 func newPhaseTimer() *phaseTimer {
@@ -211,31 +207,27 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 	timer.mark("deploy plugins")
 
-	luaOpts := cloneHandoffOptions(&opts)
-	luaCh := make(chan luaMetadataResult, 1)
-	go func() {
-		luaCh <- luaMetadataResult{
-			warning: resolveLuaToolsMetadata(luaOpts),
-			opts:    luaOpts,
-		}
-	}()
+	manifestsSeeded, hubcapStatus, hubcapReady := resolveDepotMetadata(&opts)
+	timer.mark("hubcap metadata")
 
-	manifestsSeeded, hubcapStatus := resolveDepotMetadata(&opts)
-	timer.mark("depot metadata")
-	luaResult := <-luaCh
-	luaDLCIDs := append([]int(nil), luaResult.opts.DLCAppIDs...)
-	mergeHandoffOptions(&opts, luaResult.opts)
-	if opts.SelectionAuthoritative {
-		filterSelectedDepotMaps(&opts)
+	var luaDLCIDs []int
+	var metadataWarning string
+	if !hubcapReady {
+		luaOpts := cloneHandoffOptions(&opts)
+		metadataWarning = resolveLuaToolsMetadata(luaOpts)
+		luaDLCIDs = append([]int(nil), luaOpts.DLCAppIDs...)
+		mergeHandoffOptions(&opts, luaOpts)
+		if opts.SelectionAuthoritative {
+			filterSelectedDepotMaps(&opts)
+		}
+		timer.mark("lua.tools metadata")
 	}
-	metadataWarning := luaResult.warning
 	if len(pinConflicts) > 0 {
 		if metadataWarning != "" {
 			metadataWarning += "; "
 		}
 		metadataWarning += strings.Join(pinConflicts, "; ")
 	}
-	timer.mark("lua.tools metadata")
 
 	content, err := os.ReadFile(cfgPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -640,21 +632,23 @@ func saveDepotMetadata(appID int, appName string, depotKeys, manifestIDs map[int
 	return keysAdded, manifestsAdded, nil
 }
 
-func resolveDepotMetadata(opts *HandoffOptions) (int, string) {
+func resolveDepotMetadata(opts *HandoffOptions) (int, string, bool) {
 	hubcapKey := config.GetHubcapKey()
 	if hubcapKey == "" {
 		preseedDepotCache()
-		return copyLocalManifests(opts.ManifestIDs), "skipped (no API key)"
+		return copyLocalManifests(opts.ManifestIDs), "skipped (no API key)", false
 	}
 
 	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey, opts.IgnoreMetadataBudget)
 	status := ""
+	hubcapReady := false
 	if err != nil {
 		status = fmt.Sprintf("unavailable: %v", err)
 	} else if len(pkg.DepotKeys) == 0 && len(pkg.ManifestIDs) == 0 {
 		status = "checked (no metadata for this app)"
 	} else {
 		mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, pkg.DepotKeys, pkg.ManifestIDs)
+		hubcapReady = hubcapCoversSelectedDepots(opts)
 		status = fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(pkg.DepotKeys), len(pkg.ManifestIDs))
 	}
 	if pkg != nil && pkg.Warning != "" {
@@ -682,7 +676,34 @@ func resolveDepotMetadata(opts *HandoffOptions) (int, string) {
 			seeded += saveManifestToDepotCache(depotID, manifestGID, data)
 		}
 	}
-	return seeded, status
+	return seeded, status, hubcapReady
+}
+
+func hubcapCoversSelectedDepots(opts *HandoffOptions) bool {
+	required := make(map[int]bool)
+	if opts.SelectedDepots != nil {
+		for depotID, selected := range opts.SelectedDepots {
+			if selected && depotID > 0 {
+				required[depotID] = true
+			}
+		}
+	} else {
+		for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
+			if depot.ID <= 0 || depot.Shared || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
+				continue
+			}
+			required[depot.ID] = true
+		}
+	}
+	if len(required) == 0 {
+		return len(opts.DepotKeys) > 0 && len(opts.ManifestIDs) > 0
+	}
+	for depotID := range required {
+		if opts.DepotKeys[depotID] == "" || opts.ManifestIDs[depotID] == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func steamAppsDirs() []string {
@@ -908,7 +929,11 @@ func scanInstallFailureLogs(appID int, offsets map[string]int64, allowCorrelated
 			}
 			for _, pattern := range correlatedPatterns {
 				if match := pattern.FindString(line); match != "" {
-					return fmt.Errorf("Native install failed for AppID %d: %s", appID, match)
+					message := fmt.Sprintf("Native install failed for AppID %d: %s", appID, match)
+					if strings.Contains(match, "401") {
+						message += " (manifest access denied; an app token may be required — import a Luie file or retry with lua.tools metadata)"
+					}
+					return fmt.Errorf("%s", message)
 				}
 			}
 		}

@@ -1108,9 +1108,8 @@ func TestResolveMRCIDsReusesKnownCodes(t *testing.T) {
 	}
 }
 
-func TestPerformHandoffOverlapsMetadataSources(t *testing.T) {
+func TestPerformHandoffSkipsLuaToolsWhenHubcapCoversSelection(t *testing.T) {
 	stubNativeInstallDeps(t)
-	disableDepotSources(t)
 
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
@@ -1126,45 +1125,93 @@ func TestPerformHandoffOverlapsMetadataSources(t *testing.T) {
 		fetchLuaToolsManifest = oldLuaTools
 	})
 
-	arrived := make(chan struct{}, 2)
-	release := make(chan struct{})
-	waitForPeer := func() {
-		arrived <- struct{}{}
-		select {
-		case <-release:
-		case <-time.After(2 * time.Second):
-		}
-	}
+	key := strings.Repeat("a", 64)
 	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
-		waitForPeer()
-		return &metadata.HubcapPackage{AppID: appID}, nil
+		return &metadata.HubcapPackage{
+			AppID:       appID,
+			DepotKeys:   map[int]string{appID: key, 621: key},
+			ManifestIDs: map[int]string{621: "111"},
+		}, nil
 	}
+	luaCalls := 0
 	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
-		waitForPeer()
+		luaCalls++
 		return &metadata.LuaToolsManifest{AppID: appID}, nil
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := PerformHandoff(HandoffOptions{AppID: 620, AppName: "Test", LibraryIndex: 0})
-		done <- err
-	}()
-
-	started := 0
-	timeout := time.After(2 * time.Second)
-	for started < 2 {
-		select {
-		case <-arrived:
-			started++
-		case <-timeout:
-			close(release)
-			t.Fatal("metadata sources did not run concurrently")
-		}
-	}
-	close(release)
-
-	if err := <-done; err != nil {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	_, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{621: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+	})
+	if err != nil {
 		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if luaCalls != 0 {
+		t.Fatalf("lua.tools should not be called when Hubcap covers the selection, got %d call(s)", luaCalls)
+	}
+}
+
+func TestPerformHandoffFallsBackToLuaToolsWhenHubcapMissesSelectedDepot(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+	})
+
+	key := strings.Repeat("a", 64)
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		return &metadata.HubcapPackage{
+			AppID:       appID,
+			DepotKeys:   map[int]string{621: key},
+			ManifestIDs: map[int]string{621: "111"},
+		}, nil
+	}
+	luaCalls := 0
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		luaCalls++
+		return &metadata.LuaToolsManifest{
+			AppID:       appID,
+			DepotKeys:   map[int]string{622: key},
+			ManifestIDs: map[int]string{622: "222"},
+		}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	_, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{621: true, 622: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if luaCalls != 1 {
+		t.Fatalf("expected one lua.tools fallback, got %d", luaCalls)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	if got, ok := mgr.GetMapEntry("ManifestIds", "622"); !ok || got != "222" {
+		t.Fatalf("missing fallback manifest for depot 622: %q (ok=%v)", got, ok)
 	}
 }
 
