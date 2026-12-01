@@ -669,4 +669,24 @@ func TestWarnLargeBaseDepots(t *testing.T) {
 	if strings.Contains(out, "Multiple large base depots") {
 		t.Fatalf("unselected depot should not trigger the warning: %s", out)
 	}
+
+	out = captureOutput(func() {
+		warnLargeBaseDepots(123, []metadata.AppDepot{
+			{ID: 111, Role: "base", Size: large},
+			{ID: 112, Role: "base", Size: large, OSList: []string{"android"}},
+		}, nil)
+	})
+	if strings.Contains(out, "Multiple large base depots") {
+		t.Fatalf("incompatible OS depot should not trigger the warning: %s", out)
+	}
+
+	out = captureOutput(func() {
+		warnLargeBaseDepots(123, []metadata.AppDepot{
+			{ID: 111, Role: "base", Size: large, OSList: []string{"linux"}},
+			{ID: 112, Role: "base", Size: large, OSList: []string{"windows"}},
+		}, nil)
+	})
+	if strings.Contains(out, "Multiple large base depots") {
+		t.Fatalf("native base depot should take precedence over Proton variant: %s", out)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1598,6 +1599,8 @@ addappid(2050651, 1, "` + key + `")
 setManifestid(2050651, "1", 100)
 addappid(2050652, 1, "` + key + `")
 setManifestid(2050652, "2", 200)
+addappid(2050653, 1, "` + key + `") -- (macos)
+setManifestid(2050653, "3", 300)
 `
 	cacheDir := filepath.Join(stateHome, "stm", "cache", "luatools")
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
@@ -1615,6 +1618,9 @@ setManifestid(2050652, "2", 200)
 	}
 	if m.selectedDepots[2050652] {
 		t.Fatalf("expected blacklisted depot deselected: %+v", m.selectedDepots)
+	}
+	if got, want := m.selectedDepots[2050653], runtime.GOOS == "darwin"; got != want {
+		t.Fatalf("expected OS compatibility %v for macOS depot, got %v: %+v", want, got, m.selectedDepots)
 	}
 
 	m.toggleAllDepots()
@@ -1635,5 +1641,48 @@ func TestDepotToggleAllUsesCapitalA(t *testing.T) {
 	m = next.(model)
 	if m.selectedDepots[10] {
 		t.Fatalf("capital A did not toggle all depots: %+v", m.selectedDepots)
+	}
+}
+
+func TestTUIDetailsPrefersNativeBaseDepot(t *testing.T) {
+	home := setupTUITestEnv(t)
+	stateHome := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	key := strings.Repeat("e", 64)
+	lua := `-- 2050650 - Test Game
+-- MAIN APP DEPOTS
+addappid(2050651, 1, "` + key + `") -- (linux)
+setManifestid(2050651, "1", 100)
+addappid(2050652, 1, "` + key + `") -- (windows)
+setManifestid(2050652, "2", 200)
+`
+	cacheDir := filepath.Join(stateHome, "stm", "cache", "luatools")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "2050650.lua"), []byte(lua), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := initialModel()
+	next, _ := m.Update(detailsDoneMsg{info: &metadata.GameInfo{AppID: 2050650, Name: "Test Game"}})
+	m = next.(model)
+
+	linuxSelected := m.selectedDepots[2050651]
+	windowsSelected := m.selectedDepots[2050652]
+	switch runtime.GOOS {
+	case "linux":
+		if !linuxSelected || windowsSelected {
+			t.Fatalf("expected Linux base preferred, got %+v", m.selectedDepots)
+		}
+	case "windows":
+		if linuxSelected || !windowsSelected {
+			t.Fatalf("expected Windows base preferred, got %+v", m.selectedDepots)
+		}
+	default:
+		if linuxSelected || windowsSelected {
+			t.Fatalf("expected no incompatible base selected, got %+v", m.selectedDepots)
+		}
 	}
 }

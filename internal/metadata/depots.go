@@ -23,6 +23,74 @@ type AppDepot struct {
 	DepotFromApp int
 }
 
+// NativeOn reports whether a depot is explicitly tagged for the given
+// runtime.GOOS value. Depots with no OS tag return false.
+func (d AppDepot) NativeOn(platform string) bool {
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	for _, value := range d.OSList {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "windows":
+			if platform == "windows" {
+				return true
+			}
+		case "linux":
+			if platform == "linux" {
+				return true
+			}
+		case "macos", "macosx":
+			if platform == "darwin" {
+				return true
+			}
+		case "android":
+			if platform == "android" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasNativeBase reports whether the catalog contains a base depot explicitly
+// tagged for the given runtime.GOOS value.
+func HasNativeBase(depots []AppDepot, platform string) bool {
+	for _, depot := range depots {
+		if depot.Role == "base" && !depot.Blacklisted && depot.NativeOn(platform) {
+			return true
+		}
+	}
+	return false
+}
+
+// RunsOn reports whether a depot is usable on the given runtime.GOOS value.
+// Windows depots are allowed on Linux because Steam Play/Proton runs them.
+func (d AppDepot) RunsOn(platform string) bool {
+	if len(d.OSList) == 0 {
+		return true
+	}
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	for _, value := range d.OSList {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "windows":
+			if platform == "windows" || platform == "linux" {
+				return true
+			}
+		case "linux":
+			if platform == "linux" {
+				return true
+			}
+		case "macos", "macosx":
+			if platform == "darwin" {
+				return true
+			}
+		case "android":
+			if platform == "android" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ResolveAppDepots reads depot metadata from Steam's local appinfo cache.
 func ResolveAppDepots(appID int) []AppDepot {
 	if appID <= 0 {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,7 +41,7 @@ import (
 )
 
 const (
-	Version = "3.6.21"
+	Version = "3.6.24"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
@@ -1441,9 +1442,13 @@ func truncateText(value string, max int) string {
 }
 
 func warnLargeBaseDepots(appID int, catalog []metadata.AppDepot, selected map[int]bool) {
+	preferNative := metadata.HasNativeBase(catalog, runtime.GOOS)
 	large := make([]metadata.AppDepot, 0, 2)
 	for _, depot := range catalog {
-		if depot.Role != "base" || depot.Blacklisted {
+		if depot.Role != "base" || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
+			continue
+		}
+		if preferNative && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
 			continue
 		}
 		if selected != nil && !selected[depot.ID] {

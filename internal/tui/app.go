@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -593,10 +594,24 @@ func (m *model) toggleDepotRow() {
 	}
 }
 
+func (m model) prefersNativeBase() bool {
+	return metadata.HasNativeBase(m.depotCatalog, runtime.GOOS)
+}
+
 func (m *model) toggleAllDepots() {
 	allSelected := true
+	preferNative := m.prefersNativeBase()
+	selectable := func(depot metadata.AppDepot) bool {
+		if depot.Shared || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
+			return false
+		}
+		if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
+			return false
+		}
+		return true
+	}
 	for _, depot := range m.depotCatalog {
-		if depot.Shared || depot.Blacklisted {
+		if !selectable(depot) {
 			continue
 		}
 		if !m.selectedDepots[depot.ID] {
@@ -605,12 +620,12 @@ func (m *model) toggleAllDepots() {
 		}
 	}
 	for _, depot := range m.depotCatalog {
-		if depot.Blacklisted {
-			m.selectedDepots[depot.ID] = false
-			continue
-		}
 		if depot.Shared {
 			m.selectedDepots[depot.ID] = true
+			continue
+		}
+		if !selectable(depot) {
+			m.selectedDepots[depot.ID] = false
 			continue
 		}
 		m.selectedDepots[depot.ID] = !allSelected
@@ -641,7 +656,7 @@ func (m *model) toggleDLC(dlcID int) {
 	selected := !m.selectedDLCs[dlcID]
 	m.selectedDLCs[dlcID] = selected
 	for _, depot := range m.depotCatalog {
-		if depot.DLCAppID == dlcID && !depot.Blacklisted {
+		if depot.DLCAppID == dlcID && !depot.Blacklisted && depot.RunsOn(runtime.GOOS) {
 			m.selectedDepots[depot.ID] = selected
 		}
 	}
@@ -663,7 +678,7 @@ func (m *model) toggleAllDLCs() {
 	for _, dlcID := range m.activeDetails.DLCAppIDs {
 		m.selectedDLCs[dlcID] = !allSelected
 		for _, depot := range m.depotCatalog {
-			if depot.DLCAppID == dlcID && !depot.Blacklisted {
+			if depot.DLCAppID == dlcID && !depot.Blacklisted && depot.RunsOn(runtime.GOOS) {
 				m.selectedDepots[depot.ID] = !allSelected
 			}
 		}
@@ -1572,8 +1587,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.depotCatalog = metadata.ResolveDepotCatalog(msg.info.AppID)
 		m.selectedDepots = make(map[int]bool, len(m.depotCatalog))
+		preferNative := metadata.HasNativeBase(m.depotCatalog, runtime.GOOS)
 		for _, depot := range m.depotCatalog {
-			selected := !depot.Blacklisted
+			selected := !depot.Blacklisted && depot.RunsOn(runtime.GOOS)
+			if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
+				selected = false
+			}
 			m.selectedDepots[depot.ID] = selected
 			if selected && depot.DLCAppID > 0 {
 				m.selectedDLCs[depot.DLCAppID] = true
@@ -2498,14 +2517,19 @@ func (m model) detailsContent() string {
 	if len(m.depotCatalog) > 0 {
 		selectedSize := int64(0)
 		largeBaseDepots := 0
+		preferNative := m.prefersNativeBase()
 		for _, depot := range m.depotCatalog {
-			if !m.selectedDepots[depot.ID] {
+			if !m.selectedDepots[depot.ID] || !depot.RunsOn(runtime.GOOS) {
 				continue
 			}
 			selectedSize += depot.Size
-			if depot.Role == "base" && depot.Size > 10*1024*1024*1024 {
-				largeBaseDepots++
+			if depot.Role != "base" || depot.Size <= 10*1024*1024*1024 {
+				continue
 			}
+			if preferNative && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
+				continue
+			}
+			largeBaseDepots++
 		}
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
 			fmt.Sprintf("Selected content: %s   [D] Depots", formatSize(selectedSize))) + "\n")
@@ -2592,7 +2616,7 @@ func (m model) depotContent() string {
 
 	selectedSize := int64(0)
 	for _, depot := range m.depotCatalog {
-		if m.selectedDepots[depot.ID] {
+		if m.selectedDepots[depot.ID] && depot.RunsOn(runtime.GOOS) {
 			selectedSize += depot.Size
 		}
 	}

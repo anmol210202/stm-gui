@@ -2,6 +2,18 @@
 
 Notable changes to `stm`, newest first. Older patch releases are available in the git tags.
 
+## v3.6.24
+
+When a game ships both a native base depot and a Windows/Proton base depot, the native depot is now selected by default and the other one is left unselected. The large-base warning also ignores the non-native variant, so a Linux native plus Windows build no longer looks like a duplicate. Manual selection can still enable the Proton depot.
+
+## v3.6.23
+
+Large-base-depot warnings and default depot selection are now OS-aware. macOS-only depots are ignored on Linux, Linux-only depots on Windows, and so on; Windows depots remain usable on Linux through Proton. This removes false duplicate warnings from multi-platform games such as Cyberpunk 2077 and Lies of P and prevents their other-OS depots from inflating the selected size.
+
+## v3.6.22
+
+`stm remove` now clears app-scoped config state, not just the app entry. It removes the app and DLC IDs from `AdditionalApps`/`AppIds`, depot entries, keys, manifests, MRCs, tokens, titles, launch options, and `DepotBlacklist` entries, then deletes the per-app cached depot catalog. Removing and re-adding a game no longer carries stale blacklist markers from a previous import.
+
 ## v3.6.21
 
 Capital `A` is now the single toggle-all shortcut for both DLCs and depots. Removed the non-working `Shift+Space` binding and all HUD references to it, so the footer and detail views advertise only `[A] All`.

@@ -136,6 +136,18 @@ func luaDepots(file *luafile.File) []AppDepot {
 	return depots
 }
 
+// RemoveLuaDepotCatalog deletes the cached depot catalog for an app.
+func RemoveLuaDepotCatalog(appID int) error {
+	if appID <= 0 {
+		return nil
+	}
+	err := os.Remove(luaDepotCachePath(appID))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 // SaveLuaDepotCatalog persists depot metadata parsed from an imported Lua file.
 func SaveLuaDepotCatalog(file *luafile.File) error {
 	depots := luaDepots(file)

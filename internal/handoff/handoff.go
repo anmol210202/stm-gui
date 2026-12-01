@@ -424,12 +424,13 @@ func RemoveApp(appID int, customPath ...string) error {
 
 	mgr := install.ParseSLSConfig(string(content))
 	mgr.EnsureStandardSchema()
-	mgr.RemoveAppID("AdditionalApps", appID)
-	mgr.RemoveAppID("AppIds", appID)
-	mgr.SetDLCData(appID, nil)
+	removeAppConfigEntries(mgr, appID)
 
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
 		return err
+	}
+	if err := metadata.RemoveLuaDepotCatalog(appID); err != nil {
+		return fmt.Errorf("failed removing cached depot catalog: %w", err)
 	}
 	if err := appstate.ForgetUnlocked(appID); err != nil {
 		return err
@@ -440,6 +441,46 @@ func RemoveApp(appID int, customPath ...string) error {
 	}
 
 	return nil
+}
+
+func removeAppConfigEntries(mgr *install.SLSConfigManager, appID int) {
+	managed := map[int]bool{appID: true}
+	for dlcID := range mgr.GetDLCData(appID) {
+		if dlcID > 0 {
+			managed[dlcID] = true
+		}
+	}
+	for _, depot := range metadata.ResolveDepotCatalog(appID) {
+		if depot.ID > 0 && !depot.Shared {
+			managed[depot.ID] = true
+		}
+	}
+
+	manifestGIDs := make(map[string]bool)
+	for depotID, manifestGID := range mgr.GetMapEntries("ManifestIds") {
+		id, err := strconv.Atoi(depotID)
+		if err == nil && managed[id] && manifestGID != "" {
+			manifestGIDs[manifestGID] = true
+		}
+	}
+
+	for id := range managed {
+		key := strconv.Itoa(id)
+		mgr.RemoveAppID("AdditionalApps", id)
+		mgr.RemoveAppID("AppIds", id)
+		mgr.RemoveAppID("AdditionalDepots", id)
+		mgr.RemoveAppID("DepotBlacklist", id)
+		mgr.RemoveMapEntry("ManifestIds", key)
+		mgr.RemoveMapEntry("DecryptionKeys", key)
+		mgr.RemoveMapEntry("AppTokens", key)
+		mgr.RemoveMapEntry("GameTitles", key)
+		mgr.RemoveMapEntry("LaunchOptions", key)
+		mgr.RemoveMapEntry("SubscriptionTimestamps", key)
+	}
+	for manifestGID := range manifestGIDs {
+		mgr.RemoveMapEntry("MRCIds", manifestGID)
+	}
+	mgr.SetDLCData(appID, nil)
 }
 
 // ListUnlockedApps returns all AppIDs registered under AdditionalApps in config.yaml.

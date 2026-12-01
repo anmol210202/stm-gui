@@ -90,6 +90,7 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmpHome, "state"))
 	t.Setenv("HUBCAP_API_KEY", "")
 
 	tmpDir := t.TempDir()
@@ -188,6 +189,20 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 		t.Fatalf("app name was not cached: %q (ok=%v)", name, ok)
 	}
 
+	mgrBefore := install.ParseSLSConfig(string(content))
+	mgrBefore.AddAppID("DepotBlacklist", 621)
+	mgrBefore.AddAppID("DepotBlacklist", 622)
+	if err := mgrBefore.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(tmpHome, "state", "stm", "depots", "620.json")
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, []byte(`{"app_id":620,"source":"lua-import"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := RemoveApp(620, cfgPath); err != nil {
 		t.Fatalf("RemoveApp failed: %v", err)
 	}
@@ -209,8 +224,35 @@ func TestPerformHandoffAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids := install.ParseSLSConfig(string(contentAfter)).GetAppIDs("AppIds"); containsAppID(ids, 620) {
+	mgrAfter := install.ParseSLSConfig(string(contentAfter))
+	if ids := mgrAfter.GetAppIDs("AppIds"); containsAppID(ids, 620) {
 		t.Fatalf("expected app 620 to be removed from AppIds, got %v", ids)
+	}
+	for _, id := range []int{620, 621, 622} {
+		if containsAppID(mgrAfter.GetAppIDs("AdditionalApps"), id) {
+			t.Fatalf("expected %d to be removed from AdditionalApps", id)
+		}
+		if containsAppID(mgrAfter.GetAppIDs("AdditionalDepots"), id) {
+			t.Fatalf("expected %d to be removed from AdditionalDepots", id)
+		}
+		if containsAppID(mgrAfter.GetAppIDs("DepotBlacklist"), id) {
+			t.Fatalf("expected %d to be removed from DepotBlacklist", id)
+		}
+		if _, ok := mgrAfter.GetMapEntry("ManifestIds", strconv.Itoa(id)); ok {
+			t.Fatalf("expected manifest for %d to be removed", id)
+		}
+		if _, ok := mgrAfter.GetMapEntry("DecryptionKeys", strconv.Itoa(id)); ok {
+			t.Fatalf("expected key for %d to be removed", id)
+		}
+	}
+	if _, ok := mgrAfter.GetMapEntry("MRCIds", "9876543210987654321"); ok {
+		t.Fatal("expected MRC for removed manifest to be removed")
+	}
+	if dlcData := mgrAfter.GetDLCData(620); len(dlcData) != 0 {
+		t.Fatalf("expected DlcData to be removed, got %+v", dlcData)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("expected cached depot catalog to be removed, stat err=%v", err)
 	}
 }
 
