@@ -2,6 +2,12 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch.
 
+## v3.6.27
+
+Hubcap is now tried first; lua.tools is only fetched when Hubcap cannot cover the selected depots, avoiding double metadata-budget use. The TUI reloads SLSsteam's existing `DepotBlacklist`, so depots excluded during a previous install stay visibly unselected, and manifest 401 failures mention app tokens as a possible cause.
+
+`stm install` now downloads Valve’s portable SteamCMD into `$XDG_DATA_HOME/stm/steamcmd/`. When local `appinfo.vdf` lacks depot metadata, the TUI checks SteamCMD asynchronously and caches the parsed depot list for 24 hours without consuming Hubcap or lua.tools quota. SteamCMD remains optional; `STEAMCMD_PATH` overrides the managed copy. The first metadata lookup may self-update SteamCMD and requires 32-bit runtime libraries. Timed-out SteamCMD runs now kill the whole process group.
+
 ## v3.6.24
 
 When a game ships both a native base depot and a Windows/Proton base depot, the native depot is now selected by default and the other one is left unselected. The large-base warning also ignores the non-native variant, so a Linux native plus Windows build no longer looks like a duplicate. Manual selection can still enable the Proton depot.

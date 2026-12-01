@@ -291,7 +291,7 @@ Locking rules:
 
 Adjacent or bundled files named `<depotID>_<manifestID>.manifest` seed the local depot cache for active pins. Manifests that do not match an active pin are ignored. SHA-256 is computed from the file content and shown in the import note.
 
-If both Hubcap and LuaTools know about the same depot key or manifest ID, Hubcap wins. LuaTools fills the gaps.
+Hubcap is queried first. LuaTools is only queried when Hubcap cannot cover the selected depots, so both budgets are not spent on a normal install. If both know about the same depot key or manifest ID, Hubcap wins. LuaTools fills the gaps.
 
 ### Config, keys, and where things live
 

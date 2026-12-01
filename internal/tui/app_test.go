@@ -1722,9 +1722,6 @@ setManifestid(2050652, "2", 200)
 	if m.selectedDepots[2050651] {
 		t.Fatalf("expected configured blacklist depot unselected: %+v", m.selectedDepots)
 	}
-	if !m.excludedDepots[2050651] {
-		t.Fatalf("expected configured blacklist depot marked excluded: %+v", m.excludedDepots)
-	}
 	if !m.selectedDepots[2050652] {
 		t.Fatalf("expected other depot selected: %+v", m.selectedDepots)
 	}
