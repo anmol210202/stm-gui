@@ -208,6 +208,7 @@ Use this when a Lua file lists multiple base or DLC depot variants. Deselecting 
 | `l` | one-click Discord browser login for lua.tools |
 | `c` | six-character Discord `/login` code |
 | `t` | paste an existing lua.tools access token |
+| `P` | toggle whether Hubcap or lua.tools is queried first |
 | `B` | toggle ignoring the local metadata budget for add/repair |
 | `r` | refresh the current view |
 
@@ -241,6 +242,7 @@ Flags:
 | `--no-lock` | Ignore imported pins |
 | `--appid ID` | Override or confirm the AppID parsed from a Lua filename |
 | `--name NAME` | Override the display name |
+| `--provider NAME` | One-shot metadata priority: `hubcap` (default) or `luatools` |
 
 Without `--install`, the game is unlocked in the Steam library and you click Install yourself. With `--install`, `stm` waits for Steam to accept and start the native install, then checks saves and achievements. A queued-only install is not success.
 
@@ -249,7 +251,9 @@ Without `--install`, the game is unlocked in the Steam library and you click Ins
 The add command prints a summary in stages:
 
 * `Import:` for Lua imports, including SHA-256 prefix, build ID, pin count, and lock state.
-* `Hubcap:` for manifest lookup status.
+* `Metadata priority:` for the active provider order.
+* `Hubcap:` and `lua.tools:` for provider lookup status.
+* `Fallback:` when the preferred provider could not cover the selection.
 * `Resolved N manifest request code(s)...`
 * `Deployed N native download plugins; restart Steam if it was already running.`
 * Then install, save, and achievement results.
@@ -291,7 +295,17 @@ Locking rules:
 
 Adjacent or bundled files named `<depotID>_<manifestID>.manifest` seed the local depot cache for active pins. Manifests that do not match an active pin are ignored. SHA-256 is computed from the file content and shown in the import note.
 
-Hubcap is queried first. LuaTools is only queried when Hubcap cannot cover the selected depots, so both budgets are not spent on a normal install. If both know about the same depot key or manifest ID, Hubcap wins. LuaTools fills the gaps.
+Hubcap is queried first by default. LuaTools is only queried when Hubcap cannot cover the selected depots, so both budgets are not spent on a normal install. If both know about the same depot key or manifest ID, Hubcap wins. LuaTools fills the gaps.
+
+To prefer LuaTools instead, set `metadata_priority` or pass `--provider luatools` for one run:
+
+```
+stm config set metadata_priority luatools
+stm add 620 --provider luatools
+stm config unset metadata_priority
+```
+
+`STM_METADATA_PRIORITY=luatools` overrides the stored setting. Precedence is `--provider` > `STM_METADATA_PRIORITY` > stored setting > Hubcap. The second provider is only queried when the first is unavailable, fails, has no metadata, or cannot cover the selected depots with keys and manifest IDs. Imported Lua data still takes precedence over both providers.
 
 ### Config, keys, and where things live
 
@@ -303,6 +317,7 @@ stm config set steam_api_key <32-hex-key>
 stm config set hubcap_key <key>
 stm config set luatools_token <token>
 stm config unset luatools_token
+stm config set metadata_priority luatools
 ```
 
 | Canonical key | Aliases | Notes |
@@ -310,6 +325,7 @@ stm config unset luatools_token
 | `hubcap_key` | `hubcap`, `hubcap_api_key` | Env override: `HUBCAP_API_KEY` |
 | `steam_api_key` | `steam_key`, `steam` | Env override: `STEAM_API_KEY`; also read from `$XDG_CONFIG_HOME/SLSsteam/.env` |
 | `luatools_token` | `luatools`, `lua_tools_token` | Advanced raw-token fallback; no auto-refresh |
+| `metadata_priority` | `metadata`, `priority` | `hubcap` (default) or `luatools`; env override: `STM_METADATA_PRIORITY` |
 
 `unset` writes an empty value; it does not remove the JSON field. Unknown keys are rejected. Values are trimmed.
 
@@ -495,6 +511,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STEAM_API_KEY` | Override stored Steam Web API key |
 | `HUBCAP_API_KEY` | Override stored Hubcap key |
 | `LUATOOLS_TOKEN` | Raw lua.tools token; takes priority over stored session |
+| `STM_METADATA_PRIORITY` | Preferred metadata provider: `hubcap` or `luatools` |
 | `STM_MANIFEST_URL` | Override remote manifest URL |
 | `STM_HUBCAP_NO_CACHE` | Any non-empty value bypasses Hubcap cache reads |
 | `STM_LUATOOLS_NO_CACHE` | Any non-empty value bypasses LuaTools cache and stale fallback |
@@ -561,7 +578,7 @@ No. It deploys official AceSLS releases unmodified and configures them through n
 Not for the core hook. The CloudRedirect local hook/cache is required for the save/release gate in `add --install` and `verify`; a remote provider and login are optional and only needed for queued uploads.
 
 **Can I still play games without importing a `.lua`?**
-Yes. `stm add <appid>` fetches metadata from Steam Store, Hubcap, and lua.tools. `.lua` import is for build locking and for cases where you already have a known-good build file.
+Yes. `stm add <appid>` fetches metadata from Steam Store and the preferred metadata provider, falling back to the other only when needed. `.lua` import is for build locking and for cases where you already have a known-good build file.
 
 **Why did a DLC update even though I locked the game?**
 Only depots with an active pin are frozen. Unpinned DLC depots are allowed to update. Import the newer build `.lua` with `--lock` to pin those too.

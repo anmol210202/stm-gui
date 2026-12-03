@@ -1238,6 +1238,35 @@ func TestTUIBudgetBypassToggle(t *testing.T) {
 	}
 }
 
+func TestTUIMetadataPriorityToggle(t *testing.T) {
+	setupTUITestEnv(t)
+	t.Setenv("STM_METADATA_PRIORITY", "")
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	if m.metadataPriority != config.MetadataPriorityHubcap {
+		t.Fatalf("expected default priority %q, got %q", config.MetadataPriorityHubcap, m.metadataPriority)
+	}
+
+	next, _ := m.Update(runeKey('P'))
+	updated := next.(model)
+	if updated.metadataPriority != config.MetadataPriorityLuaTools {
+		t.Fatalf("expected P to prefer lua.tools, got %q", updated.metadataPriority)
+	}
+	if !strings.Contains(updated.settingsContent(), "Metadata Priority:") {
+		t.Fatal("expected settings view to show metadata priority")
+	}
+	if got := config.GetMetadataPriority(); got != config.MetadataPriorityLuaTools {
+		t.Fatalf("expected priority to persist, got %q", got)
+	}
+
+	next, _ = updated.Update(runeKey('P'))
+	updated = next.(model)
+	if updated.metadataPriority != config.MetadataPriorityHubcap {
+		t.Fatalf("expected P to restore Hubcap priority, got %q", updated.metadataPriority)
+	}
+}
+
 func TestTUISearchShowsNamesWithoutPrice(t *testing.T) {
 	setupTUITestEnv(t)
 

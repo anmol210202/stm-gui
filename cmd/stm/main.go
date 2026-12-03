@@ -1146,7 +1146,7 @@ func runSearchCommand(args []string) {
 		ui.Row(fmt.Sprintf("AppID %-8d", item.AppID), fmt.Sprintf("%-45s [%s]", item.Name, price))
 	}
 	ui.Footer()
-	fmt.Printf("  %sTo add a game: stm add <appid> [--install]%s\n\n", ui.Subtext, ui.Reset)
+	fmt.Printf("  %sTo add a game: stm add <appid> [--install] [--provider hubcap|luatools]%s\n\n", ui.Subtext, ui.Reset)
 }
 
 func parseAppIDArg(args []string) (int, bool) {
@@ -1531,6 +1531,10 @@ func runPlanCommand(args []string) {
 	ui.Row("Type", plan.Type)
 	ui.Row("DLC AppIDs", fmt.Sprintf("%d", len(plan.DLCIDs)))
 	ui.Row("Language", fmt.Sprintf("%s (Steam client setting)", plan.Language))
+	ui.Row("Metadata priority", config.GetMetadataPriority())
+	if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
+		ui.Row("Last metadata fallback", state.LastMetadataFallback)
+	}
 	ui.Row("Registered in AceSLS", yesNo(plan.Registered))
 	ui.Row("CloudRedirect saves", yesNo(plan.SavesReady))
 	ui.Row("Achievement schemas", yesNo(plan.AchievementsReady))
@@ -1714,7 +1718,7 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 
 func runAddCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock]")
+		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools]")
 		os.Exit(1)
 	}
 	appIDStr := args[0]
@@ -1723,6 +1727,7 @@ func runAddCommand(args []string) {
 	lockOverride := -1
 	overrideAppID := 0
 	overrideName := ""
+	metadataPriority := ""
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		switch a {
@@ -1734,6 +1739,17 @@ func runAddCommand(args []string) {
 			lockOverride = 1
 		case "--no-lock":
 			lockOverride = 0
+		case "--provider":
+			if i+1 >= len(args) {
+				ui.Fail("--provider requires a value")
+				os.Exit(1)
+			}
+			i++
+			metadataPriority = config.NormalizeMetadataPriority(args[i])
+			if metadataPriority == "" {
+				ui.Fail(fmt.Sprintf("Invalid metadata provider: %s (use hubcap or luatools)", args[i]))
+				os.Exit(1)
+			}
 		case "--appid":
 			if i+1 >= len(args) {
 				ui.Fail("--appid requires a value")
@@ -1825,6 +1841,7 @@ func runAddCommand(args []string) {
 		}
 	}
 
+	opts.MetadataPriority = metadataPriority
 	ui.Header(fmt.Sprintf("Adding %s (%d)", appName, appID))
 	if len(dlcs) > 0 {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
@@ -1847,8 +1864,17 @@ func runAddCommand(args []string) {
 	if importNote != "" {
 		fmt.Printf("     %sImport:%s %s\n", ui.Subtext, ui.Reset, importNote)
 	}
+	if res.MetadataPriority != "" {
+		fmt.Printf("     %sMetadata priority:%s %s\n", ui.Subtext, ui.Reset, res.MetadataPriority)
+	}
 	if res.HubcapStatus != "" {
 		fmt.Printf("     %sHubcap: %s%s\n", ui.Subtext, res.HubcapStatus, ui.Reset)
+	}
+	if res.LuaToolsStatus != "" {
+		fmt.Printf("     %slua.tools: %s%s\n", ui.Subtext, res.LuaToolsStatus, ui.Reset)
+	}
+	if res.MetadataFallback != "" {
+		fmt.Printf("     %sFallback:%s %s\n", ui.Subtext, ui.Reset, res.MetadataFallback)
 	}
 	if res.MetadataWarning != "" {
 		ui.Warn(res.MetadataWarning)
@@ -2016,6 +2042,10 @@ func runConfigCommand(args []string) {
 			luatoolsToken = "available via Lumen session"
 		}
 		ui.Row("lua.tools Session", maskSecret(luatoolsToken))
+		ui.Row("Metadata Priority", config.GetMetadataPriority())
+		if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
+			ui.Row("Last Fallback", state.LastMetadataFallback)
+		}
 
 		if ks, err := metadata.LoadKeyStore(); err == nil {
 			ui.Row("Cached Depot Keys", fmt.Sprintf("%d keys in local keystore", len(ks.DepotKeys)))
@@ -2025,7 +2055,8 @@ func runConfigCommand(args []string) {
 		fmt.Printf("  %sTo configure keys:%s\n", ui.Bold, ui.Reset)
 		fmt.Printf("    stm config set hubcap_key <KEY>         %s# Set Hubcap manifest API key%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set steam_api_key <KEY>      %s# Set SLS-AH achievement schema API key%s\n", ui.Subtext, ui.Reset)
-		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap or luatools first%s\n\n", ui.Subtext, ui.Reset)
 		return
 	}
 
@@ -2034,7 +2065,7 @@ func runConfigCommand(args []string) {
 	case "set":
 		if len(args) < 3 {
 			ui.Fail("Usage: stm config set <key_name> <value>")
-			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token")
+			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token, metadata_priority")
 			os.Exit(1)
 		}
 		keyName := strings.ToLower(args[1])
@@ -2059,9 +2090,15 @@ func runConfigCommand(args []string) {
 				os.Exit(1)
 			}
 			ui.Pass("✓ lua.tools Access Token saved successfully.")
+		case "metadata_priority", "metadata", "priority":
+			if err := config.SetMetadataPriority(val); err != nil {
+				ui.Fail(err.Error())
+				os.Exit(1)
+			}
+			ui.Pass(fmt.Sprintf("✓ Metadata priority set to %s.", config.GetMetadataPriority()))
 		default:
 			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
-			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token")
+			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token, metadata_priority")
 			os.Exit(1)
 		}
 
@@ -2090,6 +2127,12 @@ func runConfigCommand(args []string) {
 				os.Exit(1)
 			}
 			ui.Pass("✓ lua.tools Access Token removed.")
+		case "metadata_priority", "metadata", "priority":
+			if err := config.SetMetadataPriority(""); err != nil {
+				ui.Fail(err.Error())
+				os.Exit(1)
+			}
+			ui.Pass("✓ Metadata priority reset to hubcap.")
 		default:
 			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
 			os.Exit(1)

@@ -13,6 +13,7 @@ import (
 
 	"stm/internal/appstate"
 	"stm/internal/assurance"
+	"stm/internal/config"
 	"stm/internal/install"
 	"stm/internal/metadata"
 	"stm/internal/slsapi"
@@ -1212,6 +1213,178 @@ func TestPerformHandoffFallsBackToLuaToolsWhenHubcapMissesSelectedDepot(t *testi
 	mgr := install.ParseSLSConfig(string(content))
 	if got, ok := mgr.GetMapEntry("ManifestIds", "622"); !ok || got != "222" {
 		t.Fatalf("missing fallback manifest for depot 622: %q (ok=%v)", got, ok)
+	}
+}
+
+func TestPerformHandoffPrefersLuaToolsAndSkipsHubcap(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+	t.Setenv("STM_METADATA_PRIORITY", "")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+	})
+
+	key := strings.Repeat("a", 64)
+	luaCalls := 0
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		luaCalls++
+		return &metadata.LuaToolsManifest{
+			AppID:       appID,
+			DepotKeys:   map[int]string{621: key},
+			ManifestIDs: map[int]string{621: "111"},
+		}, nil
+	}
+	hubcapCalls := 0
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		hubcapCalls++
+		return &metadata.HubcapPackage{AppID: appID}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{621: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+		MetadataPriority:       config.MetadataPriorityLuaTools,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if luaCalls != 1 {
+		t.Fatalf("expected one lua.tools query, got %d", luaCalls)
+	}
+	if hubcapCalls != 0 {
+		t.Fatalf("Hubcap should not be queried when lua.tools covers the selection, got %d call(s)", hubcapCalls)
+	}
+	if res.MetadataPriority != config.MetadataPriorityLuaTools {
+		t.Fatalf("unexpected metadata priority %q", res.MetadataPriority)
+	}
+	if res.MetadataFallback != "" {
+		t.Fatalf("unexpected fallback reason %q", res.MetadataFallback)
+	}
+}
+
+func TestPerformHandoffLuaToolsFallsBackToHubcap(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+	t.Setenv("STM_METADATA_PRIORITY", "")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+	})
+
+	key := strings.Repeat("a", 64)
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		return &metadata.LuaToolsManifest{
+			AppID:       appID,
+			DepotKeys:   map[int]string{622: key},
+			ManifestIDs: map[int]string{622: "222"},
+		}, nil
+	}
+	hubcapCalls := 0
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		hubcapCalls++
+		return &metadata.HubcapPackage{
+			AppID:       appID,
+			DepotKeys:   map[int]string{621: key},
+			ManifestIDs: map[int]string{621: "111"},
+		}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{621: true, 622: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+		MetadataPriority:       config.MetadataPriorityLuaTools,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if hubcapCalls != 1 {
+		t.Fatalf("expected one Hubcap fallback, got %d", hubcapCalls)
+	}
+	if !strings.Contains(res.MetadataFallback, "lua.tools") {
+		t.Fatalf("expected lua.tools fallback reason, got %q", res.MetadataFallback)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	if got, ok := mgr.GetMapEntry("ManifestIds", "621"); !ok || got != "111" {
+		t.Fatalf("missing fallback manifest for depot 621: %q (ok=%v)", got, ok)
+	}
+}
+
+func TestPerformHandoffLuaToolsPriorityFromEnvironment(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+	t.Setenv("STM_METADATA_PRIORITY", "luatools")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+	})
+
+	key := strings.Repeat("a", 64)
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		return &metadata.LuaToolsManifest{
+			AppID:       appID,
+			DepotKeys:   map[int]string{621: key},
+			ManifestIDs: map[int]string{621: "111"},
+		}, nil
+	}
+	hubcapCalls := 0
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		hubcapCalls++
+		return &metadata.HubcapPackage{AppID: appID}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if _, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{621: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+	}); err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if hubcapCalls != 0 {
+		t.Fatalf("expected environment priority to skip Hubcap, got %d call(s)", hubcapCalls)
 	}
 }
 

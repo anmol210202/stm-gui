@@ -130,6 +130,8 @@ type model struct {
 	settingsInput            textinput.Model
 	inputtingKey             string
 	ignoreMetadataBudget     bool
+	metadataPriority         string
+	lastMetadataFallback     string
 }
 
 // Msg types
@@ -323,12 +325,16 @@ func initialModel() model {
 		luaToolsToken:        luaToolsSessionValue(),
 		cachedKeys:           cachedKeys,
 		ignoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
+		metadataPriority:     config.GetMetadataPriority(),
 		libraryViewport:      viewport.New(0, 13),
 		searchViewport:       viewport.New(0, 20),
 		statusViewport:       viewport.New(0, fixedPanelHeight),
 		settingsViewport:     viewport.New(0, fixedPanelHeight),
 		cloudViewport:        viewport.New(0, 20),
 		detailsViewport:      viewport.New(0, fixedPanelHeight),
+	}
+	if state, err := config.LoadState(); err == nil {
+		m.lastMetadataFallback = state.LastMetadataFallback
 	}
 	m.syncViewports()
 	return m
@@ -1169,7 +1175,7 @@ func verifyAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
 	}
 }
 
-func repairAppCmd(appID int, name string, dlcIDs []int, ignoreBudget bool) tea.Cmd {
+func repairAppCmd(appID int, name string, dlcIDs []int, ignoreBudget bool, metadataPriority string) tea.Cmd {
 	return func() tea.Msg {
 		cloudErr := install.EnsureCloudRedirectConfig()
 		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
@@ -1177,6 +1183,7 @@ func repairAppCmd(appID int, name string, dlcIDs []int, ignoreBudget bool) tea.C
 			AppName:              name,
 			DLCAppIDs:            dlcIDs,
 			IgnoreMetadataBudget: ignoreBudget,
+			MetadataPriority:     metadataPriority,
 		})
 		if err == nil && cloudErr != nil {
 			err = cloudErr
@@ -1311,7 +1318,7 @@ func (m model) preserveUnlistedDLCs() bool {
 	return m.activeDetails == nil || len(m.activeDetails.DLCAppIDs) == 0
 }
 
-func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map[int]bool, authoritative, preserveUnlistedDLCs, ignoreBudget bool, autoInstall ...bool) tea.Cmd {
+func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map[int]bool, authoritative, preserveUnlistedDLCs, ignoreBudget bool, metadataPriority string, autoInstall ...bool) tea.Cmd {
 	install := false
 	if len(autoInstall) > 0 {
 		install = autoInstall[0]
@@ -1342,6 +1349,7 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map
 			LibraryIndex:           0,
 			AutoInstall:            install,
 			IgnoreMetadataBudget:   ignoreBudget,
+			MetadataPriority:       metadataPriority,
 		})
 		return handoffDoneMsg{res: res, err: err}
 	}
@@ -1466,6 +1474,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		issues := []string{}
 		if msg.result != nil {
 			issues = append(issues, msg.result.AssuranceIssues...)
+			if msg.result.MetadataPriority != "" {
+				m.metadataPriority = msg.result.MetadataPriority
+			}
+			m.lastMetadataFallback = msg.result.MetadataFallback
 		}
 		issues = append(issues, msg.record.Saves.Issues...)
 		issues = append(issues, msg.record.Achievements.Issues...)
@@ -1679,6 +1691,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = "Error: no handoff result returned"
 			break
 		}
+		if msg.res.MetadataPriority != "" {
+			m.metadataPriority = msg.res.MetadataPriority
+		}
+		m.lastMetadataFallback = msg.res.MetadataFallback
 		if m.activeDetails != nil {
 			if m.installedNames == nil {
 				m.installedNames = make(map[int]string)
@@ -1947,6 +1963,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+		case "P":
+			if m.activeTab == tabSettings && !m.loading && !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
+				next := config.MetadataPriorityLuaTools
+				if m.metadataPriority == config.MetadataPriorityLuaTools {
+					next = config.MetadataPriorityHubcap
+				}
+				if err := config.SetMetadataPriority(next); err != nil {
+					m.statusMsg = fmt.Sprintf("Metadata priority update failed: %v", err)
+				} else {
+					m.metadataPriority = next
+					m.statusMsg = fmt.Sprintf("✓ Metadata priority set to %s", next)
+				}
+			}
+
 		case "B":
 			if m.activeTab == tabSettings && !m.loading && !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
 				m.ignoreMetadataBudget = !m.ignoreMetadataBudget
@@ -2004,7 +2034,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "R":
 			if appID, name, dlcIDs, ok := m.actionApp(); ok {
-				cmds = append(cmds, beginLoading(&m), repairAppCmd(appID, name, dlcIDs, m.ignoreMetadataBudget))
+				cmds = append(cmds, beginLoading(&m), repairAppCmd(appID, name, dlcIDs, m.ignoreMetadataBudget, m.metadataPriority))
 			}
 
 		case "p":
@@ -2103,7 +2133,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabLibrary:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, m.metadataPriority, true))
 					}
 				} else if m.libSearchInput.Focused() {
 					m.libSearchInput.Blur()
@@ -2116,7 +2146,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tabSearch:
 				if m.inDetailsView {
 					if m.activeDetails != nil {
-						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, true))
+						cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, m.metadataPriority, true))
 					}
 				} else if m.searchInput.Focused() {
 					query := strings.TrimSpace(m.searchInput.Value())
@@ -2147,7 +2177,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "i":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, true))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, m.metadataPriority, true))
 			}
 
 		case "s":
@@ -2159,7 +2189,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "a":
 			if m.inDetailsView && m.activeDetails != nil {
-				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, false))
+				cmds = append(cmds, beginLoading(&m), performHandoffCmd(m.activeDetails, m.selectedDLCs, m.selectedDepots, true, m.preserveUnlistedDLCs(), m.ignoreMetadataBudget, m.metadataPriority, false))
 			}
 
 		case "g":
@@ -2911,6 +2941,16 @@ func (m model) settingsContent() string {
 
 	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
 
+	priority := m.metadataPriority
+	if priority == "" {
+		priority = config.GetMetadataPriority()
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Metadata Priority:"), lipgloss.NewStyle().Foreground(ColorText).Render(priority+" first  [P] toggle")))
+	if m.lastMetadataFallback != "" {
+		b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Fallback:"), lipgloss.NewStyle().Foreground(ColorOverlay).Render(m.lastMetadataFallback)))
+	}
+	b.WriteString("\n")
+
 	budgetStatus := "off (20 revalidations/day per provider)"
 	if m.ignoreMetadataBudget {
 		budgetStatus = "ON (add/repair ignores the local budget)"
@@ -3034,7 +3074,7 @@ func (m model) renderFooter() string {
 			if m.ignoreMetadataBudget {
 				budgetLabel = "[B] Budget: ON"
 			}
-			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   " + budgetLabel + "   [r] Refresh   [q] Quit"
+			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   [P] Priority   " + budgetLabel + "   [r] Refresh   [q] Quit"
 		}
 	}
 	return StyleHelp.Render(wrapHelp(keys, m.contentWidth(defaultSeparatorWidth)))

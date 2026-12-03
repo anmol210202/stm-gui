@@ -3,6 +3,7 @@ package config
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,6 +60,9 @@ type State struct {
 	LuaToolsToken        string `json:"luatools_token,omitempty"`
 	LuaToolsRefreshToken string `json:"luatools_refresh_token,omitempty"`
 	LuaToolsExpiresAt    int64  `json:"luatools_expires_at,omitempty"`
+	MetadataPriority     string `json:"metadata_priority,omitempty"`
+	LastMetadataPriority string `json:"last_metadata_priority,omitempty"`
+	LastMetadataFallback string `json:"last_metadata_fallback,omitempty"`
 }
 
 // GetSteamAPIKey resolves the Steam Web API key from environment, state.json,
@@ -150,6 +154,77 @@ func SetLuaToolsSession(token, refresh string, expiresAt int64) error {
 	state.LuaToolsRefreshToken = strings.TrimSpace(refresh)
 	state.LuaToolsExpiresAt = expiresAt
 	return SaveState(state)
+}
+
+const (
+	MetadataPriorityHubcap   = "hubcap"
+	MetadataPriorityLuaTools = "luatools"
+)
+
+// NormalizeMetadataPriority maps accepted provider names to the canonical value.
+// An empty result means the value is not a known provider.
+func NormalizeMetadataPriority(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case MetadataPriorityHubcap, "hubcapmanifest":
+		return MetadataPriorityHubcap
+	case MetadataPriorityLuaTools, "lua", "lua.tools", "lua_tools":
+		return MetadataPriorityLuaTools
+	default:
+		return ""
+	}
+}
+
+// GetMetadataPriority resolves the provider order from environment or state.json.
+// Hubcap remains the default when neither is configured.
+func GetMetadataPriority() string {
+	if value := NormalizeMetadataPriority(os.Getenv("STM_METADATA_PRIORITY")); value != "" {
+		return value
+	}
+	state, err := LoadState()
+	if err == nil {
+		if value := NormalizeMetadataPriority(state.MetadataPriority); value != "" {
+			return value
+		}
+	}
+	return MetadataPriorityHubcap
+}
+
+// ResolveMetadataPriority applies a one-shot override ahead of environment and
+// stored configuration.
+func ResolveMetadataPriority(override string) string {
+	if value := NormalizeMetadataPriority(override); value != "" {
+		return value
+	}
+	return GetMetadataPriority()
+}
+
+// SetMetadataPriority persists the default provider order to state.json.
+func SetMetadataPriority(value string) error {
+	normalized := ""
+	if strings.TrimSpace(value) != "" {
+		normalized = NormalizeMetadataPriority(value)
+		if normalized == "" {
+			return fmt.Errorf("invalid metadata priority %q (use %q or %q)", value, MetadataPriorityHubcap, MetadataPriorityLuaTools)
+		}
+	}
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.MetadataPriority = normalized
+	return SaveState(state)
+}
+
+// RecordMetadataResolution persists the last used priority and fallback reason
+// so doctor, plan, and the TUI can report it in later runs.
+func RecordMetadataResolution(priority, fallback string) {
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.LastMetadataPriority = NormalizeMetadataPriority(priority)
+	state.LastMetadataFallback = strings.TrimSpace(fallback)
+	_ = SaveState(state)
 }
 
 func LoadEmbeddedManifest() (*Manifest, error) {

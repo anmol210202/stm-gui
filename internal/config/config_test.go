@@ -316,6 +316,57 @@ func TestConfigPathsIgnoreRelativeXDGDataHome(t *testing.T) {
 	}
 }
 
+func TestMetadataPriorityPrecedence(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tempHome, "data"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tempHome, "config"))
+	t.Setenv("STM_METADATA_PRIORITY", "")
+
+	if got := GetMetadataPriority(); got != MetadataPriorityHubcap {
+		t.Fatalf("expected default priority %q, got %q", MetadataPriorityHubcap, got)
+	}
+
+	if err := SetMetadataPriority("lua.tools"); err != nil {
+		t.Fatalf("failed storing priority: %v", err)
+	}
+	if got := GetMetadataPriority(); got != MetadataPriorityLuaTools {
+		t.Fatalf("expected stored priority %q, got %q", MetadataPriorityLuaTools, got)
+	}
+
+	t.Setenv("STM_METADATA_PRIORITY", "hubcap")
+	if got := GetMetadataPriority(); got != MetadataPriorityHubcap {
+		t.Fatalf("expected environment priority %q, got %q", MetadataPriorityHubcap, got)
+	}
+
+	if got := ResolveMetadataPriority("luatools"); got != MetadataPriorityLuaTools {
+		t.Fatalf("expected one-shot override %q, got %q", MetadataPriorityLuaTools, got)
+	}
+
+	if err := SetMetadataPriority("invalid"); err == nil {
+		t.Fatal("expected invalid priority to be rejected")
+	}
+}
+
+func TestRecordMetadataResolution(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tempHome, "data"))
+
+	RecordMetadataResolution(MetadataPriorityLuaTools, "Hubcap: unavailable")
+
+	state, err := LoadState()
+	if err != nil {
+		t.Fatalf("failed loading state: %v", err)
+	}
+	if state.LastMetadataPriority != MetadataPriorityLuaTools {
+		t.Fatalf("unexpected last priority %q", state.LastMetadataPriority)
+	}
+	if state.LastMetadataFallback != "Hubcap: unavailable" {
+		t.Fatalf("unexpected last fallback %q", state.LastMetadataFallback)
+	}
+}
+
 func TestRedactSecrets(t *testing.T) {
 	t.Setenv("STEAM_API_KEY", "ABCDEF1234567890")
 	t.Setenv("HUBCAP_API_KEY", "HUBCAPSECRET123")

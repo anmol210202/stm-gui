@@ -105,6 +105,7 @@ type HandoffOptions struct {
 	SelectionAuthoritative bool
 	PreserveUnlistedDLCs   bool
 	IgnoreMetadataBudget   bool
+	MetadataPriority       string
 }
 
 // HandoffResult contains the outcome of the handoff operation.
@@ -121,6 +122,9 @@ type HandoffResult struct {
 	PluginsDeployed   int            `json:"plugins_deployed"`
 	PluginsChanged    int            `json:"plugins_changed,omitempty"`
 	HubcapStatus      string         `json:"hubcap_status,omitempty"`
+	LuaToolsStatus    string         `json:"luatools_status,omitempty"`
+	MetadataPriority  string         `json:"metadata_priority,omitempty"`
+	MetadataFallback  string         `json:"metadata_fallback,omitempty"`
 	MetadataWarning   string         `json:"metadata_warning,omitempty"`
 	SavesReady        bool           `json:"saves_ready"`
 	AchievementsReady bool           `json:"achievements_ready"`
@@ -207,21 +211,12 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}
 	timer.mark("deploy plugins")
 
-	manifestsSeeded, hubcapStatus, hubcapReady := resolveDepotMetadata(&opts)
-	timer.mark("hubcap metadata")
-
-	var luaDLCIDs []int
-	var metadataWarning string
-	if !hubcapReady {
-		luaOpts := cloneHandoffOptions(&opts)
-		metadataWarning = resolveLuaToolsMetadata(luaOpts)
-		luaDLCIDs = append([]int(nil), luaOpts.DLCAppIDs...)
-		mergeHandoffOptions(&opts, luaOpts)
-		if opts.SelectionAuthoritative {
-			filterSelectedDepotMaps(&opts)
-		}
-		timer.mark("lua.tools metadata")
-	}
+	metaRes := resolveDepotMetadata(&opts)
+	timer.mark("depot metadata")
+	manifestsSeeded := metaRes.manifestsSeeded
+	luaDLCIDs := metaRes.luaDLCIDs
+	metadataWarning := metaRes.warning
+	config.RecordMetadataResolution(metaRes.priority, metaRes.fallback)
 	if len(pinConflicts) > 0 {
 		if metadataWarning != "" {
 			metadataWarning += "; "
@@ -385,7 +380,10 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		MRCsResolved:      len(mrcs),
 		PluginsDeployed:   len(deployedPlugins),
 		PluginsChanged:    len(changedPlugins),
-		HubcapStatus:      hubcapStatus,
+		HubcapStatus:      metaRes.hubcapStatus,
+		LuaToolsStatus:    metaRes.luaToolsStatus,
+		MetadataPriority:  metaRes.priority,
+		MetadataFallback:  metaRes.fallback,
 		MetadataWarning:   metadataWarning,
 		SavesReady:        !opts.AutoInstall || saveStatus.Ready,
 		AchievementsReady: achievementStatus.Ready,
@@ -632,36 +630,53 @@ func saveDepotMetadata(appID int, appName string, depotKeys, manifestIDs map[int
 	return keysAdded, manifestsAdded, nil
 }
 
-func resolveDepotMetadata(opts *HandoffOptions) (int, string, bool) {
-	hubcapKey := config.GetHubcapKey()
-	if hubcapKey == "" {
-		preseedDepotCache()
-		return copyLocalManifests(opts.ManifestIDs), "skipped (no API key)", false
+type depotMetadataResult struct {
+	manifestsSeeded int
+	hubcapStatus    string
+	luaToolsStatus  string
+	priority        string
+	fallback        string
+	warning         string
+	luaDLCIDs       []int
+}
+
+func resolveDepotMetadata(opts *HandoffOptions) depotMetadataResult {
+	res := depotMetadataResult{priority: config.ResolveMetadataPriority(opts.MetadataPriority)}
+	order := []string{config.MetadataPriorityHubcap, config.MetadataPriorityLuaTools}
+	if res.priority == config.MetadataPriorityLuaTools {
+		order = []string{config.MetadataPriorityLuaTools, config.MetadataPriorityHubcap}
 	}
 
-	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey, opts.IgnoreMetadataBudget)
-	status := ""
-	hubcapReady := false
-	if err != nil {
-		status = fmt.Sprintf("unavailable: %v", err)
-	} else if len(pkg.DepotKeys) == 0 && len(pkg.ManifestIDs) == 0 {
-		status = "checked (no metadata for this app)"
-	} else {
-		mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, pkg.DepotKeys, pkg.ManifestIDs)
-		hubcapReady = hubcapCoversSelectedDepots(opts)
-		status = fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(pkg.DepotKeys), len(pkg.ManifestIDs))
-	}
-	if pkg != nil && pkg.Warning != "" {
-		if status != "" {
-			status += "; "
+	var hubcapPkg *metadata.HubcapPackage
+	var skipped []string
+	covered := false
+	for idx, provider := range order {
+		var status string
+		var ready bool
+		var reason string
+		switch provider {
+		case config.MetadataPriorityHubcap:
+			status, ready, reason, hubcapPkg = applyHubcapMetadata(opts)
+			res.hubcapStatus = status
+		case config.MetadataPriorityLuaTools:
+			status, ready, reason, res.luaDLCIDs = applyLuaToolsMetadata(opts)
+			res.luaToolsStatus = status
 		}
-		status += pkg.Warning
+		if ready {
+			covered = true
+			break
+		}
+		if reason != "" {
+			skipped = append(skipped, fmt.Sprintf("%s: %s", providerLabel(provider), reason))
+		}
+		if idx == 0 && reason != "" {
+			res.fallback = fmt.Sprintf("%s: %s", providerLabel(provider), reason)
+		}
 	}
 
 	preseedDepotCache()
-	seeded := copyLocalManifests(opts.ManifestIDs)
-
-	if pkg != nil {
+	res.manifestsSeeded = copyLocalManifests(opts.ManifestIDs)
+	if hubcapPkg != nil {
 		for depotID, manifestGID := range opts.ManifestIDs {
 			if opts.PreservePins && opts.PinnedManifests[depotID] != "" {
 				continue
@@ -669,17 +684,87 @@ func resolveDepotMetadata(opts *HandoffOptions) (int, string, bool) {
 			if hasDepotManifest(depotID, manifestGID) {
 				continue
 			}
-			data, ok := pkg.ManifestFiles[depotID]
+			data, ok := hubcapPkg.ManifestFiles[depotID]
 			if !ok || len(data) == 0 {
 				continue
 			}
-			seeded += saveManifestToDepotCache(depotID, manifestGID, data)
+			res.manifestsSeeded += saveManifestToDepotCache(depotID, manifestGID, data)
 		}
 	}
-	return seeded, status, hubcapReady
+	if !covered {
+		res.warning = strings.Join(skipped, "; ")
+	}
+	return res
 }
 
-func hubcapCoversSelectedDepots(opts *HandoffOptions) bool {
+func providerLabel(provider string) string {
+	if provider == config.MetadataPriorityLuaTools {
+		return "lua.tools"
+	}
+	return "Hubcap"
+}
+
+func applyHubcapMetadata(opts *HandoffOptions) (string, bool, string, *metadata.HubcapPackage) {
+	hubcapKey := config.GetHubcapKey()
+	if hubcapKey == "" {
+		return "skipped (no API key)", false, "skipped (no API key)", nil
+	}
+
+	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey, opts.IgnoreMetadataBudget)
+	if err != nil {
+		status := fmt.Sprintf("unavailable: %v", err)
+		return status, false, status, nil
+	}
+
+	status := "checked (no metadata for this app)"
+	reason := "no metadata for this app"
+	ready := false
+	if len(pkg.DepotKeys) > 0 || len(pkg.ManifestIDs) > 0 {
+		mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, pkg.DepotKeys, pkg.ManifestIDs)
+		ready = metadataCoversSelectedDepots(opts)
+		status = fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(pkg.DepotKeys), len(pkg.ManifestIDs))
+		if !ready {
+			reason = "insufficient coverage for selected depots"
+		}
+	}
+	if pkg.Warning != "" {
+		status += "; " + pkg.Warning
+		if !ready {
+			reason += "; " + pkg.Warning
+		}
+	}
+	return status, ready, reason, pkg
+}
+
+func applyLuaToolsMetadata(opts *HandoffOptions) (string, bool, string, []int) {
+	if !metadata.LuaToolsSessionAvailable() {
+		return "skipped (no session)", false, "skipped (no session)", nil
+	}
+
+	luaOpts := cloneHandoffOptions(opts)
+	warning := resolveLuaToolsMetadata(luaOpts)
+	dlcIDs := append([]int(nil), luaOpts.DLCAppIDs...)
+	mergeHandoffOptions(opts, luaOpts)
+	if opts.SelectionAuthoritative {
+		filterSelectedDepotMaps(opts)
+	}
+
+	ready := metadataCoversSelectedDepots(opts)
+	status := fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(luaOpts.DepotKeys), len(luaOpts.ManifestIDs))
+	if warning != "" {
+		status += "; " + warning
+	}
+	reason := ""
+	if !ready {
+		reason = "insufficient coverage for selected depots"
+		if warning != "" {
+			reason += "; " + warning
+		}
+	}
+	return status, ready, reason, dlcIDs
+}
+
+func metadataCoversSelectedDepots(opts *HandoffOptions) bool {
 	required := make(map[int]bool)
 	if opts.SelectedDepots != nil {
 		for depotID, selected := range opts.SelectedDepots {

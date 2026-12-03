@@ -136,6 +136,10 @@ func RunDoctor() int {
 		metadataStatus.Hubcap.Fresh, metadataStatus.Hubcap.Stale, metadataStatus.LuaTools.Fresh, metadataStatus.LuaTools.Stale))
 	ui.Info(fmt.Sprintf("%sMetadata Budget:%s Hubcap %d/%d, lua.tools %d/%d revalidations today", ui.Bold, ui.Reset,
 		metadataStatus.HubcapRequests, metadata.DailyRefreshLimit, metadataStatus.LuaToolsRequests, metadata.DailyRefreshLimit))
+	ui.Info(fmt.Sprintf("%sMetadata Priority:%s %s", ui.Bold, ui.Reset, config.GetMetadataPriority()))
+	if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
+		ui.Info(fmt.Sprintf("%sLast Metadata Fallback:%s %s", ui.Bold, ui.Reset, state.LastMetadataFallback))
+	}
 
 	if slsapi.IsPipeAvailable() {
 		ui.Pass(fmt.Sprintf("%sSLSsteam API File:%s Available at %s", ui.Bold, ui.Reset, slsapi.GetPipePath()))
