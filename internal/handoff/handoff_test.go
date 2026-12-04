@@ -1953,3 +1953,22 @@ func TestResetSourceDepotBlacklistClearsCatalogEntries(t *testing.T) {
 		t.Fatal("blacklist was cleared without an import source")
 	}
 }
+
+func TestListUnlockedAppsDoesNotCreateConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	apps, err := ListUnlockedApps()
+	if err != nil {
+		t.Fatalf("ListUnlockedApps failed: %v", err)
+	}
+	if len(apps) != 0 {
+		t.Fatalf("expected no apps without a config, got %v", apps)
+	}
+
+	cfgPath := filepath.Join(home, ".config", "SLSsteam", "config.yaml")
+	if _, statErr := os.Stat(cfgPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no config to be created, stat error: %v", statErr)
+	}
+}

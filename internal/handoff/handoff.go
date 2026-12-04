@@ -537,10 +537,11 @@ func removeAppConfigEntries(mgr *install.SLSConfigManager, appID int) {
 }
 
 // ListUnlockedApps returns all AppIDs registered under AdditionalApps in config.yaml.
+// It does not create a config when none exists.
 func ListUnlockedApps(customPath ...string) ([]int, error) {
-	cfgPath, err := ResolveConfigFile(customPath...)
-	if err != nil {
-		return nil, err
+	cfgPath := filepath.Join(slsapi.ResolveSLSConfigDir(), "config.yaml")
+	if len(customPath) > 0 && customPath[0] != "" {
+		cfgPath = customPath[0]
 	}
 
 	seen := make(map[int]bool)
