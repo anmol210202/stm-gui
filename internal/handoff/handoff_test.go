@@ -96,6 +96,10 @@ func TestExcludeFromCloudKeepsDLCsAndMetadata(t *testing.T) {
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
 		t.Fatal(err)
 	}
+	luaPath := filepath.Join(tmpDir, "luaappids.yaml")
+	if err := os.WriteFile(luaPath, []byte("AdditionalApps:\n- 205100\n- 205101\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	changed, err := ExcludeFromCloud(205100, cfgPath)
 	if err != nil {
@@ -122,6 +126,18 @@ func TestExcludeFromCloudKeepsDLCsAndMetadata(t *testing.T) {
 	}
 	if key, ok := after.GetMapEntry("DecryptionKeys", "205102"); !ok || key == "" {
 		t.Fatal("depot key should be preserved")
+	}
+
+	luaContent, err := os.ReadFile(luaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	luaApps := install.ParseSLSConfig(string(luaContent)).GetAppIDs("AdditionalApps")
+	if containsAppID(luaApps, 205100) {
+		t.Fatalf("base app still in luaappids.yaml: %v", luaApps)
+	}
+	if !containsAppID(luaApps, 205101) {
+		t.Fatalf("DLC app was removed from luaappids.yaml: %v", luaApps)
 	}
 
 	changed, err = ExcludeFromCloud(205100, cfgPath)

@@ -408,9 +408,9 @@ func ExcludeFromCloud(appID int, customPath ...string) (bool, error) {
 	return removed > 0, err
 }
 
-// ExcludeFromCloudMany removes several base AppIDs from AdditionalApps in one
-// atomic config write. DLC entries, depot metadata, and managed library state
-// are preserved.
+// ExcludeFromCloudMany removes several base AppIDs from AdditionalApps in
+// config.yaml and luaappids.yaml. CloudRedirect reads both lists on Linux. DLC
+// entries, depot metadata, and managed library state are preserved.
 func ExcludeFromCloudMany(appIDs []int, customPath ...string) (int, error) {
 	cfgPath, err := ResolveConfigFile(customPath...)
 	if err != nil {
@@ -420,23 +420,40 @@ func ExcludeFromCloudMany(appIDs []int, customPath ...string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed reading config: %w", err)
 	}
-	mgr := install.ParseSLSConfig(string(content))
-	removed := 0
-	for _, appID := range appIDs {
-		if appID <= 0 {
-			return removed, fmt.Errorf("invalid app ID: %d", appID)
+	removedIDs := make(map[int]bool)
+	removeFrom := func(path string, content []byte) error {
+		mgr := install.ParseSLSConfig(string(content))
+		changed := false
+		for _, appID := range appIDs {
+			if appID <= 0 {
+				return fmt.Errorf("invalid app ID: %d", appID)
+			}
+			if mgr.RemoveAppID("AdditionalApps", appID) {
+				changed = true
+				removedIDs[appID] = true
+			}
 		}
-		if mgr.RemoveAppID("AdditionalApps", appID) {
-			removed++
+		if !changed {
+			return nil
 		}
+		if err := mgr.SaveWithBackup(path); err != nil {
+			return fmt.Errorf("failed saving %s: %w", path, err)
+		}
+		return nil
 	}
-	if removed == 0 {
-		return 0, nil
+
+	if err := removeFrom(cfgPath, content); err != nil {
+		return len(removedIDs), err
 	}
-	if err := mgr.SaveWithBackup(cfgPath); err != nil {
-		return removed, fmt.Errorf("failed saving config: %w", err)
+	luaPath := filepath.Join(filepath.Dir(cfgPath), "luaappids.yaml")
+	if luaContent, err := os.ReadFile(luaPath); err == nil {
+		if err := removeFrom(luaPath, luaContent); err != nil {
+			return len(removedIDs), err
+		}
+	} else if !os.IsNotExist(err) {
+		return len(removedIDs), fmt.Errorf("failed reading %s: %w", luaPath, err)
 	}
-	return removed, nil
+	return len(removedIDs), nil
 }
 
 // RemoveApp removes an application from SLSsteam's AdditionalApps list.

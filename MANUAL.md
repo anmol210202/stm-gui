@@ -390,7 +390,7 @@ stm cloud logout --all
 
 `logout` deletes the provider token, removes its `token_paths` entry, and clears `remote_provider` when it matches. It keeps `provider: "local"`, local save storage, and unrelated config fields. Google Drive tokens are revoked through Google's revocation endpoint; OneDrive has no equivalent local endpoint, so `stm` reports that consent must be removed manually if needed.
 
-CloudRedirect on Linux redirects every AppID in SLSsteam's `AdditionalApps`, without checking ownership. For an owned or family-shared game that should use normal Steam Cloud, remove its base AppID while preserving DLC entries and depot metadata:
+CloudRedirect 2.6.6 on Linux redirects every AppID in SLSsteam's `AdditionalApps`, including the legacy `luaappids.yaml` list, without checking ownership. For an owned or family-shared game that should use normal Steam Cloud, remove its base AppID from both lists while preserving DLC entries and depot metadata:
 
 ```bash
 stm cloud exclude 205100
