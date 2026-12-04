@@ -270,8 +270,8 @@ Exit codes from `stm add`:
 | :--- | :--- |
 | `0` | Everything asked for succeeded |
 | `1` | Handoff failed |
-| `2` | Release-gate issues remain |
-| `3` | Install failed |
+| `2` | Setup prerequisites or release-gate issues remain; native install was not sent |
+| `3` | Install failed after staging |
 | `4` | Post-install failed |
 
 ### Importing `.lua` files and locking builds
