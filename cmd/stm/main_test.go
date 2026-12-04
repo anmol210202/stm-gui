@@ -254,8 +254,11 @@ func TestConfigCommands(t *testing.T) {
 	out := captureOutput(func() {
 		runConfigCommand([]string{"get"})
 	})
-	if !strings.Contains(out, "Hubcap API Key") || !strings.Contains(out, "Steam Web API Key") {
-		t.Fatalf("expected config get to display Hubcap and Steam API key rows, got:\n%s", out)
+	if !strings.Contains(out, "Hubcap API Key") {
+		t.Fatalf("expected config get to display the Hubcap API key row, got:\n%s", out)
+	}
+	if strings.Contains(out, "Steam Web API Key") {
+		t.Fatalf("config get should not display the optional Steam Web API key row, got:\n%s", out)
 	}
 	lower := strings.ToLower(out)
 	for _, token := range []string{"luatools.lua", "lua_tools_auth", "cef", "lumen", "slsteam-moon", "stm login"} {

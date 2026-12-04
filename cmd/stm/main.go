@@ -2260,7 +2260,6 @@ func runConfigCommand(args []string) {
 	if len(args) == 0 || args[0] == "get" || args[0] == "list" || args[0] == "show" {
 		ui.Header("STM Configuration & Integration Keys")
 		ui.Row("Hubcap API Key", maskSecret(config.GetHubcapKey()))
-		ui.Row("Steam Web API Key", maskSecret(config.GetSteamAPIKey()))
 		luatoolsToken, _, _ := config.GetLuaToolsSession()
 		if luatoolsToken == "" && metadata.LuaToolsSessionAvailable() {
 			luatoolsToken = "available via Lumen session"
@@ -2290,7 +2289,7 @@ func runConfigCommand(args []string) {
 		ui.Footer()
 		fmt.Printf("  %sTo configure keys:%s\n", ui.Bold, ui.Reset)
 		fmt.Printf("    stm config set hubcap_key <KEY>         %s# Set Hubcap manifest API key%s\n", ui.Subtext, ui.Reset)
-		fmt.Printf("    stm config set steam_api_key <KEY>      %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm cheevo set-key <KEY>                %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap or luatools first%s\n\n", ui.Subtext, ui.Reset)
 		return
