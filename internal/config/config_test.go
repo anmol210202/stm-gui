@@ -32,6 +32,13 @@ func TestManifestFilesAgreeOnSTMVersion(t *testing.T) {
 	if embedded.LatestSTMVersion != served.LatestSTMVersion {
 		t.Fatalf("manifest versions differ: embedded=%q served=%q", embedded.LatestSTMVersion, served.LatestSTMVersion)
 	}
+	if embedded.SteamClient == nil || served.SteamClient == nil {
+		t.Fatal("manifest is missing steam_client compatibility metadata")
+	}
+	if embedded.SteamClient.CompatibleVersion != served.SteamClient.CompatibleVersion {
+		t.Fatalf("manifest Steam client versions differ: embedded=%q served=%q",
+			embedded.SteamClient.CompatibleVersion, served.SteamClient.CompatibleVersion)
+	}
 }
 
 func TestLoadManifest(t *testing.T) {

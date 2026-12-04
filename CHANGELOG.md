@@ -4,7 +4,9 @@ Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed d
 
 ## Unreleased
 
-`stm cloud exclude <appid>` removes a base AppID from SLSsteam's `AdditionalApps` without touching DLC AppIDs, depots, keys, manifests, or managed library state. This keeps owned and family-shared games on normal Steam Cloud when CloudRedirect's Linux build would otherwise intercept them. Restart Steam after excluding an app.
+`stm cloud exclude <appid> [appid...]` removes base AppIDs from SLSsteam's `AdditionalApps` in one atomic write without touching DLC AppIDs, depots, keys, manifests, or managed library state. This keeps owned and family-shared games on normal Steam Cloud when CloudRedirect's Linux build would otherwise intercept them. Restart Steam after excluding apps.
+
+`stm` now reads the installed Steam client build from `package/steam_client_*.manifest` and warns when it differs from the SLSsteam compatibility pin stored in `manifest.json` (`steam_client.compatible_version`). It reports the mismatch in `stm add`, `stm plan`, and `stm doctor`, but does not downgrade or block Steam updates.
 
 ## v3.7.0
 

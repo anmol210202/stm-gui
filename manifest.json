@@ -3,6 +3,10 @@
   "name": "stm-curated-manifest",
   "updated_at": "2026-12-04",
   "latest_stm_version": "v3.7.0",
+  "steam_client": {
+    "compatible_version": "1794536281",
+    "channel": "stable"
+  },
   "components": {
     "slsteam_64": {
       "version": "20261112130346",

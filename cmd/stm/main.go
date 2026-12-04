@@ -515,35 +515,37 @@ func runCloudLogoutCommand(args []string) {
 }
 
 func runCloudExcludeCommand(args []string) {
-	if len(args) != 1 || args[0] == "--help" || args[0] == "-h" || strings.HasPrefix(args[0], "-") {
-		fmt.Println("Usage: stm cloud exclude <appid>")
-		fmt.Println("  Removes the base AppID from SLSsteam AdditionalApps so CloudRedirect")
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.Println("Usage: stm cloud exclude <appid> [appid...]")
+		fmt.Println("  Removes base AppIDs from SLSsteam AdditionalApps so CloudRedirect")
 		fmt.Println("  leaves owned or family-shared games on normal Steam Cloud.")
 		fmt.Println("  DLC AppIDs, depots, keys, and manifests are preserved.")
-		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-			return
-		}
+		return
 	}
-	appID, err := strconv.Atoi(strings.TrimSpace(args[0]))
-	if err != nil || appID <= 0 {
-		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[0]))
-		os.Exit(1)
+	appIDs := make([]int, 0, len(args))
+	for _, arg := range args {
+		appID, err := strconv.Atoi(strings.TrimSpace(arg))
+		if err != nil || appID <= 0 {
+			ui.Fail(fmt.Sprintf("Invalid AppID: %s", arg))
+			os.Exit(1)
+		}
+		appIDs = append(appIDs, appID)
 	}
 
-	changed, err := handoff.ExcludeFromCloud(appID)
+	removed, err := handoff.ExcludeFromCloudMany(appIDs)
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Cloud exclude failed: %v", err))
 		os.Exit(1)
 	}
-	if !changed {
-		ui.Info(fmt.Sprintf("AppID %d is not in AdditionalApps; nothing to change.", appID))
+	if removed == 0 {
+		ui.Info("None of those AppIDs are in AdditionalApps; nothing to change.")
 		return
 	}
 
 	ui.Header("CloudRedirect Exclude")
-	ui.Row("AppID", strconv.Itoa(appID))
+	ui.Row("Removed", fmt.Sprintf("%d AppID(s)", removed))
 	ui.Pass("Removed from SLSsteam AdditionalApps; DLC entries and depot metadata were preserved.")
-	ui.Info("Restart Steam so CloudRedirect drops the app from its namespace.")
+	ui.Info("Restart Steam so CloudRedirect drops the apps from its namespace.")
 	fmt.Println()
 }
 

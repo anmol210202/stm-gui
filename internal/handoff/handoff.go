@@ -404,25 +404,39 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 // on Linux only redirects apps listed in AdditionalApps, so this keeps owned or
 // family-shared games on normal Steam Cloud.
 func ExcludeFromCloud(appID int, customPath ...string) (bool, error) {
-	if appID <= 0 {
-		return false, fmt.Errorf("invalid app ID: %d", appID)
-	}
+	removed, err := ExcludeFromCloudMany([]int{appID}, customPath...)
+	return removed > 0, err
+}
+
+// ExcludeFromCloudMany removes several base AppIDs from AdditionalApps in one
+// atomic config write. DLC entries, depot metadata, and managed library state
+// are preserved.
+func ExcludeFromCloudMany(appIDs []int, customPath ...string) (int, error) {
 	cfgPath, err := ResolveConfigFile(customPath...)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	content, err := os.ReadFile(cfgPath)
 	if err != nil {
-		return false, fmt.Errorf("failed reading config: %w", err)
+		return 0, fmt.Errorf("failed reading config: %w", err)
 	}
 	mgr := install.ParseSLSConfig(string(content))
-	if !mgr.RemoveAppID("AdditionalApps", appID) {
-		return false, nil
+	removed := 0
+	for _, appID := range appIDs {
+		if appID <= 0 {
+			return removed, fmt.Errorf("invalid app ID: %d", appID)
+		}
+		if mgr.RemoveAppID("AdditionalApps", appID) {
+			removed++
+		}
+	}
+	if removed == 0 {
+		return 0, nil
 	}
 	if err := mgr.SaveWithBackup(cfgPath); err != nil {
-		return false, fmt.Errorf("failed saving config: %w", err)
+		return removed, fmt.Errorf("failed saving config: %w", err)
 	}
-	return true, nil
+	return removed, nil
 }
 
 // RemoveApp removes an application from SLSsteam's AdditionalApps list.

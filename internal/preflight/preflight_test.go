@@ -1,6 +1,7 @@
 package preflight
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -73,6 +74,26 @@ func TestPreferredProviderWithoutCredentialsWarns(t *testing.T) {
 	check := findCheck(report, "metadata.priority")
 	if check == nil || check.Severity != Warning {
 		t.Fatalf("expected priority warning, got %+v", check)
+	}
+}
+
+func TestSteamClientCompatibilityWarnsOnMismatch(t *testing.T) {
+	setupPreflightEnv(t)
+	steamDir := t.TempDir()
+	t.Setenv("STEAM_DIR", steamDir)
+	pkgDir := filepath.Join(steamDir, "package")
+	if err := os.MkdirAll(pkgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "steam_client_steamrt64.manifest"),
+		[]byte(`"version" "1"`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	report := Evaluate(Options{})
+	check := findCheck(report, "steam.client-version")
+	if check == nil || check.Severity != Warning {
+		t.Fatalf("expected Steam client compatibility warning, got %+v", check)
 	}
 }
 

@@ -43,12 +43,18 @@ type Component struct {
 	SHA256      string `json:"sha256,omitempty"`
 }
 
+type SteamClientCompatibility struct {
+	CompatibleVersion string `json:"compatible_version,omitempty"`
+	Channel           string `json:"channel,omitempty"`
+}
+
 type Manifest struct {
-	SchemaVersion    string               `json:"schema_version"`
-	Name             string               `json:"name"`
-	UpdatedAt        string               `json:"updated_at"`
-	LatestSTMVersion string               `json:"latest_stm_version,omitempty"`
-	Components       map[string]Component `json:"components"`
+	SchemaVersion    string                    `json:"schema_version"`
+	Name             string                    `json:"name"`
+	UpdatedAt        string                    `json:"updated_at"`
+	LatestSTMVersion string                    `json:"latest_stm_version,omitempty"`
+	SteamClient      *SteamClientCompatibility `json:"steam_client,omitempty"`
+	Components       map[string]Component      `json:"components"`
 }
 
 type State struct {
@@ -252,6 +258,17 @@ func LoadManifest() (*Manifest, error) {
 		return m, nil
 	}
 	return LoadEmbeddedManifest()
+}
+
+// CompatibleSteamClientVersion returns the Steam client build identified as
+// compatible with the pinned SLSsteam component. An empty value means no check
+// is configured.
+func CompatibleSteamClientVersion() string {
+	manifest, err := LoadManifest()
+	if err != nil || manifest == nil || manifest.SteamClient == nil {
+		return ""
+	}
+	return strings.TrimSpace(manifest.SteamClient.CompatibleVersion)
 }
 
 func isAceSLSComponent(c Component) bool {

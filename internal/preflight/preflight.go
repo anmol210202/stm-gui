@@ -79,6 +79,7 @@ func Evaluate(opts Options) Report {
 	checks = append(checks, metadataChecks(opts)...)
 	checks = append(checks, slsConfigChecks(opts)...)
 	checks = append(checks, steamChecks(opts)...)
+	checks = append(checks, steamClientCompatibilityChecks()...)
 	checks = append(checks, saveChecks(opts)...)
 	checks = append(checks, achievementChecks(opts)...)
 	checks = append(checks, steamCMDChecks(opts)...)
@@ -326,6 +327,41 @@ func steamChecks(opts Options) []Check {
 		}}
 	}
 	return nil
+}
+
+func steamClientCompatibilityChecks() []Check {
+	expected := config.CompatibleSteamClientVersion()
+	if expected == "" {
+		return nil
+	}
+	sdir, err := steam.FindSteamDir()
+	if err != nil || sdir == "" {
+		return nil
+	}
+	client, err := steam.FindClientVersion(sdir)
+	if err != nil {
+		return []Check{{
+			ID:       "steam.client-version",
+			Area:     "steam",
+			Severity: Warning,
+			Title:    "Steam client version could not be read",
+			Detail:   fmt.Sprintf("Could not read the Steam client manifest: %v", err),
+		}}
+	}
+	if client.Version == expected {
+		return nil
+	}
+	return []Check{{
+		ID:       "steam.client-version",
+		Area:     "steam",
+		Severity: Warning,
+		Title:    "Steam client version differs from the SLSsteam compatibility pin",
+		Detail: fmt.Sprintf("Installed Steam client %s is on the %s channel; the pinned compatible build is %s. SLSsteam may break after a Steam client update. Keep Steam on the pinned build or wait for an SLSsteam update.",
+			client.Version, client.Channel, expected),
+		Actions: []Action{
+			{Label: "Check diagnostics", Command: "stm doctor"},
+		},
+	}}
 }
 
 func saveChecks(opts Options) []Check {

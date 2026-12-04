@@ -113,6 +113,8 @@ One important rule: `stm add --install` does not claim success for a zero-depot 
 
 Before staging, `stm` checks the setup. If no Hubcap key or lua.tools session is configured, it prints the exact commands to add one. Without them, a plain `stm add` still unlocks the game in the library, but it cannot stage depot keys or manifests for a native download. `stm add --install` refuses to send a doomed install command until the blocking prerequisites are fixed.
 
+`stm` also reads the installed Steam client build from `package/steam_client_*.manifest` and compares it with the SLSsteam compatibility pin published in the manifest. A mismatch is reported in `stm add`, `stm plan`, and `stm doctor`. `stm` does not downgrade or block Steam updates.
+
 ### Words you will see
 
 | Term | What it means here |
