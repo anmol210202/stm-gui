@@ -20,6 +20,7 @@ import (
 	"stm/internal/cloudready"
 	"stm/internal/config"
 	"stm/internal/install"
+	"stm/internal/slsapi"
 	"stm/internal/steam"
 	"stm/internal/updater"
 )
@@ -293,6 +294,10 @@ func WatchGameLaunches(sdir string, apiKey string, stopCh <-chan struct{}) {
 }
 
 func publishCloudAppAfterExit(appID int, stopCh <-chan struct{}) {
+	if !shouldPublishCloudApp(appID) {
+		return
+	}
+
 	select {
 	case <-time.After(cloudSyncDelay):
 	case <-stopCh:
@@ -309,6 +314,27 @@ func publishCloudAppAfterExit(appID int, stopCh <-chan struct{}) {
 		return
 	}
 	SendNotification("Cloud save sync queued", fmt.Sprintf("AppID %d will sync in the background", appID), 5)
+}
+
+func shouldPublishCloudApp(appID int) bool {
+	if appID <= 0 {
+		return false
+	}
+	if _, owned := config.FamilyOwnedAppIDs()[appID]; owned {
+		return false
+	}
+	cfgPath := filepath.Join(slsapi.ResolveSLSConfigDir(), "config.yaml")
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	mgr := install.ParseSLSConfig(string(data))
+	for _, id := range mgr.GetAppIDs("AdditionalApps") {
+		if id == appID {
+			return true
+		}
+	}
+	return false
 }
 
 func reportCloudPublishResult(res *cloud.PublishResult, err error) {

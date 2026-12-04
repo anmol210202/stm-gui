@@ -416,6 +416,8 @@ stm cloud prune
 
 `prune` treats a folder as stale when it is not in `AdditionalApps` and contains no save payload; a folder whose only file is `state.cloudredirect` counts as empty. For Google Drive it deletes the folder itself, not just the files. Unmanaged folders that still contain save data are kept unless `--force` is passed. Run `--dry-run` first if the remote state matters.
 
+The launch hook publishes a game's saves only when its AppID is still in `AdditionalApps` and it is not in the owned/family cache. This prevents a game exit from recreating CloudRedirect remote state for a game that was excluded.
+
 For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
 
 ### Saves, achievements, and the release gates

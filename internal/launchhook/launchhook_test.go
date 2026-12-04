@@ -114,6 +114,45 @@ func appendLogLine(path, line string) {
 	}
 }
 
+func writeManagedSLSConfig(t *testing.T, home string, appIDs ...int) {
+	t.Helper()
+	dir := filepath.Join(home, ".config", "SLSsteam")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatalf("create SLSsteam config dir: %v", err)
+	}
+	var b strings.Builder
+	b.WriteString("AdditionalApps:\n")
+	for _, id := range appIDs {
+		fmt.Fprintf(&b, "- %d\n", id)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(b.String()), 0644); err != nil {
+		t.Fatalf("write SLSsteam config: %v", err)
+	}
+}
+
+func TestShouldPublishCloudApp(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+
+	writeManagedSLSConfig(t, tempHome, 730)
+
+	if !shouldPublishCloudApp(730) {
+		t.Fatal("managed app should be eligible for cloud publish")
+	}
+	if shouldPublishCloudApp(35140) {
+		t.Fatal("unmanaged app must not be eligible for cloud publish")
+	}
+
+	if err := config.SetFamilyOwnedAppIDs(map[int]string{730: "Owned Game"}); err != nil {
+		t.Fatalf("cache owned apps: %v", err)
+	}
+	if shouldPublishCloudApp(730) {
+		t.Fatal("owned app must not be eligible for cloud publish")
+	}
+}
+
 func TestSendNotification(t *testing.T) {
 	recorder := withNotificationRecorder(t)
 
@@ -430,6 +469,7 @@ func TestWatchGameLaunchesQueuesCloudSyncOnExit(t *testing.T) {
 	t.Setenv("STEAM_DIR", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
+	writeManagedSLSConfig(t, tempHome, 730)
 
 	withSilentNotifications(t)
 
