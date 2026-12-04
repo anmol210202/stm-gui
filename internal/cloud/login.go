@@ -216,6 +216,14 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+func gdriveOAuthClient() (string, string, bool) {
+	p, ok := oauthProviders["gdrive"]
+	if !ok || p.clientID == "" || p.clientSecret == "" {
+		return "", "", false
+	}
+	return p.clientID, p.clientSecret, true
+}
+
 func buildAuthURL(p oauthProvider, redirectURI, state, challenge string) string {
 	query := url.Values{}
 	query.Set("client_id", p.clientID)

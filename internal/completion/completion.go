@@ -59,7 +59,7 @@ _stm_completions() {
             return 0
             ;;
         cloud)
-            COMPREPLY=($(compgen -W "status list auth logout exclude exclude-owned sync stats ready help --all --account --token" -- "$cur"))
+            COMPREPLY=($(compgen -W "status list auth logout exclude exclude-owned prune sync stats ready help --all --account --token --dry-run --force" -- "$cur"))
             return 0
             ;;
         completion)
@@ -157,8 +157,8 @@ _stm() {
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]'
                     ;;
                 cloud)
-                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
-                    _arguments '--all[Sync all cloud saves]' '--account[Override CloudRedirect account ID]:account:'
+                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'prune[Delete stale unmanaged remote app folders]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
+                    _arguments '--all[Sync all managed cloud saves]' '--account[Override CloudRedirect account ID]:account:' '--dry-run[Preview prune without deleting]' '--force[Allow unmanaged or non-managed operations]'
                     ;;
                 completion)
                     _values 'shell' 'bash[Bash completion script]' 'zsh[Zsh completion script]' 'fish[Fish completion script]'
@@ -256,9 +256,11 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token metadata_priority"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned sync stats ready help"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all cloud saves"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync stats ready help"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all managed cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -l dry-run -d "Preview prune without deleting"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -l force -d "Allow unmanaged or non-managed operations"
 complete -c stm -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
 complete -c stm -n "__fish_seen_subcommand_from report" -l copy -s c -d "Copy report to clipboard"
 complete -c stm -n "__fish_seen_subcommand_from report" -l output -s o -r -d "Specify output filename"

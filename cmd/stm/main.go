@@ -663,17 +663,170 @@ func parseCloudSyncArgs(args []string) (appIDs []int, accountID string, syncAll 
 	return appIDs, accountID, syncAll, wantHelp, nil
 }
 
+func runCloudPruneCommand(args []string) {
+	dryRun := false
+	force := false
+	accountID := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--help" || arg == "-h":
+			fmt.Println("Usage: stm cloud prune [--account ID] [--dry-run] [--force]")
+			fmt.Println("  Removes remote CloudRedirect app folders that are not in SLSsteam")
+			fmt.Println("  AdditionalApps and contain no save payload. Folders whose only file")
+			fmt.Println("  is state.cloudredirect are treated as stale metadata.")
+			fmt.Println("  --dry-run        Preview without deleting")
+			fmt.Println("  --force          Delete unmanaged folders even if they contain save data")
+			return
+		case arg == "--dry-run" || arg == "-n":
+			dryRun = true
+		case arg == "--force" || arg == "-f":
+			force = true
+		case arg == "--account":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				ui.Fail("--account requires an account ID")
+				os.Exit(1)
+			}
+			i++
+			accountID = strings.TrimSpace(args[i])
+		case strings.HasPrefix(arg, "--account="):
+			accountID = strings.TrimSpace(strings.TrimPrefix(arg, "--account="))
+		default:
+			ui.Fail(fmt.Sprintf("Unknown prune flag: %s", arg))
+			os.Exit(1)
+		}
+	}
+	provider, providerErr := cloud.RemoteProvider()
+	if providerErr != nil {
+		ui.Fail(providerErr.Error())
+		os.Exit(1)
+	}
+	if accountID == "" {
+		_, discovered, scanErr := cloud.ListCloudApps(provider)
+		if scanErr != nil {
+			ui.Fail(fmt.Sprintf("Could not discover the CloudRedirect account: %v", scanErr))
+			ui.Info("Pass --account ID to skip discovery.")
+			os.Exit(1)
+		}
+		accountID = discovered
+	}
+	if accountID == "" {
+		ui.Fail("Could not discover the CloudRedirect account; pass --account ID.")
+		os.Exit(1)
+	}
+
+	managedIDs, err := handoff.ListUnlockedApps()
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Could not read SLSsteam AdditionalApps: %v", err))
+		os.Exit(1)
+	}
+	managed := make(map[int]bool, len(managedIDs))
+	for _, id := range managedIDs {
+		managed[id] = true
+	}
+
+	remoteIDs, err := cloud.RemoteAppIDs(accountID)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Could not list remote CloudRedirect apps: %v", err))
+		os.Exit(1)
+	}
+
+	ui.Header("CloudRedirect Remote Prune")
+	ui.Row("Managed Apps", strconv.Itoa(len(managed)))
+	ui.Row("Remote Apps", strconv.Itoa(len(remoteIDs)))
+
+	pruned := 0
+	keptData := 0
+	failed := 0
+	for _, appID := range remoteIDs {
+		if managed[appID] {
+			continue
+		}
+		name := metadata.ResolveAppName(appID)
+		if name == "" {
+			name = fmt.Sprintf("AppID %d", appID)
+		}
+		files, fileErr := cloud.RemoteAppFiles(appID, accountID)
+		if fileErr != nil {
+			ui.Warn(fmt.Sprintf("%s: could not list files: %v", name, fileErr))
+			failed++
+			continue
+		}
+		if len(files) > 0 {
+			hasPayload := false
+			for _, file := range files {
+				if filepath.Base(file) != "state.cloudredirect" {
+					hasPayload = true
+					break
+				}
+			}
+			if hasPayload && !force {
+				keptData++
+				ui.Info(fmt.Sprintf("Kept %s: still has %d remote file(s); use --force to remove.", name, len(files)))
+				continue
+			}
+		}
+		if dryRun {
+			ui.Row("Would Remove", name)
+			pruned++
+			continue
+		}
+		if provider == "gdrive" {
+			if _, folderErr := cloud.DeleteRemoteFolder(appID, accountID); folderErr != nil {
+				ui.Warn(fmt.Sprintf("%s: could not remove remote folder: %v", name, folderErr))
+				failed++
+				continue
+			}
+		} else if delErr := cloud.DeleteRemoteApp(appID, accountID); delErr != nil {
+			ui.Warn(fmt.Sprintf("%s: could not remove files: %v", name, delErr))
+			failed++
+			continue
+		}
+		ui.Row("Removed", name)
+		pruned++
+	}
+
+	ui.Row("Stale Folders", strconv.Itoa(pruned))
+	if keptData > 0 {
+		ui.Row("Unmanaged With Data", strconv.Itoa(keptData))
+	}
+	if failed > 0 {
+		ui.Row("Failed", strconv.Itoa(failed))
+	}
+	if dryRun {
+		ui.Info("Dry run only; rerun without --dry-run to delete the listed folders.")
+	} else if pruned == 0 && failed == 0 {
+		ui.Info("No stale remote app folders were found.")
+	} else if failed > 0 {
+		ui.Warn("Some stale folders could not be removed; rerun 'stm cloud prune'.")
+	} else {
+		ui.Pass("Stale remote folders removed. CloudRedirect can no longer republish them.")
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
 func runCloudSyncCommand(args []string) {
-	appIDs, accountID, syncAll, wantHelp, err := parseCloudSyncArgs(args)
+	force := false
+	filtered := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--force" {
+			force = true
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	appIDs, accountID, syncAll, wantHelp, err := parseCloudSyncArgs(filtered)
 	if err != nil {
 		ui.Fail(err.Error())
 		os.Exit(1)
 	}
 	if wantHelp {
-		fmt.Println("Usage: stm cloud sync [AppID...|--all] [--account ID]")
-		fmt.Println("  --all            Sync every discovered cloud save entry")
+		fmt.Println("Usage: stm cloud sync [AppID...|--all] [--account ID] [--force]")
+		fmt.Println("  --all            Sync every managed SLSsteam app with a remote entry")
 		fmt.Println("  AppID            Sync only the given AppIDs (repeatable)")
 		fmt.Println("  --account ID     Override the discovered CloudRedirect account ID")
+		fmt.Println("  --force          Allow an AppID that is not in SLSsteam AdditionalApps")
 		return
 	}
 	if syncAll && len(appIDs) > 0 {
@@ -681,14 +834,29 @@ func runCloudSyncCommand(args []string) {
 		os.Exit(1)
 	}
 	if !syncAll && len(appIDs) == 0 {
-		ui.Fail("Usage: stm cloud sync [AppID...|--all] [--account ID]")
+		ui.Fail("Usage: stm cloud sync [AppID...|--all] [--account ID] [--force]")
 		os.Exit(1)
 	}
 
+	managed := make(map[int]bool)
+	if ids, listErr := handoff.ListUnlockedApps(); listErr == nil {
+		for _, id := range ids {
+			managed[id] = true
+		}
+	}
 	ui.Header("Cloud Saves Sync")
 	var results []*cloud.SyncResult
 	if syncAll {
 		appIDs, err = handoff.ListUnlockedApps()
+	} else if !force {
+		for _, appID := range appIDs {
+			if !managed[appID] {
+				ui.Fail(fmt.Sprintf("AppID %d is not in SLSsteam AdditionalApps; use --force to sync it anyway.", appID))
+				ui.Footer()
+				fmt.Println()
+				os.Exit(1)
+			}
+		}
 	}
 	if err == nil {
 		for _, appID := range appIDs {
@@ -801,6 +969,8 @@ func runCloudCommand(args []string) {
 		runCloudExcludeCommand(args[1:])
 	case "exclude-owned", "owned":
 		runCloudExcludeOwnedCommand(args[1:])
+	case "prune":
+		runCloudPruneCommand(args[1:])
 	case "ready":
 		showCloudReady(args[1:]...)
 	case "scan":
@@ -808,14 +978,15 @@ func runCloudCommand(args []string) {
 	case "stats":
 		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|exclude-owned|sync|stats|ready> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|exclude-owned|prune|sync|stats|ready> [flags]")
 		fmt.Println("  status [--wait|--no-scan]  Show provider, auth state, CLI path and app count")
 		fmt.Println("  list [--wait|--no-scan]    List discovered cloud save entries")
 		fmt.Println("  auth <provider>            Sign in to gdrive or onedrive through the browser")
 		fmt.Println("  logout [provider|--all]    Remove local cloud credentials without touching saves")
 		fmt.Println("  exclude <appid>            Keep an owned/family-shared game on normal Steam Cloud")
 		fmt.Println("  exclude-owned [--token T]  Remove all owned/family-shared AppIDs automatically")
-		fmt.Println("  sync [AppID|--all]         Sync selected or all cloud saves")
+		fmt.Println("  prune [--dry-run]          Delete stale unmanaged remote app folders")
+		fmt.Println("  sync [AppID|--all] [--force]  Sync selected or all managed cloud saves")
 		fmt.Println("  stats <on|off>             Toggle optional achievement/playtime cloud sync")
 		fmt.Println("  ready [-v|--verbose]       Print offline hook mode with a reason")
 		fmt.Println("  --timeout <duration>       Bound the remote scan (default 60s)")

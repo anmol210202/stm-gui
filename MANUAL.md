@@ -407,6 +407,15 @@ The first form uses the Steam Web API key and checks public family profiles. The
 
 Restart Steam afterward; CloudRedirect only drops removed apps on restart.
 
+Deleting an app's files with the CloudRedirect CLI leaves the provider folder behind. Later scans still discover that folder and can republish an empty `state.cloudredirect` marker. Remove stale unmanaged folders with:
+
+```bash
+stm cloud prune --dry-run
+stm cloud prune
+```
+
+`prune` treats a folder as stale when it is not in `AdditionalApps` and contains no save payload; a folder whose only file is `state.cloudredirect` counts as empty. For Google Drive it deletes the folder itself, not just the files. Unmanaged folders that still contain save data are kept unless `--force` is passed. Run `--dry-run` first if the remote state matters.
+
 For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
 
 ### Saves, achievements, and the release gates
@@ -488,7 +497,7 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm list` | List managed games |
 | `stm verify <appid>` | Hard install/save/achievement check |
 | `stm config get\|set\|unset ...` | Supported keys and provider priority |
-| `stm cloud status\|list\|auth\|logout\|exclude\|exclude-owned\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion, save sync, optional stats toggle, offline hook mode |
+| `stm cloud status\|list\|auth\|logout\|exclude\|exclude-owned\|prune\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion and pruning, save sync, optional stats toggle, offline hook mode |
 | `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
 | `stm install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
 | `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
@@ -501,12 +510,21 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 
 `cloud sync` details:
 
-* `cloud sync [AppID...] [--account ID]`;
+* `cloud sync [AppID...] [--account ID] [--force]`;
 * `--all` syncs only apps still listed in SLSsteam `AdditionalApps`, so stale CloudRedirect remote folders for owned/family games are not re-synced;
+* explicit AppIDs not in `AdditionalApps` are rejected unless `--force` is passed;
 * `--all` and explicit AppIDs cannot be combined;
 * `--account` requires a non-empty value;
 * status/auth/scan calls time out after 8s, explicit sync/publish after 180s;
 * background post-exit publishes are capped at 45s per attempt and retried from disk.
+
+`cloud prune` details:
+
+* `cloud prune [--account ID] [--dry-run] [--force]`;
+* removes remote app folders that are absent from SLSsteam `AdditionalApps` and contain no save payload;
+* a folder containing only `state.cloudredirect` is treated as empty;
+* `--force` also removes unmanaged folders that still contain save data;
+* Google Drive folder deletion removes the folder entry, so later scans cannot rediscover it.
 
 `cheevo` details:
 

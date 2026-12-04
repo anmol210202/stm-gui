@@ -10,6 +10,8 @@ Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed d
 
 `stm cloud sync --all` now syncs only apps still present in SLSsteam `AdditionalApps`. Stale CloudRedirect remote folders for owned or family-shared games are no longer re-synced by `--all`.
 
+`stm cloud prune` removes remote app folders that are absent from `AdditionalApps` and contain no save payload. The CloudRedirect CLI deletes files but leaves the provider folder, so later scans can rediscover it and republish an empty `state.cloudredirect`. `prune` deletes the Google Drive folder itself, treats a folder containing only `state.cloudredirect` as empty, and keeps unmanaged folders that still contain save data unless `--force` is passed.
+
 `stm` now reads the installed Steam client build from `package/steam_client_*.manifest` and warns when it differs from the SLSsteam compatibility pin stored in `manifest.json` (`steam_client.compatible_version`). It reports the mismatch in `stm add`, `stm plan`, and `stm doctor`, but does not downgrade or block Steam updates.
 
 ## v3.7.0
