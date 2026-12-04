@@ -2,7 +2,7 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch.
 
-## Unreleased
+## v3.7.0
 
 Metadata provider order is now configurable. Hubcap remains first by default, but `stm config set metadata_priority luatools`, `stm add --provider luatools`, or `STM_METADATA_PRIORITY=luatools` makes lua.tools the first provider. The second provider is only queried when the first is unavailable, fails, has no metadata, or cannot cover the selected depots. The active priority and last fallback reason appear in `stm add`, `stm plan`, `stm doctor`, `stm config`, and the TUI settings tab, where `P` toggles the order.
 

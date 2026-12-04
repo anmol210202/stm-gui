@@ -1,8 +1,8 @@
 {
   "schema_version": "2.0",
   "name": "stm-curated-manifest",
-  "updated_at": "2026-12-01",
-  "latest_stm_version": "v3.6.27",
+  "updated_at": "2026-12-04",
+  "latest_stm_version": "v3.7.0",
   "components": {
     "slsteam_64": {
       "version": "20261112130346",
