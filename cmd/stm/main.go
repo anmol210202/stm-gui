@@ -514,6 +514,39 @@ func runCloudLogoutCommand(args []string) {
 	fmt.Println()
 }
 
+func runCloudExcludeCommand(args []string) {
+	if len(args) != 1 || args[0] == "--help" || args[0] == "-h" || strings.HasPrefix(args[0], "-") {
+		fmt.Println("Usage: stm cloud exclude <appid>")
+		fmt.Println("  Removes the base AppID from SLSsteam AdditionalApps so CloudRedirect")
+		fmt.Println("  leaves owned or family-shared games on normal Steam Cloud.")
+		fmt.Println("  DLC AppIDs, depots, keys, and manifests are preserved.")
+		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+			return
+		}
+	}
+	appID, err := strconv.Atoi(strings.TrimSpace(args[0]))
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[0]))
+		os.Exit(1)
+	}
+
+	changed, err := handoff.ExcludeFromCloud(appID)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Cloud exclude failed: %v", err))
+		os.Exit(1)
+	}
+	if !changed {
+		ui.Info(fmt.Sprintf("AppID %d is not in AdditionalApps; nothing to change.", appID))
+		return
+	}
+
+	ui.Header("CloudRedirect Exclude")
+	ui.Row("AppID", strconv.Itoa(appID))
+	ui.Pass("Removed from SLSsteam AdditionalApps; DLC entries and depot metadata were preserved.")
+	ui.Info("Restart Steam so CloudRedirect drops the app from its namespace.")
+	fmt.Println()
+}
+
 func parseCloudSyncArgs(args []string) (appIDs []int, accountID string, syncAll bool, wantHelp bool, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -682,6 +715,8 @@ func runCloudCommand(args []string) {
 		runCloudLoginCommand(args[1:])
 	case "logout", "signout":
 		runCloudLogoutCommand(args[1:])
+	case "exclude", "exclude-app":
+		runCloudExcludeCommand(args[1:])
 	case "ready":
 		showCloudReady(args[1:]...)
 	case "scan":
@@ -689,11 +724,12 @@ func runCloudCommand(args []string) {
 	case "stats":
 		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|auth|logout|sync|stats|ready> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|sync|stats|ready> [flags]")
 		fmt.Println("  status [--wait|--no-scan]  Show provider, auth state, CLI path and app count")
 		fmt.Println("  list [--wait|--no-scan]    List discovered cloud save entries")
 		fmt.Println("  auth <provider>            Sign in to gdrive or onedrive through the browser")
 		fmt.Println("  logout [provider|--all]    Remove local cloud credentials without touching saves")
+		fmt.Println("  exclude <appid>            Keep an owned/family-shared game on normal Steam Cloud")
 		fmt.Println("  sync [AppID|--all]         Sync selected or all cloud saves")
 		fmt.Println("  stats <on|off>             Toggle optional achievement/playtime cloud sync")
 		fmt.Println("  ready [-v|--verbose]       Print offline hook mode with a reason")

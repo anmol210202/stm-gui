@@ -388,6 +388,14 @@ stm cloud logout --all
 
 `logout` deletes the provider token, removes its `token_paths` entry, and clears `remote_provider` when it matches. It keeps `provider: "local"`, local save storage, and unrelated config fields. Google Drive tokens are revoked through Google's revocation endpoint; OneDrive has no equivalent local endpoint, so `stm` reports that consent must be removed manually if needed.
 
+CloudRedirect on Linux redirects every AppID in SLSsteam's `AdditionalApps`, without checking ownership. For an owned or family-shared game that should use normal Steam Cloud, remove its base AppID while preserving DLC entries and depot metadata:
+
+```bash
+stm cloud exclude 205100
+```
+
+Restart Steam afterward; CloudRedirect only drops removed apps on restart.
+
 For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
 
 ### Saves, achievements, and the release gates
@@ -469,7 +477,7 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm list` | List managed games |
 | `stm verify <appid>` | Hard install/save/achievement check |
 | `stm config get\|set\|unset ...` | Supported keys and provider priority |
-| `stm cloud status\|list\|auth\|logout\|sync\|stats\|ready` | Browser sign-in/out, save sync, optional stats toggle, offline hook mode |
+| `stm cloud status\|list\|auth\|logout\|exclude\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion, save sync, optional stats toggle, offline hook mode |
 | `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
 | `stm install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
 | `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |

@@ -84,6 +84,55 @@ func newTestPipe(t *testing.T) string {
 	return path
 }
 
+func TestExcludeFromCloudKeepsDLCsAndMetadata(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	mgr.AddAppID("AdditionalApps", 205100)
+	mgr.AddAppID("AdditionalApps", 205101)
+	mgr.AddAppID("AdditionalDepots", 205102)
+	mgr.SetMapEntry("DecryptionKeys", "205102", strings.Repeat("a", 64))
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := ExcludeFromCloud(205100, cfgPath)
+	if err != nil {
+		t.Fatalf("ExcludeFromCloud failed: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected app 205100 to be removed")
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := install.ParseSLSConfig(string(content))
+	apps := after.GetAppIDs("AdditionalApps")
+	if containsAppID(apps, 205100) {
+		t.Fatalf("base app still in AdditionalApps: %v", apps)
+	}
+	if !containsAppID(apps, 205101) {
+		t.Fatalf("DLC app was removed: %v", apps)
+	}
+	if !containsAppID(after.GetAppIDs("AdditionalDepots"), 205102) {
+		t.Fatal("depot entries should be preserved")
+	}
+	if key, ok := after.GetMapEntry("DecryptionKeys", "205102"); !ok || key == "" {
+		t.Fatal("depot key should be preserved")
+	}
+
+	changed, err = ExcludeFromCloud(205100, cfgPath)
+	if err != nil {
+		t.Fatalf("second ExcludeFromCloud failed: %v", err)
+	}
+	if changed {
+		t.Fatal("already excluded app should report no change")
+	}
+}
+
 func TestPerformHandoffAndRemove(t *testing.T) {
 	stubNativeInstallDeps(t)
 	disableDepotSources(t)

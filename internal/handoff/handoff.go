@@ -399,6 +399,32 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	}, nil
 }
 
+// ExcludeFromCloud removes an app from SLSsteam's AdditionalApps list without
+// removing its depots, keys, DLC entries, or managed library state. CloudRedirect
+// on Linux only redirects apps listed in AdditionalApps, so this keeps owned or
+// family-shared games on normal Steam Cloud.
+func ExcludeFromCloud(appID int, customPath ...string) (bool, error) {
+	if appID <= 0 {
+		return false, fmt.Errorf("invalid app ID: %d", appID)
+	}
+	cfgPath, err := ResolveConfigFile(customPath...)
+	if err != nil {
+		return false, err
+	}
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false, fmt.Errorf("failed reading config: %w", err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	if !mgr.RemoveAppID("AdditionalApps", appID) {
+		return false, nil
+	}
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		return false, fmt.Errorf("failed saving config: %w", err)
+	}
+	return true, nil
+}
+
 // RemoveApp removes an application from SLSsteam's AdditionalApps list.
 func RemoveApp(appID int, customPath ...string) error {
 	if appID <= 0 {
