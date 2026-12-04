@@ -502,6 +502,7 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 `cloud sync` details:
 
 * `cloud sync [AppID...] [--account ID]`;
+* `--all` syncs only apps still listed in SLSsteam `AdditionalApps`, so stale CloudRedirect remote folders for owned/family games are not re-synced;
 * `--all` and explicit AppIDs cannot be combined;
 * `--account` requires a non-empty value;
 * status/auth/scan calls time out after 8s, explicit sync/publish after 180s;

@@ -688,8 +688,9 @@ func runCloudSyncCommand(args []string) {
 	ui.Header("Cloud Saves Sync")
 	var results []*cloud.SyncResult
 	if syncAll {
-		results, err = cloud.SyncAllRemoteApps(accountID)
-	} else {
+		appIDs, err = handoff.ListUnlockedApps()
+	}
+	if err == nil {
 		for _, appID := range appIDs {
 			res, syncErr := cloud.SyncRemoteApp(appID, accountID)
 			if syncErr != nil {

@@ -8,6 +8,8 @@ Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed d
 
 `stm cloud exclude-owned` enumerates owned and family-shared AppIDs and removes them from `config.yaml` and `luaappids.yaml`. It uses the Steam Web API key plus public family profiles; pass `--token <steam_webapi_token>` (or set `STM_STEAM_WEBAPI_TOKEN`) to include private family members via the Steam Family API. The result is cached in `state.json`, and `stm add` uses that cache to avoid re-adding owned or family-shared games to `AdditionalApps`.
 
+`stm cloud sync --all` now syncs only apps still present in SLSsteam `AdditionalApps`. Stale CloudRedirect remote folders for owned or family-shared games are no longer re-synced by `--all`.
+
 `stm` now reads the installed Steam client build from `package/steam_client_*.manifest` and warns when it differs from the SLSsteam compatibility pin stored in `manifest.json` (`steam_client.compatible_version`). It reports the mismatch in `stm add`, `stm plan`, and `stm doctor`, but does not downgrade or block Steam updates.
 
 ## v3.7.0
