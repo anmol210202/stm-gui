@@ -370,6 +370,8 @@ func FetchLatestManifest() *Manifest {
 	base := embedded
 	if hasOverride {
 		base = override
+		enforceAceSLSComponent(base, embedded)
+		enforceCloudRedirectComponent(base, embedded)
 	}
 
 	applyEmbeddedVersion := func() {

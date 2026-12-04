@@ -386,3 +386,33 @@ func TestRedactSecrets(t *testing.T) {
 		t.Fatalf("expected redaction marker, got %q", got)
 	}
 }
+
+func TestFetchLatestManifestReplacesStaleOverrideComponent(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("STM_MANIFEST_URL", "")
+
+	overrideDir := filepath.Join(tempHome, ".config", "stm")
+	if err := os.MkdirAll(overrideDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	overrideJSON := `{"schema_version":"2.0","name":"override-manifest","updated_at":"2026-11-27","components":{"slsteam_64":{"version":"1","upstream":"AceSLS/SLSsteam"}}}`
+	if err := os.WriteFile(filepath.Join(overrideDir, "manifest.json"), []byte(overrideJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := FetchLatestManifest()
+	embedded, err := LoadEmbeddedManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m == nil || m.Name != "override-manifest" {
+		t.Fatalf("expected override manifest, got %+v", m)
+	}
+	if got, want := m.Components["slsteam_64"].Version, embedded.Components["slsteam_64"].Version; got != want {
+		t.Fatalf("stale override SLSsteam version = %q, want embedded %q", got, want)
+	}
+}
