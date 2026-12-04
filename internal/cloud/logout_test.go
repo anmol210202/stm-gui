@@ -120,3 +120,15 @@ func TestLogoutRejectsUnknownProvider(t *testing.T) {
 		t.Fatalf("expected unsupported provider error, got %v", err)
 	}
 }
+
+func TestLogoutRejectsUnsafeTokenPath(t *testing.T) {
+	root := setupLogoutEnv(t)
+	cfgPath := filepath.Join(root, "config.json")
+	cfg := `{"provider":"local","remote_provider":"gdrive","token_paths":{"gdrive":"../../outside.json"}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Logout("gdrive"); err == nil || !strings.Contains(err.Error(), "unsafe token path") {
+		t.Fatalf("expected unsafe path rejection, got %v", err)
+	}
+}

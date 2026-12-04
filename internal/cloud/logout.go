@@ -49,6 +49,13 @@ func LogoutWithDeps(provider string, deps LogoutDeps) (*LogoutResult, error) {
 
 	result := &LogoutResult{Provider: name}
 	tokenPath := ProviderTokenPath(cfg, name)
+	if tokenPath != "" {
+		confined, err := confineConfigPath(ResolveCloudRoot(), tokenPath)
+		if err != nil {
+			return nil, fmt.Errorf("refusing unsafe token path: %w", err)
+		}
+		tokenPath = confined
+	}
 	result.TokenPath = tokenPath
 
 	refreshToken := readRefreshToken(tokenPath)
