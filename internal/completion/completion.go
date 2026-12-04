@@ -59,7 +59,7 @@ _stm_completions() {
             return 0
             ;;
         cloud)
-            COMPREPLY=($(compgen -W "status list auth logout exclude sync stats ready help --all --account" -- "$cur"))
+            COMPREPLY=($(compgen -W "status list auth logout exclude exclude-owned sync stats ready help --all --account --token" -- "$cur"))
             return 0
             ;;
         completion)
@@ -157,7 +157,7 @@ _stm() {
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]'
                     ;;
                 cloud)
-                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
+                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
                     _arguments '--all[Sync all cloud saves]' '--account[Override CloudRedirect account ID]:account:'
                     ;;
                 completion)
@@ -256,7 +256,7 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token metadata_priority"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude sync stats ready help"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned sync stats ready help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
 complete -c stm -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"

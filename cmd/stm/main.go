@@ -549,6 +549,85 @@ func runCloudExcludeCommand(args []string) {
 	fmt.Println()
 }
 
+func runCloudExcludeOwnedCommand(args []string) {
+	webToken := strings.TrimSpace(os.Getenv("STM_STEAM_WEBAPI_TOKEN"))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--help" || arg == "-h":
+			fmt.Println("Usage: stm cloud exclude-owned [--token <steam_webapi_token>]")
+			fmt.Println("  Removes owned and family-shared AppIDs from AdditionalApps.")
+			fmt.Println("  A Store webapi_token is required to include private family profiles.")
+			return
+		case arg == "--token":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				ui.Fail("--token requires a value")
+				os.Exit(1)
+			}
+			i++
+			webToken = strings.TrimSpace(args[i])
+		case strings.HasPrefix(arg, "--token="):
+			webToken = strings.TrimSpace(strings.TrimPrefix(arg, "--token="))
+		default:
+			ui.Fail(fmt.Sprintf("Unknown exclude-owned flag: %s", arg))
+			os.Exit(1)
+		}
+	}
+
+	games := make(map[int]string)
+	accounts := []uint32(nil)
+	if apiKey := config.GetSteamAPIKey(); apiKey != "" {
+		owned, ids := steam.FamilyOwnedGames(apiKey)
+		accounts = ids
+		for appID, name := range owned {
+			games[appID] = name
+		}
+	}
+	if webToken != "" {
+		shared, err := steam.FamilySharedGames(webToken)
+		if err != nil {
+			ui.Fail(fmt.Sprintf("Steam Family lookup failed: %v", err))
+			os.Exit(1)
+		}
+		for appID, name := range shared {
+			games[appID] = name
+		}
+	}
+	if len(games) == 0 {
+		ui.Fail("No owned or family-shared games were returned.")
+		ui.Info("Set a Steam Web API key, or pass --token with a Store webapi_token for private family profiles.")
+		os.Exit(1)
+	}
+
+	appIDs := make([]int, 0, len(games))
+	for appID := range games {
+		appIDs = append(appIDs, appID)
+	}
+	sort.Ints(appIDs)
+
+	removed, err := handoff.ExcludeFromCloudMany(appIDs)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Owned-game exclusion failed: %v", err))
+		os.Exit(1)
+	}
+	if err := config.SetFamilyOwnedAppIDs(games); err != nil {
+		ui.Warn(fmt.Sprintf("Could not cache owned-game list: %v", err))
+	}
+
+	ui.Header("CloudRedirect Owned-Game Exclusion")
+	if len(accounts) > 0 {
+		ui.Row("Public Family Accounts", strconv.Itoa(len(accounts)))
+	}
+	ui.Row("Owned/Family Apps Cached", strconv.Itoa(len(games)))
+	ui.Row("Removed From AdditionalApps", strconv.Itoa(removed))
+	ui.Pass("Owned and family-shared AppIDs are excluded from CloudRedirect.")
+	if webToken == "" {
+		ui.Info("Private family profiles were not enumerated. Re-run with --token to include them.")
+	}
+	ui.Info("Restart Steam so CloudRedirect rebuilds its namespace.")
+	fmt.Println()
+}
+
 func parseCloudSyncArgs(args []string) (appIDs []int, accountID string, syncAll bool, wantHelp bool, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -719,6 +798,8 @@ func runCloudCommand(args []string) {
 		runCloudLogoutCommand(args[1:])
 	case "exclude", "exclude-app":
 		runCloudExcludeCommand(args[1:])
+	case "exclude-owned", "owned":
+		runCloudExcludeOwnedCommand(args[1:])
 	case "ready":
 		showCloudReady(args[1:]...)
 	case "scan":
@@ -726,12 +807,13 @@ func runCloudCommand(args []string) {
 	case "stats":
 		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|sync|stats|ready> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|exclude-owned|sync|stats|ready> [flags]")
 		fmt.Println("  status [--wait|--no-scan]  Show provider, auth state, CLI path and app count")
 		fmt.Println("  list [--wait|--no-scan]    List discovered cloud save entries")
 		fmt.Println("  auth <provider>            Sign in to gdrive or onedrive through the browser")
 		fmt.Println("  logout [provider|--all]    Remove local cloud credentials without touching saves")
 		fmt.Println("  exclude <appid>            Keep an owned/family-shared game on normal Steam Cloud")
+		fmt.Println("  exclude-owned [--token T]  Remove all owned/family-shared AppIDs automatically")
 		fmt.Println("  sync [AppID|--all]         Sync selected or all cloud saves")
 		fmt.Println("  stats <on|off>             Toggle optional achievement/playtime cloud sync")
 		fmt.Println("  ready [-v|--verbose]       Print offline hook mode with a reason")
@@ -2042,7 +2124,16 @@ func runAddCommand(args []string) {
 	}
 
 	opts.MetadataPriority = metadataPriority
+	if owned := config.FamilyOwnedAppIDs(); len(owned) > 0 {
+		opts.OwnedAppIDs = make(map[int]bool)
+		for id := range owned {
+			opts.OwnedAppIDs[id] = true
+		}
+	}
 	ui.Header(fmt.Sprintf("Adding %s (%d)", appName, appID))
+	if opts.OwnedAppIDs[appID] {
+		ui.Info("This game is owned or family-shared; it will not be added to SLSsteam AdditionalApps.")
+	}
 	if len(dlcs) > 0 {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
 	}

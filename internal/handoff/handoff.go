@@ -106,6 +106,7 @@ type HandoffOptions struct {
 	PreserveUnlistedDLCs   bool
 	IgnoreMetadataBudget   bool
 	MetadataPriority       string
+	OwnedAppIDs            map[int]bool
 }
 
 // HandoffResult contains the outcome of the handoff operation.
@@ -246,11 +247,13 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 
 	dlcSources := mergeDLCSources(&opts, mgr, storeDLCIDs, luaDLCIDs)
 
-	mgr.AddAppID("AdditionalApps", opts.AppID)
+	if !opts.OwnedAppIDs[opts.AppID] {
+		mgr.AddAppID("AdditionalApps", opts.AppID)
+	}
 
 	dlcsAdded := 0
 	for _, dlcID := range opts.DLCAppIDs {
-		if dlcID > 0 && dlcID != opts.AppID && mgr.AddAppID("AdditionalApps", dlcID) {
+		if dlcID > 0 && dlcID != opts.AppID && !opts.OwnedAppIDs[dlcID] && mgr.AddAppID("AdditionalApps", dlcID) {
 			dlcsAdded++
 		}
 	}

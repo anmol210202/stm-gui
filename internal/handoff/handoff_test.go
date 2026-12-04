@@ -1453,6 +1453,44 @@ func TestPerformHandoffLuaToolsPriorityFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestPerformHandoffSkipsOwnedAdditionalApps(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "")
+	t.Setenv("LUATOOLS_TOKEN", "")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:       620,
+		AppName:     "Test",
+		DLCAppIDs:   []int{621, 622},
+		OwnedAppIDs: map[int]bool{620: true, 621: true},
+		ConfigPath:  cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if len(res.DLCAppIDs) != 2 {
+		t.Fatalf("unexpected DLC result: %v", res.DLCAppIDs)
+	}
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	apps := mgr.GetAppIDs("AdditionalApps")
+	if containsAppID(apps, 620) || containsAppID(apps, 621) {
+		t.Fatalf("owned AppIDs were injected into AdditionalApps: %v", apps)
+	}
+	if !containsAppID(apps, 622) {
+		t.Fatalf("unowned DLC was not injected: %v", apps)
+	}
+}
+
 func TestPerformHandoffReportsMissingSelectedDepots(t *testing.T) {
 	stubNativeInstallDeps(t)
 

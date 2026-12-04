@@ -58,17 +58,18 @@ type Manifest struct {
 }
 
 type State struct {
-	ActiveArch           string `json:"active_arch"`
-	InstalledAt          string `json:"installed_at"`
-	LastBackup           string `json:"last_backup"`
-	SteamAPIKey          string `json:"steam_api_key,omitempty"`
-	HubcapAPIKey         string `json:"hubcap_api_key,omitempty"`
-	LuaToolsToken        string `json:"luatools_token,omitempty"`
-	LuaToolsRefreshToken string `json:"luatools_refresh_token,omitempty"`
-	LuaToolsExpiresAt    int64  `json:"luatools_expires_at,omitempty"`
-	MetadataPriority     string `json:"metadata_priority,omitempty"`
-	LastMetadataPriority string `json:"last_metadata_priority,omitempty"`
-	LastMetadataFallback string `json:"last_metadata_fallback,omitempty"`
+	ActiveArch           string         `json:"active_arch"`
+	InstalledAt          string         `json:"installed_at"`
+	LastBackup           string         `json:"last_backup"`
+	SteamAPIKey          string         `json:"steam_api_key,omitempty"`
+	HubcapAPIKey         string         `json:"hubcap_api_key,omitempty"`
+	LuaToolsToken        string         `json:"luatools_token,omitempty"`
+	LuaToolsRefreshToken string         `json:"luatools_refresh_token,omitempty"`
+	LuaToolsExpiresAt    int64          `json:"luatools_expires_at,omitempty"`
+	MetadataPriority     string         `json:"metadata_priority,omitempty"`
+	LastMetadataPriority string         `json:"last_metadata_priority,omitempty"`
+	LastMetadataFallback string         `json:"last_metadata_fallback,omitempty"`
+	FamilyOwnedApps      map[int]string `json:"family_owned_apps,omitempty"`
 }
 
 // GetSteamAPIKey resolves the Steam Web API key from environment, state.json,
@@ -231,6 +232,27 @@ func RecordMetadataResolution(priority, fallback string) {
 	state.LastMetadataPriority = NormalizeMetadataPriority(priority)
 	state.LastMetadataFallback = strings.TrimSpace(fallback)
 	_ = SaveState(state)
+}
+
+// FamilyOwnedAppIDs returns the cached AppIDs owned by the account or its Steam
+// Family members. The cache is refreshed by 'stm cloud exclude-owned'.
+func FamilyOwnedAppIDs() map[int]string {
+	state, err := LoadState()
+	if err != nil || state.FamilyOwnedApps == nil {
+		return nil
+	}
+	return state.FamilyOwnedApps
+}
+
+// SetFamilyOwnedAppIDs persists the ownership cache used to keep owned and
+// family-shared games out of SLSsteam's AdditionalApps list.
+func SetFamilyOwnedAppIDs(apps map[int]string) error {
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.FamilyOwnedApps = apps
+	return SaveState(state)
 }
 
 func LoadEmbeddedManifest() (*Manifest, error) {

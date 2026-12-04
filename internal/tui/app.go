@@ -1239,12 +1239,17 @@ func verifyAppCmd(appID int, name string, dlcIDs []int) tea.Cmd {
 func repairAppCmd(appID int, name string, dlcIDs []int, ignoreBudget bool, metadataPriority string) tea.Cmd {
 	return func() tea.Msg {
 		cloudErr := install.EnsureCloudRedirectConfig()
+		ownedApps := make(map[int]bool)
+		for id := range config.FamilyOwnedAppIDs() {
+			ownedApps[id] = true
+		}
 		res, err := handoff.PerformHandoff(handoff.HandoffOptions{
 			AppID:                appID,
 			AppName:              name,
 			DLCAppIDs:            dlcIDs,
 			IgnoreMetadataBudget: ignoreBudget,
 			MetadataPriority:     metadataPriority,
+			OwnedAppIDs:          ownedApps,
 		})
 		if err == nil && cloudErr != nil {
 			err = cloudErr
@@ -1390,6 +1395,11 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map
 		}
 	}
 
+	ownedApps := make(map[int]bool)
+	for id := range config.FamilyOwnedAppIDs() {
+		ownedApps[id] = true
+	}
+
 	if install {
 		report := preflight.Evaluate(preflight.Options{
 			AppID:            info.AppID,
@@ -1425,6 +1435,7 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map
 			AutoInstall:            install,
 			IgnoreMetadataBudget:   ignoreBudget,
 			MetadataPriority:       metadataPriority,
+			OwnedAppIDs:            ownedApps,
 		})
 		return handoffDoneMsg{res: res, err: err}
 	}

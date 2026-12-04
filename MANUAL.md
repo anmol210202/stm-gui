@@ -396,6 +396,15 @@ CloudRedirect 2.6.6 on Linux redirects every AppID in SLSsteam's `AdditionalApps
 stm cloud exclude 205100
 ```
 
+To process every detected owned or family-shared game at once:
+
+```bash
+stm cloud exclude-owned
+stm cloud exclude-owned --token <steam_webapi_token>
+```
+
+The first form uses the Steam Web API key and checks public family profiles. The token form uses `IFamilyGroupsService/GetSharedLibraryApps` and includes private family members. `STM_STEAM_WEBAPI_TOKEN` can provide the token without putting it in shell history. The detected AppIDs are cached, and `stm add` uses that cache to avoid putting owned or family-shared games back into `AdditionalApps`.
+
 Restart Steam afterward; CloudRedirect only drops removed apps on restart.
 
 For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
@@ -479,7 +488,7 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm list` | List managed games |
 | `stm verify <appid>` | Hard install/save/achievement check |
 | `stm config get\|set\|unset ...` | Supported keys and provider priority |
-| `stm cloud status\|list\|auth\|logout\|exclude\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion, save sync, optional stats toggle, offline hook mode |
+| `stm cloud status\|list\|auth\|logout\|exclude\|exclude-owned\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion, save sync, optional stats toggle, offline hook mode |
 | `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
 | `stm install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
 | `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
@@ -536,6 +545,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STEAM_DIR` | Explicit Steam directory; otherwise several standard locations are probed |
 | `STEAMCMD_PATH` | Use an existing SteamCMD binary instead of the managed portable copy |
 | `STEAM_API_KEY` | Override stored Steam Web API key |
+| `STM_STEAM_WEBAPI_TOKEN` | Store `webapi_token` for complete Steam Family ownership detection |
 | `HUBCAP_API_KEY` | Override stored Hubcap key |
 | `LUATOOLS_TOKEN` | Raw lua.tools token; takes priority over stored session |
 | `STM_METADATA_PRIORITY` | Preferred metadata provider: `hubcap` or `luatools` |
