@@ -2,7 +2,7 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch.
 
-## Unreleased
+## v3.7.1
 
 Updated the bundled SLSsteam component to `20261202213223` (`SLSsteam-x86_64-Any-release.7z`). The release fixes outgoing packet stalls, improves CDKey injection, changes the encrypted ticket format to the `steam_api`-compatible one, and stops `SafeMode`/`WarnHashMissmatch` from hanging when there is no internet.
 
