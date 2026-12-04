@@ -190,7 +190,7 @@ func TestRunDoctorHealthyAceSLSSetup(t *testing.T) {
 	}
 }
 
-func TestRunDoctorSkipsAchievementOutputWithoutAPIKey(t *testing.T) {
+func TestRunDoctorDefersAchievementSchemasWithoutAPIKey(t *testing.T) {
 	setupHealthyAceSLSEnv(t)
 	withSteamNotRunning(t)
 	t.Setenv("STEAM_API_KEY", "")
@@ -200,10 +200,11 @@ func TestRunDoctorSkipsAchievementOutputWithoutAPIKey(t *testing.T) {
 	if issues != 0 {
 		t.Errorf("expected 0 issues, got %d", issues)
 	}
-	for _, unwanted := range []string{"Achievement Schemas", "achievement and playtime sync is enabled"} {
-		if strings.Contains(out, unwanted) {
-			t.Errorf("doctor should omit %q without an API key:\n%s", unwanted, out)
-		}
+	if strings.Contains(out, "achievement and playtime sync is enabled") {
+		t.Errorf("doctor should omit cloud stats warning:\n%s", out)
+	}
+	if !strings.Contains(out, "SLSsteam launch-time fetch") {
+		t.Errorf("expected SLSsteam achievement fetch status:\n%s", out)
 	}
 }
 

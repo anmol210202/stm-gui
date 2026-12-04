@@ -1388,6 +1388,32 @@ func TestPerformHandoffLuaToolsPriorityFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestPerformHandoffReportsMissingSelectedDepots(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "")
+	t.Setenv("LUATOOLS_TOKEN", "")
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{621: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if len(res.MissingDepots) != 1 || res.MissingDepots[0] != 621 {
+		t.Fatalf("expected depot 621 to be reported missing, got %v", res.MissingDepots)
+	}
+}
+
 func TestInstallStatus(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)

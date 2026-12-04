@@ -36,6 +36,7 @@ What `stm` does itself:
 * talks to Steam Store, Hubcap, and lua.tools for metadata;
 * locks game versions from static `.lua` files without executing Lua;
 * checks that saves and achievements are genuinely ready before calling an install complete;
+* relies on SLSsteam for achievement schemas by default, with the Steam Web API key as an optional offline pre-seed;
 * optionally drives CloudRedirect and SLS-AH achievement schemas.
 
 CloudRedirect, SLS-AH, Hubcap, and Store search are add-ons. They are useful, but they are not part of the AceSLS hook and the core hook does not depend on them.
@@ -109,6 +110,8 @@ What these do, in order:
 4. `post` refreshes the managed Steam shortcuts after Steam has finished downloading.
 
 One important rule: `stm add --install` does not claim success for a zero-depot install or for a command that was merely queued. It waits for Steam to acknowledge the native install command, then checks the gates. If the download is still running when you want to refresh shortcuts, run `stm post <appid>` later.
+
+Before staging, `stm` checks the setup. If no Hubcap key or lua.tools session is configured, it prints the exact commands to add one. Without them, a plain `stm add` still unlocks the game in the library, but it cannot stage depot keys or manifests for a native download. `stm add --install` refuses to send a doomed install command until the blocking prerequisites are fixed.
 
 ### Words you will see
 
@@ -203,7 +206,7 @@ Use this when a Lua file lists multiple base or DLC depot variants. Deselecting 
 
 | Key | Action |
 | :--- | :--- |
-| `w` | Steam Web API key, exactly 32 hex characters; saving it also triggers schema generation |
+| `w` | Optional Steam Web API key, exactly 32 hex characters; saving it also pre-generates schema files |
 | `h` | Hubcap key |
 | `l` | one-click Discord browser login for lua.tools |
 | `c` | six-character Discord `/login` code |
@@ -243,6 +246,9 @@ Flags:
 | `--appid ID` | Override or confirm the AppID parsed from a Lua filename |
 | `--name NAME` | Override the display name |
 | `--provider NAME` | One-shot metadata priority: `hubcap` (default) or `luatools` |
+| `--library-only` | Unlock in Steam without sending a native install |
+| `--allow-incomplete` | Continue `--install` despite blocking setup issues (expert override) |
+| `--strict` | Fail on any setup warning or blocker before staging |
 
 Without `--install`, the game is unlocked in the Steam library and you click Install yourself. With `--install`, `stm` waits for Steam to accept and start the native install, then checks saves and achievements. A queued-only install is not success.
 
@@ -309,7 +315,7 @@ stm config unset metadata_priority
 
 ### Config, keys, and where things live
 
-`config get` shows all three managed secrets, masked. There is no `config get <key>` yet.
+`config get` shows managed secrets, masked, plus provider readiness and priority. There is no `config get <key>` yet.
 
 ```
 stm config get
@@ -323,7 +329,7 @@ stm config set metadata_priority luatools
 | Canonical key | Aliases | Notes |
 | :--- | :--- | :--- |
 | `hubcap_key` | `hubcap`, `hubcap_api_key` | Env override: `HUBCAP_API_KEY` |
-| `steam_api_key` | `steam_key`, `steam` | Env override: `STEAM_API_KEY`; also read from `$XDG_CONFIG_HOME/SLSsteam/.env` |
+| `steam_api_key` | `steam_key`, `steam` | Optional offline achievement pre-seed; env override: `STEAM_API_KEY`; also read from `$XDG_CONFIG_HOME/SLSsteam/.env` |
 | `luatools_token` | `luatools`, `lua_tools_token` | Advanced raw-token fallback; no auto-refresh |
 | `metadata_priority` | `metadata`, `priority` | `hubcap` (default) or `luatools`; env override: `STM_METADATA_PRIORITY` |
 
@@ -372,6 +378,16 @@ stm cloud status
 
 `status` and `list` render local/auth state and the last cached remote scan immediately, then refresh the remote list in the background. Use `--wait` to block for a fresh scan or `--no-scan` to stay on the cache. `stm cloud ready -v` or `stm cloud ready --verbose` prints the hook mode with a plain-language reason. The remote scan timeout defaults to 60 seconds and can be changed with `STM_CLOUD_SCAN_TIMEOUT`.
 
+Remove local credentials with:
+
+```bash
+stm cloud logout            # uses the configured remote_provider
+stm cloud logout gdrive
+stm cloud logout --all
+```
+
+`logout` deletes the provider token, removes its `token_paths` entry, and clears `remote_provider` when it matches. It keeps `provider: "local"`, local save storage, and unrelated config fields. Google Drive tokens are revoked through Google's revocation endpoint; OneDrive has no equivalent local endpoint, so `stm` reports that consent must be removed manually if needed.
+
 For `folder`, `r2`, and `s3` there is no browser login. Those providers use the credentials and paths in CloudRedirect's own config instead.
 
 ### Saves, achievements, and the release gates
@@ -389,18 +405,19 @@ CloudRedirect's native provider is kept at `local`; saves are served from `$XDG_
 
 Steam being fully stopped is a warning, not a failure. Post-exit uploads are queued to `$XDG_DATA_HOME/stm/cloud-sync-queue.json` and drained by a bounded background worker, so a slow provider no longer holds Steam open.
 
-**Achievements**: system-wide `stm doctor` reports schema status only when a Steam Web API key is configured, and stays quiet without one. Per-app `verify`, `add --install`, and `doctor --fix <appid>` still check schema and stats-stub files for the target app and ask for a key when generation is needed. Apps with no achievements are skipped as warnings rather than failures.
+**Achievements**: SLSsteam fetches achievement schemas at game launch when `MaxSchemaTries` is greater than `0`, which is the default. This does not use a Steam Web API key. A key remains optional: it lets `stm` pre-generate local `UserGameStatsSchema_*.bin` and stats stubs for offline use or for games SLSsteam cannot resolve.
+
+If `MaxSchemaTries` is `0` and no Web API key is configured, per-app achievement checks still fail because there is no schema source. Apps with no achievements are skipped as warnings. `stm doctor` reports the effective mode instead of treating every missing local schema as an emergency.
 
 Where the gates are enforced:
 
 | Command | Behavior |
 | :--- | :--- |
-| `stm add --install` | Hard failure if gates fail; no success claim |
-| `stm verify <appid>` | Exits 1 if install, saves, or achievements fail |
+| `stm add --install` | Hard failure if install, save, or achievement source gates fail |
+| `stm verify <appid>` | Exits 1 if install, saves, or achievement source gates fail |
 | `stm doctor --fix <appid>` | Exits 1 while any app issue remains |
-| `stm doctor` | Save issues are hard; achievement output appears only when an API key is configured |
-
-That last row is deliberate. `doctor` checks the whole system, so with a key it tells you about missing schemas without treating every unmanaged app as an emergency. Without a key, it omits achievement output entirely. The per-app commands are stricter.
+| `stm doctor` | Save issues are hard; achievement mode is reported as info or warning |
+| `stm cheevo` | Optional offline pre-seed; still requires a Web API key |
 
 ### Caches and refresh behavior
 
@@ -451,8 +468,8 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm remove <appid>` | Remove from managed config |
 | `stm list` | List managed games |
 | `stm verify <appid>` | Hard install/save/achievement check |
-| `stm config get\|set\|unset ...` | Three supported keys only |
-| `stm cloud status\|list\|auth\|sync\|stats\|ready` | Browser sign-in, save sync, optional stats toggle, offline hook mode |
+| `stm config get\|set\|unset ...` | Supported keys and provider priority |
+| `stm cloud status\|list\|auth\|logout\|sync\|stats\|ready` | Browser sign-in/out, save sync, optional stats toggle, offline hook mode |
 | `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
 | `stm install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
 | `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
@@ -547,7 +564,10 @@ Steam did not accept the install command. Check that the API pipe exists, that S
 Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud ready`. The hook must be present and 64-bit; SLS config must have `DisableCloud: no`. The managed `local-first` mode serves saves from disk immediately and uploads queued saves in the background; sign in with `stm cloud auth <provider>` when you want those uploads to reach that provider.
 
 **"Achievement schema or stats files are missing"**
-Set a Steam Web API key with `stm config set steam_api_key <key>` or TUI Settings `w`, then `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings. With no key configured, `stm doctor` intentionally skips achievement checks.
+First check `MaxSchemaTries` in `$XDG_CONFIG_HOME/SLSsteam/config.yaml`. When it is greater than `0`, SLSsteam fetches schemas at game launch and no Web API key is needed. If it is `0`, either enable it or set a key with `stm config set steam_api_key <key>` and run `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings.
+
+**"No metadata provider is configured"**
+Set a Hubcap key with `stm config set hubcap_key <key>`, or log in to lua.tools from TUI Settings `[l]`. Without either, `stm add` can still unlock the game in the library, but it cannot stage depot keys or manifests for a native download. Importing a Lua or zip source with depot keys also works.
 
 **"Unable to inspect archive"**
 No `7z`-compatible extractor is available. Install `7z`, `7za`, or `7zz` and make sure it is on `PATH`.
@@ -587,7 +607,7 @@ Only depots with an active pin are frozen. Unpinned DLC depots are allowed to up
 AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm add`, TUI installs, and `stm doctor --fix <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm doctor --fix <parent-appid>` for the game, then fully restart Steam.
 
 **Why is `doctor` calmer about achievements than `verify`?**
-Without a Steam Web API key, `doctor` omits achievement output because achievements were not opted into. With a key, it treats missing schemas as informational. `verify` checks one app and is strict when achievements are used.
+`doctor` reports the effective achievement mode. SLSsteam schema fetching is informational because SLSsteam resolves schemas at launch. `verify` checks one app and is strict only when there is no schema source at all: `MaxSchemaTries: 0` and no Web API key.
 
 **Is there a release page?**
 Releases are published through the `binaries` and `components` branches plus tags. There is no GitLab release page to scrape.

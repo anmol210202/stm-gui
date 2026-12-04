@@ -59,7 +59,7 @@ _stm_completions() {
             return 0
             ;;
         cloud)
-            COMPREPLY=($(compgen -W "status list auth sync stats ready help --all --account" -- "$cur"))
+            COMPREPLY=($(compgen -W "status list auth logout sync stats ready help --all --account" -- "$cur"))
             return 0
             ;;
         completion)
@@ -87,7 +87,7 @@ _stm_completions() {
             return 0
             ;;
         add)
-            COMPREPLY=($(compgen -W "--install -i --post --lock --no-lock --appid --name --provider" -- "$cur"))
+            COMPREPLY=($(compgen -W "--install -i --post --lock --no-lock --appid --name --provider --library-only --allow-incomplete --strict" -- "$cur"))
             return 0
             ;;
         cheevo)
@@ -157,7 +157,7 @@ _stm() {
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]'
                     ;;
                 cloud)
-                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
+                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
                     _arguments '--all[Sync all cloud saves]' '--account[Override CloudRedirect account ID]:account:'
                     ;;
                 completion)
@@ -198,6 +198,9 @@ _stm() {
                         '--lock[Honor imported setManifestid pins]' \
                         '--no-lock[Ignore imported setManifestid pins]' \
                         '--provider[Preferred metadata provider]:provider:(hubcap luatools)' \
+                        '--library-only[Unlock in Steam without staging a download]' \
+                        '--allow-incomplete[Continue despite blocking setup issues]' \
+                        '--strict[Fail on setup warnings or blockers]' \
                         '--appid[Override imported AppID]:appid:' \
                         '--name[Override game name]:name:'
                     ;;
@@ -253,7 +256,7 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token metadata_priority"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth sync stats ready help"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout sync stats ready help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
 complete -c stm -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
@@ -273,6 +276,9 @@ complete -c stm -n "__fish_seen_subcommand_from add" -l no-lock -d "Ignore impor
 complete -c stm -n "__fish_seen_subcommand_from add" -l appid -r -d "Override imported AppID"
 complete -c stm -n "__fish_seen_subcommand_from add" -l name -r -d "Override game name"
 complete -c stm -n "__fish_seen_subcommand_from add" -l provider -r -a "hubcap luatools" -d "Preferred metadata provider"
+complete -c stm -n "__fish_seen_subcommand_from add" -l library-only -d "Unlock in Steam without staging a download"
+complete -c stm -n "__fish_seen_subcommand_from add" -l allow-incomplete -d "Continue despite blocking setup issues"
+complete -c stm -n "__fish_seen_subcommand_from add" -l strict -d "Fail on setup warnings or blockers"
 complete -c stm -n "__fish_seen_subcommand_from cheevo" -a "set-key key"
 complete -c stm -n "__fish_seen_subcommand_from cheevo" -l key -r -d "Steam Web API key"
 complete -c stm -n "__fish_seen_subcommand_from cheevo" -l api-key -r -d "Steam Web API key"

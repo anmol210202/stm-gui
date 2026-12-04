@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"stm/internal/appstate"
@@ -49,7 +50,30 @@ var (
 	getSteamAPIKey       = config.GetSteamAPIKey
 	findInstalledAppIDs  = cheevo.FindInstalledAppIDs
 	loadAchievementSkips = loadPersistedAchievementSkips
+	schemaFetchEnabled   = SLSsteamSchemaFetchEnabled
 )
+
+// SLSsteamSchemaFetchEnabled reports whether SLSsteam is configured to fetch
+// achievement schemas at game launch. A missing MaxSchemaTries is treated as
+// enabled because upstream defaults to 10.
+func SLSsteamSchemaFetchEnabled() bool {
+	for _, path := range install.GetSLSsteamConfigPaths() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		value, ok := install.ParseSLSConfig(string(data)).GetScalar("MaxSchemaTries")
+		if !ok {
+			return true
+		}
+		tries, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return true
+		}
+		return tries > 0
+	}
+	return true
+}
 
 func loadPersistedAchievementSkips(appID int) map[int]string {
 	record, ok, err := appstate.Get(appID)
@@ -179,6 +203,8 @@ func CheckAchievementsWithSkips(appID int, dlcIDs []int, skipped map[int]string)
 
 	statsDir := filepath.Join(sdir, "appcache", "stats")
 	apiKeyMissing := getSteamAPIKey() == ""
+	fetchEnabled := schemaFetchEnabled()
+	var deferredSchemas []int
 
 	for _, id := range status.CheckedAppIDs {
 		schemaPath := filepath.Join(statsDir, fmt.Sprintf("UserGameStatsSchema_%d.bin", id))
@@ -186,6 +212,10 @@ func CheckAchievementsWithSkips(appID int, dlcIDs []int, skipped map[int]string)
 		if err != nil || fi.IsDir() || fi.Size() == 0 {
 			if reason, ok := status.Skipped[id]; ok {
 				status.addWarning(fmt.Sprintf("app %d skipped: %s", id, reason))
+				continue
+			}
+			if fetchEnabled {
+				deferredSchemas = append(deferredSchemas, id)
 				continue
 			}
 			status.addIssue(fmt.Sprintf("achievement schema missing for app %d", id))
@@ -205,6 +235,9 @@ func CheckAchievementsWithSkips(appID int, dlcIDs []int, skipped map[int]string)
 			}
 		}
 	}
+	if len(deferredSchemas) > 0 {
+		status.addWarning(fmt.Sprintf("achievement schemas for app(s) %v will be fetched by SLSsteam on first launch", deferredSchemas))
+	}
 
 	status.Ready = len(status.Issues) == 0
 	return status
@@ -221,6 +254,11 @@ func EnsureAchievements(appID int, dlcIDs []int) AchievementStatus {
 
 	apiKey := getSteamAPIKey()
 	if apiKey == "" {
+		if schemaFetchEnabled() {
+			status.addWarning("achievement schemas will be fetched by SLSsteam at game launch")
+			status.Ready = len(status.Issues) == 0
+			return status
+		}
 		status.addIssue("Steam Web API key is required to generate achievement schemas")
 		status.Ready = false
 		return status

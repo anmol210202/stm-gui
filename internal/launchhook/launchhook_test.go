@@ -147,6 +147,14 @@ func TestCheckAndNotifyVersion(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("STEAM_API_KEY", "")
 
+	cfgDir := filepath.Join(tempHome, ".config/SLSsteam")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("MaxSchemaTries: 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	recorder := withNotificationRecorder(t)
 
 	CheckAndNotifyVersion("1.4.1", &config.Manifest{LatestSTMVersion: "v2.0.0"})

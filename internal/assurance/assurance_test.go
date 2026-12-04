@@ -30,6 +30,7 @@ func stubAssurance(t *testing.T) {
 	origAPIKey := getSteamAPIKey
 	origFindInstalled := findInstalledAppIDs
 	origLoadSkips := loadAchievementSkips
+	origSchemaFetch := schemaFetchEnabled
 
 	t.Cleanup(func() {
 		getCloudStatus = origCloudStatus
@@ -45,7 +46,10 @@ func stubAssurance(t *testing.T) {
 		getSteamAPIKey = origAPIKey
 		findInstalledAppIDs = origFindInstalled
 		loadAchievementSkips = origLoadSkips
+		schemaFetchEnabled = origSchemaFetch
 	})
+
+	schemaFetchEnabled = func() bool { return false }
 }
 
 func TestCheckSavesReady(t *testing.T) {
@@ -234,12 +238,13 @@ func TestEnsureAchievementsGeneratesMissingSchemas(t *testing.T) {
 	}
 }
 
-func TestEnsureAchievementsRequiresAPIKey(t *testing.T) {
+func TestEnsureAchievementsRequiresAPIKeyWhenSchemaFetchDisabled(t *testing.T) {
 	stubAssurance(t)
 	steamDir := t.TempDir()
 	findSteamDir = func() (string, error) { return steamDir, nil }
 	findSteamAccountIDs = func(string) ([]uint32, error) { return []uint32{0}, nil }
 	getSteamAPIKey = func() string { return "" }
+	schemaFetchEnabled = func() bool { return false }
 
 	status := EnsureAchievements(620, nil)
 	if status.Ready {
@@ -248,6 +253,52 @@ func TestEnsureAchievementsRequiresAPIKey(t *testing.T) {
 	joined := strings.Join(status.Issues, "\n")
 	if !strings.Contains(joined, "Steam Web API key") {
 		t.Fatalf("expected API key issue, got: %s", joined)
+	}
+}
+
+func TestEnsureAchievementsDefersToSLSsteamSchemaFetch(t *testing.T) {
+	stubAssurance(t)
+	steamDir := t.TempDir()
+	findSteamDir = func() (string, error) { return steamDir, nil }
+	findSteamAccountIDs = func(string) ([]uint32, error) { return []uint32{0}, nil }
+	getSteamAPIKey = func() string { return "" }
+	schemaFetchEnabled = func() bool { return true }
+
+	status := EnsureAchievements(620, nil)
+	if !status.Ready {
+		t.Fatalf("expected achievements to be deferred, got issues: %v", status.Issues)
+	}
+	joined := strings.Join(status.Warnings, "\n")
+	if !strings.Contains(joined, "SLSsteam") {
+		t.Fatalf("expected SLSsteam warning, got: %s", joined)
+	}
+}
+
+func TestSLSsteamSchemaFetchEnabledReadsConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	cfgDir := filepath.Join(home, ".config/SLSsteam")
+	if err := os.MkdirAll(cfgDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.yaml")
+
+	if !SLSsteamSchemaFetchEnabled() {
+		t.Fatal("missing config should default to enabled")
+	}
+	if err := os.WriteFile(cfgPath, []byte("MaxSchemaTries: 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if SLSsteamSchemaFetchEnabled() {
+		t.Fatal("MaxSchemaTries: 0 should disable schema fetch")
+	}
+	if err := os.WriteFile(cfgPath, []byte("MaxSchemaTries: 10\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !SLSsteamSchemaFetchEnabled() {
+		t.Fatal("MaxSchemaTries: 10 should enable schema fetch")
 	}
 }
 

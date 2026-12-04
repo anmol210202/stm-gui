@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"stm/internal/assurance"
 	"stm/internal/cheevo"
 	"stm/internal/cloud"
 	"stm/internal/cloudready"
@@ -133,9 +134,9 @@ func CheckAndNotifyVersion(currentVersion string, customManifest ...*config.Mani
 			5)
 	}
 
-	if config.GetSteamAPIKey() == "" {
+	if config.GetSteamAPIKey() == "" && !assurance.SLSsteamSchemaFetchEnabled() {
 		SendNotification("Steam Tool Manager",
-			"Automatic achievements active!\nRun 'stm cheevo set-key <KEY>' to enable schema sync.",
+			"Automatic achievements are inactive.\nEnable MaxSchemaTries or run 'stm cheevo set-key <KEY>'.",
 			6)
 	}
 }

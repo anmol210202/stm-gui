@@ -30,6 +30,7 @@ import (
 	"stm/internal/install"
 	"stm/internal/metadata"
 	"stm/internal/postinstall"
+	"stm/internal/preflight"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 )
@@ -103,6 +104,8 @@ type model struct {
 	selectedDLCs        map[int]bool
 	selectedDepots      map[int]bool
 	depotCatalog        []metadata.AppDepot
+	depotKeyReady       map[int]bool
+	depotManifestReady  map[int]bool
 	depotCatalogPending bool
 	detailsDLCIdx       int
 	depotCursor         int
@@ -132,6 +135,8 @@ type model struct {
 	ignoreMetadataBudget     bool
 	metadataPriority         string
 	lastMetadataFallback     string
+	hubcapBudget             int
+	luaToolsBudget           int
 }
 
 // Msg types
@@ -244,9 +249,48 @@ func configuredDepotBlacklist() map[int]bool {
 	return blacklist
 }
 
+func configuredDepotReadiness() (map[int]bool, map[int]bool) {
+	keys := make(map[int]bool)
+	manifests := make(map[int]bool)
+	if ks, err := metadata.LoadKeyStore(); err == nil && ks != nil {
+		for id, key := range ks.DepotKeys {
+			if depotID, err := strconv.Atoi(id); err == nil && depotID > 0 && key != "" {
+				keys[depotID] = true
+			}
+		}
+		for id, manifest := range ks.ManifestIDs {
+			if depotID, err := strconv.Atoi(id); err == nil && depotID > 0 && manifest != "" {
+				manifests[depotID] = true
+			}
+		}
+	}
+	for _, path := range install.GetSLSsteamConfigPaths() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		mgr := install.ParseSLSConfig(string(data))
+		for id, key := range mgr.GetMapEntries("DecryptionKeys") {
+			depotID, err := strconv.Atoi(id)
+			if err == nil && depotID > 0 && key != "" {
+				keys[depotID] = true
+			}
+		}
+		for id, manifest := range mgr.GetMapEntries("ManifestIds") {
+			depotID, err := strconv.Atoi(id)
+			if err == nil && depotID > 0 && manifest != "" {
+				manifests[depotID] = true
+			}
+		}
+		break
+	}
+	return keys, manifests
+}
+
 func (m *model) applyDepotCatalog(catalog []metadata.AppDepot) {
 	m.depotCatalog = catalog
 	m.depotCatalogPending = false
+	m.depotKeyReady, m.depotManifestReady = configuredDepotReadiness()
 	m.selectedDepots = make(map[int]bool, len(catalog))
 	if m.selectedDLCs == nil {
 		m.selectedDLCs = make(map[int]bool)
@@ -336,6 +380,9 @@ func initialModel() model {
 	if state, err := config.LoadState(); err == nil {
 		m.lastMetadataFallback = state.LastMetadataFallback
 	}
+	budget := metadata.RefreshBudgetCounts()
+	m.hubcapBudget = budget["hubcap"]
+	m.luaToolsBudget = budget["luatools"]
 	m.syncViewports()
 	return m
 }
@@ -596,6 +643,20 @@ func (m model) depotLabel(depot metadata.AppDepot) string {
 		label += "  [" + strings.Join(depot.OSList, ",") + "]"
 	}
 	return label
+}
+
+func (m model) depotReadiness(depot metadata.AppDepot) string {
+	if depot.Shared || depot.Blacklisted {
+		return ""
+	}
+	var missing []string
+	if m.depotKeyReady != nil && !m.depotKeyReady[depot.ID] {
+		missing = append(missing, "no key")
+	}
+	if m.depotManifestReady != nil && !m.depotManifestReady[depot.ID] {
+		missing = append(missing, "no manifest")
+	}
+	return strings.Join(missing, ", ")
 }
 
 func (m *model) focusFirstDepot() {
@@ -1329,6 +1390,20 @@ func performHandoffCmd(info *metadata.GameInfo, selectedDLCs, selectedDepots map
 		}
 	}
 
+	if install {
+		report := preflight.Evaluate(preflight.Options{
+			AppID:            info.AppID,
+			AutoInstall:      true,
+			MetadataPriority: metadataPriority,
+			SelectedDepots:   selectedDepots,
+		})
+		if report.HasBlocking() {
+			return func() tea.Msg {
+				return handoffDoneMsg{err: fmt.Errorf("setup incomplete: %s (open Settings [4] to configure providers)", report.Summary())}
+			}
+		}
+	}
+
 	dlcList := make([]int, 0, len(selectedDLCs))
 	for dlcID, selected := range selectedDLCs {
 		if selected {
@@ -1415,6 +1490,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.full || systemStatusSet(msg.status) {
 			m.systemStatus = msg.status
 		}
+		budget := metadata.RefreshBudgetCounts()
+		m.hubcapBudget = budget["hubcap"]
+		m.luaToolsBudget = budget["luatools"]
+		m.depotKeyReady, m.depotManifestReady = configuredDepotReadiness()
 		if m.selectedLibIdx >= len(m.installedApps) {
 			m.selectedLibIdx = max(0, len(m.installedApps)-1)
 		}
@@ -1695,6 +1774,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.metadataPriority = msg.res.MetadataPriority
 		}
 		m.lastMetadataFallback = msg.res.MetadataFallback
+		budget := metadata.RefreshBudgetCounts()
+		m.hubcapBudget = budget["hubcap"]
+		m.luaToolsBudget = budget["luatools"]
+		m.depotKeyReady, m.depotManifestReady = configuredDepotReadiness()
 		if m.activeDetails != nil {
 			if m.installedNames == nil {
 				m.installedNames = make(map[int]string)
@@ -1717,6 +1800,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"✓ %s (%d): %s (%d key(s), %d manifest ID(s), %d manifest(s) pre-seeded)",
 				msg.res.AppName, msg.res.AppID, action, msg.res.KeysAdded, msg.res.ManifestsAdded, msg.res.ManifestsSeeded,
 			)
+		}
+		if msg.res.MetadataWarning != "" {
+			m.statusMsg = fmt.Sprintf("⚠ %s (%d): %s — %s", msg.res.AppName, msg.res.AppID, action, msg.res.MetadataWarning)
+		}
+		if len(msg.res.MissingDepots) > 0 {
+			m.statusMsg = fmt.Sprintf("⚠ %s (%d): %s — %d depot(s) missing key/manifest", msg.res.AppName, msg.res.AppID, action, len(msg.res.MissingDepots))
 		}
 		cmds = append(cmds, refreshLibraryCmd())
 		exitDetails(&m)
@@ -2608,7 +2697,11 @@ func (m model) detailsContent() string {
 
 	b.WriteString(title + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(appInfo) + "\n")
-	b.WriteString("  " + m.libraryBadges(info.AppID) + "\n\n")
+	b.WriteString("  " + m.libraryBadges(info.AppID) + "\n")
+	if m.hubcapKey == "" && m.luaToolsToken == "" {
+		b.WriteString("  " + StyleBadgeWarning.Render("No metadata provider configured; press [4] then [h] Hubcap or [l] lua.tools login") + "\n")
+	}
+	b.WriteString("\n")
 
 	if info.ShortDescription != "" {
 		b.WriteString(lipgloss.NewStyle().Italic(true).Foreground(ColorText).Render(truncateRunes(info.ShortDescription, 160)) + "\n\n")
@@ -2754,8 +2847,12 @@ func (m model) depotContent() string {
 		if i == cursor {
 			prefix = lipgloss.NewStyle().Foreground(ColorNeonCyan).Bold(true).Render("▶ ")
 		}
-		b.WriteString(fmt.Sprintf("%s%s %-*d %-34s %s\n", prefix, box, listAppIDWidth, depot.ID,
-			truncateRunes(m.depotLabel(depot), 32), formatSize(depot.Size)))
+		readiness := m.depotReadiness(depot)
+		if readiness != "" {
+			readiness = StyleBadgeWarning.Render("[" + readiness + "]")
+		}
+		b.WriteString(fmt.Sprintf("%s%s %-*d %-34s %10s %s\n", prefix, box, listAppIDWidth, depot.ID,
+			truncateRunes(m.depotLabel(depot), 32), formatSize(depot.Size), readiness))
 	}
 	remaining := len(rows) - end
 	if remaining > 0 {
@@ -2913,7 +3010,7 @@ func (m model) settingsContent() string {
 	var b strings.Builder
 	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("⚙ API Integrations & Local Cache") + "\n\n")
 
-	steamAPIStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
+	steamAPIStatus := StyleBadgeInactive.Render("OPTIONAL (SLSsteam fetches at launch)")
 	if m.steamAPIKey != "" {
 		steamAPIStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.steamAPIKey) + ")")
 	}
@@ -2937,9 +3034,15 @@ func (m model) settingsContent() string {
 			luaToolsStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.luaToolsToken) + ")")
 		}
 	}
-	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("lua.tools Session:"), luaToolsStatus))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("lua.tools Session:"), luaToolsStatus))
 
-	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
+	if m.hubcapKey == "" && m.luaToolsToken == "" {
+		b.WriteString("  " + StyleBadgeWarning.Render("SETUP NEEDED: press [h] for Hubcap or [l] to log in to lua.tools") + "\n")
+	}
+	b.WriteString("\n")
+
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Metadata Budget:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("Hubcap %d/%d, lua.tools %d/%d", m.hubcapBudget, metadata.DailyRefreshLimit, m.luaToolsBudget, metadata.DailyRefreshLimit))))
 
 	priority := m.metadataPriority
 	if priority == "" {

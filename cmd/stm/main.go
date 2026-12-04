@@ -31,6 +31,7 @@ import (
 	"stm/internal/metadata"
 	"stm/internal/planner"
 	"stm/internal/postinstall"
+	"stm/internal/preflight"
 	"stm/internal/purge"
 	"stm/internal/report"
 	"stm/internal/steam"
@@ -425,6 +426,94 @@ func runCloudLoginCommand(args []string) {
 	fmt.Println()
 }
 
+func runCloudLogoutCommand(args []string) {
+	all := false
+	provider := ""
+	for _, arg := range args {
+		switch {
+		case arg == "--all":
+			all = true
+		case arg == "--help" || arg == "-h":
+			fmt.Println("Usage: stm cloud logout [gdrive|onedrive] [--all]")
+			fmt.Println("  Removes the local CloudRedirect token and matching provider config.")
+			fmt.Println("  Local saves and storage are left untouched.")
+			return
+		case strings.HasPrefix(arg, "-"):
+			ui.Fail(fmt.Sprintf("Unknown logout flag: %s", arg))
+			os.Exit(1)
+		default:
+			if provider != "" {
+				ui.Fail("Usage: stm cloud logout [gdrive|onedrive] [--all]")
+				os.Exit(1)
+			}
+			provider = arg
+		}
+	}
+	if all && provider != "" {
+		ui.Fail("Use either --all or a provider, not both")
+		os.Exit(1)
+	}
+
+	ui.Header("CloudRedirect Logout")
+	var results []*cloud.LogoutResult
+	var err error
+	if all {
+		results, err = cloud.LogoutAll()
+		if err == nil && len(results) == 0 {
+			ui.Info("No cloud provider credentials are configured.")
+			ui.Footer()
+			fmt.Println()
+			return
+		}
+	} else {
+		if provider == "" {
+			cfg, cfgErr := cloud.GetCloudConfig()
+			if cfgErr == nil {
+				provider = cloud.CloudSyncProvider(cfg)
+			}
+			if provider == "" {
+				ui.Fail("No remote provider is configured; specify gdrive or onedrive")
+				ui.Footer()
+				fmt.Println()
+				os.Exit(1)
+			}
+		}
+		result, logoutErr := cloud.Logout(provider)
+		err = logoutErr
+		if result != nil {
+			results = append(results, result)
+		}
+	}
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Cloud logout failed: %v", err))
+		ui.Footer()
+		fmt.Println()
+		os.Exit(1)
+	}
+
+	for _, result := range results {
+		if result == nil {
+			continue
+		}
+		ui.Row("Provider", result.Provider)
+		ui.Row("Token File", result.TokenPath)
+		ui.Row("Local Token Removed", yesNo(result.TokenRemoved))
+		ui.Row("Provider Revocation", yesNo(result.Revoked))
+		if result.RevokeError != "" {
+			ui.Warn(fmt.Sprintf("Provider revocation failed: %s", result.RevokeError))
+		}
+		if len(result.RemainingProviders) > 0 {
+			ui.Row("Remaining Providers", strings.Join(result.RemainingProviders, ", "))
+		}
+		if result.Provider == "onedrive" {
+			ui.Info("OneDrive does not expose a local revocation endpoint; remove the app's consent manually if needed.")
+		}
+	}
+	ui.Pass("Local cloud credentials removed. Saves and storage were not touched.")
+	ui.Footer()
+	fmt.Println()
+}
+
 func parseCloudSyncArgs(args []string) (appIDs []int, accountID string, syncAll bool, wantHelp bool, err error) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -591,6 +680,8 @@ func runCloudCommand(args []string) {
 		runCloudSyncCommand(args[1:])
 	case "login", "auth":
 		runCloudLoginCommand(args[1:])
+	case "logout", "signout":
+		runCloudLogoutCommand(args[1:])
 	case "ready":
 		showCloudReady(args[1:]...)
 	case "scan":
@@ -598,10 +689,11 @@ func runCloudCommand(args []string) {
 	case "stats":
 		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|auth|sync|stats|ready> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|logout|sync|stats|ready> [flags]")
 		fmt.Println("  status [--wait|--no-scan]  Show provider, auth state, CLI path and app count")
 		fmt.Println("  list [--wait|--no-scan]    List discovered cloud save entries")
 		fmt.Println("  auth <provider>            Sign in to gdrive or onedrive through the browser")
+		fmt.Println("  logout [provider|--all]    Remove local cloud credentials without touching saves")
 		fmt.Println("  sync [AppID|--all]         Sync selected or all cloud saves")
 		fmt.Println("  stats <on|off>             Toggle optional achievement/playtime cloud sync")
 		fmt.Println("  ready [-v|--verbose]       Print offline hook mode with a reason")
@@ -934,7 +1026,8 @@ func runCheevoCommand(args []string) {
 
 	if apiKey == "" {
 		ui.Header("Steam Achievement Schema Generator")
-		ui.Warn("A free Steam Web API key is required to query achievement definitions.")
+		ui.Info("SLSsteam can fetch achievement schemas at game launch when MaxSchemaTries is greater than 0. A Web API key is only needed to pre-seed offline cache files.")
+		ui.Warn("Pre-seeding local schemas requires a free Steam Web API key.")
 		fmt.Printf("        %s→ Get your free key at:%s %shttps://steamcommunity.com/dev/apikey%s\n", ui.Subtext, ui.Reset, ui.Sky, ui.Reset)
 		fmt.Printf("        %s→ Save it using:%s %sstm cheevo set-key <YOUR_API_KEY>%s\n", ui.Subtext, ui.Reset, ui.Bold, ui.Reset)
 		fmt.Printf("        %s→ Or run with:%s   %sstm cheevo --api-key=<KEY>%s\n\n", ui.Subtext, ui.Reset, ui.Bold, ui.Reset)
@@ -1147,6 +1240,7 @@ func runSearchCommand(args []string) {
 	}
 	ui.Footer()
 	fmt.Printf("  %sTo add a game: stm add <appid> [--install] [--provider hubcap|luatools]%s\n\n", ui.Subtext, ui.Reset)
+	fmt.Printf("  %sLibrary-only:  stm add <appid> --library-only%s\n\n", ui.Subtext, ui.Reset)
 }
 
 func parseAppIDArg(args []string) (int, bool) {
@@ -1535,6 +1629,21 @@ func runPlanCommand(args []string) {
 	if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
 		ui.Row("Last metadata fallback", state.LastMetadataFallback)
 	}
+	planKeys := make(map[int]string)
+	planManifests := make(map[int]string)
+	for _, depot := range plan.Depots {
+		id, err := strconv.Atoi(depot.DepotID)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if depot.KeyReady {
+			planKeys[id] = "available"
+		}
+		if depot.ManifestReady {
+			planManifests[id] = "available"
+		}
+	}
+	renderPreflightReport(preflight.Evaluate(preflight.Options{AppID: appID, DepotKeys: planKeys, ManifestIDs: planManifests}))
 	ui.Row("Registered in AceSLS", yesNo(plan.Registered))
 	ui.Row("CloudRedirect saves", yesNo(plan.SavesReady))
 	ui.Row("Achievement schemas", yesNo(plan.AchievementsReady))
@@ -1716,9 +1825,49 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 	}, nil
 }
 
+func metadataStatusHint(hubcapStatus, luaStatus, warning string) string {
+	joined := strings.ToLower(hubcapStatus + " " + luaStatus + " " + warning)
+	switch {
+	case strings.Contains(joined, "401"), strings.Contains(joined, "403"), strings.Contains(joined, "unauthorized"):
+		return "A metadata key was rejected. Replace it with 'stm config set hubcap_key <KEY>' or refresh the lua.tools session from Settings."
+	case strings.Contains(joined, "429"), strings.Contains(joined, "rate limit"):
+		return "A metadata provider is rate-limited. Cached data is used when available; retry later or use the other provider."
+	case strings.Contains(joined, "no session"), strings.Contains(joined, "session expired"):
+		return "The lua.tools session is missing or expired. Log in from Settings with [l] or save a token."
+	case strings.Contains(joined, "app token"):
+		return "This manifest may need an app token. Import a Lua or zip source that includes AppTokens, then retry."
+	}
+	return ""
+}
+
+func renderPreflightReport(report preflight.Report) {
+	checks := append(report.BySeverity(preflight.Blocking), report.BySeverity(preflight.Warning)...)
+	if len(checks) == 0 {
+		return
+	}
+	fmt.Printf("\n  %sSetup readiness:%s\n", ui.Bold, ui.Reset)
+	for i, check := range checks {
+		prefix := ui.Yellow + "!" + ui.Reset
+		if check.Severity == preflight.Blocking {
+			prefix = ui.Red + "x" + ui.Reset
+		}
+		fmt.Printf("  %s %d. %s%s%s\n", prefix, i+1, ui.Bold, check.Title, ui.Reset)
+		fmt.Printf("       %s%s%s\n", ui.Subtext, check.Detail, ui.Reset)
+		for _, action := range check.Actions {
+			if action.Command != "" {
+				fmt.Printf("       %s→ %s:%s %s%s%s\n", ui.Subtext, action.Label, ui.Reset, ui.Bold, action.Command, ui.Reset)
+			}
+			if action.URL != "" {
+				fmt.Printf("         %s%s%s\n", ui.Subtext, action.URL, ui.Reset)
+			}
+		}
+	}
+	fmt.Println()
+}
+
 func runAddCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools]")
+		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools] [--library-only] [--allow-incomplete] [--strict]")
 		os.Exit(1)
 	}
 	appIDStr := args[0]
@@ -1728,6 +1877,9 @@ func runAddCommand(args []string) {
 	overrideAppID := 0
 	overrideName := ""
 	metadataPriority := ""
+	libraryOnly := false
+	allowIncomplete := false
+	strict := false
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		switch a {
@@ -1735,6 +1887,12 @@ func runAddCommand(args []string) {
 			autoInstall = true
 		case "--post":
 			postInstall = true
+		case "--library-only":
+			libraryOnly = true
+		case "--allow-incomplete":
+			allowIncomplete = true
+		case "--strict":
+			strict = true
 		case "--lock":
 			lockOverride = 1
 		case "--no-lock":
@@ -1770,6 +1928,10 @@ func runAddCommand(args []string) {
 			i++
 			overrideName = args[i]
 		}
+	}
+	if libraryOnly {
+		autoInstall = false
+		postInstall = false
 	}
 
 	var appID int
@@ -1846,6 +2008,42 @@ func runAddCommand(args []string) {
 	if len(dlcs) > 0 {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
 	}
+
+	readiness := preflight.Evaluate(preflight.Options{
+		AppID:            appID,
+		AutoInstall:      autoInstall,
+		LibraryOnly:      libraryOnly,
+		MetadataPriority: metadataPriority,
+		DepotKeys:        opts.DepotKeys,
+		ManifestIDs:      opts.ManifestIDs,
+		SelectedDepots:   opts.SelectedDepots,
+	})
+	renderPreflightReport(readiness)
+	if strict && (readiness.HasBlocking() || len(readiness.BySeverity(preflight.Warning)) > 0) {
+		ui.Fail("Strict setup check failed; no changes were staged.")
+		ui.Footer()
+		fmt.Println()
+		os.Exit(2)
+	}
+	if autoInstall && readiness.HasBlocking() {
+		if !allowIncomplete {
+			ui.Fail("Setup incomplete; native install was not started.")
+			ui.Footer()
+			fmt.Println()
+			os.Exit(2)
+		}
+		ui.Warn("Continuing despite blocking setup issues because --allow-incomplete was set.")
+	}
+	metadataOnly := false
+	if !autoInstall {
+		for _, check := range readiness.Checks {
+			if check.ID == "metadata.providers" && check.Severity != preflight.Info {
+				metadataOnly = true
+				break
+			}
+		}
+	}
+
 	warnLargeBaseDepots(appID, metadata.ResolveDepotCatalog(appID), opts.SelectedDepots)
 	res, err := handoff.PerformHandoff(opts)
 	if err != nil {
@@ -1876,13 +2074,25 @@ func runAddCommand(args []string) {
 	if res.MetadataFallback != "" {
 		fmt.Printf("     %sFallback:%s %s\n", ui.Subtext, ui.Reset, res.MetadataFallback)
 	}
+	if hint := metadataStatusHint(res.HubcapStatus, res.LuaToolsStatus, res.MetadataWarning); hint != "" {
+		ui.Info(hint)
+	}
 	if res.MetadataWarning != "" {
 		ui.Warn(res.MetadataWarning)
+	}
+	if len(res.MissingDepots) > 0 {
+		ui.Warn(fmt.Sprintf("Depots without a usable key or manifest: %v", res.MissingDepots))
+		ui.Info("DLC-defined depots may need their own keys and manifests. Import a Lua/zip source that includes them or check the other metadata provider.")
 	}
 	sources := res.DLCSources
 	fmt.Printf("     %sDLC sources:%s store=%d lua=%d state=%d config=%d final=%d\n",
 		ui.Subtext, ui.Reset, sources["store"], sources["lua"], sources["state"], sources["config"], sources["final"])
 	fmt.Printf("     %sStaged:%s config=%t install=%t\n", ui.Subtext, ui.Reset, res.ConfigSaved, res.PipeSent)
+	if budget := metadata.RefreshBudgetCounts(); len(budget) > 0 {
+		fmt.Printf("     %sMetadata budget:%s Hubcap %d/%d, lua.tools %d/%d\n",
+			ui.Subtext, ui.Reset, budget["hubcap"], metadata.DailyRefreshLimit,
+			budget["luatools"], metadata.DailyRefreshLimit)
+	}
 	installFailed := false
 	installComplete := false
 	installStarted := false
@@ -1912,8 +2122,13 @@ func runAddCommand(args []string) {
 			installFailed = true
 		}
 	default:
-		ui.Pass("✓ Game added and unlocked in Steam Library!")
-		fmt.Printf("     %sOpen Steam to view and click 'Install'.%s\n", ui.Subtext, ui.Reset)
+		if metadataOnly {
+			ui.Warn("Game unlocked in Steam Library only; no depot metadata was staged.")
+			ui.Info("Configure Hubcap or lua.tools, then re-run this command to enable a native download.")
+		} else {
+			ui.Pass("✓ Game added and unlocked in Steam Library!")
+			fmt.Printf("     %sOpen Steam to view and click 'Install'.%s\n", ui.Subtext, ui.Reset)
+		}
 	}
 
 	stateStatus, stateErr := handoff.InstallStatus(appID)
@@ -1940,7 +2155,11 @@ func runAddCommand(args []string) {
 		fmt.Printf("     %sSaves: CloudRedirect is checked when you install.%s\n", ui.Subtext, ui.Reset)
 	}
 	if res.AchievementsReady {
-		ui.Pass("Achievements: schema and stats files are ready.")
+		if config.GetSteamAPIKey() == "" && assurance.SLSsteamSchemaFetchEnabled() {
+			ui.Info("Achievements: SLSsteam will fetch schemas at game launch.")
+		} else {
+			ui.Pass("Achievements: schema and stats files are ready.")
+		}
 	} else {
 		ui.Fail("Achievements: schema or stats files are missing; full setup failed.")
 	}
@@ -2043,6 +2262,18 @@ func runConfigCommand(args []string) {
 		}
 		ui.Row("lua.tools Session", maskSecret(luatoolsToken))
 		ui.Row("Metadata Priority", config.GetMetadataPriority())
+		providers := make([]string, 0, 2)
+		if config.GetHubcapKey() != "" {
+			providers = append(providers, "Hubcap")
+		}
+		if metadata.LuaToolsSessionAvailable() {
+			providers = append(providers, "lua.tools")
+		}
+		if len(providers) == 0 {
+			ui.Row("Metadata Providers", fmt.Sprintf("%snone configured%s", ui.Yellow, ui.Reset))
+		} else {
+			ui.Row("Metadata Providers", strings.Join(providers, " + "))
+		}
 		if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
 			ui.Row("Last Fallback", state.LastMetadataFallback)
 		}
@@ -2054,7 +2285,7 @@ func runConfigCommand(args []string) {
 		ui.Footer()
 		fmt.Printf("  %sTo configure keys:%s\n", ui.Bold, ui.Reset)
 		fmt.Printf("    stm config set hubcap_key <KEY>         %s# Set Hubcap manifest API key%s\n", ui.Subtext, ui.Reset)
-		fmt.Printf("    stm config set steam_api_key <KEY>      %s# Set SLS-AH achievement schema API key%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set steam_api_key <KEY>      %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap or luatools first%s\n\n", ui.Subtext, ui.Reset)
 		return

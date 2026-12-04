@@ -6,6 +6,14 @@ Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed d
 
 Metadata provider order is now configurable. Hubcap remains first by default, but `stm config set metadata_priority luatools`, `stm add --provider luatools`, or `STM_METADATA_PRIORITY=luatools` makes lua.tools the first provider. The second provider is only queried when the first is unavailable, fails, has no metadata, or cannot cover the selected depots. The active priority and last fallback reason appear in `stm add`, `stm plan`, `stm doctor`, `stm config`, and the TUI settings tab, where `P` toggles the order.
 
+`stm add` now runs a setup-readiness check before handoff. It reports missing metadata providers, unusable provider priority, exhausted refresh budgets, SLSsteam config/API/plugin gaps, Steam not running or missing the hook, CloudRedirect unavailability or missing auth, missing achievement sources, and missing SteamCMD. Blocking issues stop `--install` before staging; library-only adds continue with an explicit warning. The same checks appear in `stm plan` and `stm doctor`.
+
+Achievements no longer require a Steam Web API key when SLSsteam schema fetching is enabled. `MaxSchemaTries > 0` (the default) lets SLSsteam resolve schemas at launch, so missing local schema files become warnings instead of install blockers. The Web API key remains optional for offline pre-seeding with `stm cheevo`.
+
+`stm cloud logout [gdrive|onedrive] [--all]` removes a provider token, clears its `token_paths` entry, and clears `remote_provider` when it matches. Google Drive tokens are revoked through Google's revocation endpoint; OneDrive consent must be removed provider-side. Local saves and storage are untouched.
+
+The TUI shows metadata budget usage, warns when no provider is configured, and marks selected depots that lack a key or manifest. `stm add` prints metadata budget usage and names depots left without key/manifest coverage, including DLC-defined inner depots.
+
 ## v3.6.27
 
 Hubcap is now tried first; lua.tools is only fetched when Hubcap cannot cover the selected depots, avoiding double metadata-budget use. The TUI reloads SLSsteam's existing `DepotBlacklist`, so depots excluded during a previous install stay visibly unselected, and manifest 401 failures mention app tokens as a possible cause.

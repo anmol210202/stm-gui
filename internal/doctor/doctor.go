@@ -14,6 +14,7 @@ import (
 	"stm/internal/metadata"
 	"stm/internal/nativeplugins"
 	"stm/internal/paths"
+	"stm/internal/preflight"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 	"stm/internal/ui"
@@ -23,7 +24,6 @@ import (
 func RunDoctor() int {
 	ui.Header("System Diagnostics & Health Check")
 	issues := 0
-	apiKeyConfigured := strings.TrimSpace(config.GetSteamAPIKey()) != ""
 
 	sdir, err := steam.FindSteamDir()
 	if err == nil && sdir != "" {
@@ -141,6 +141,25 @@ func RunDoctor() int {
 		ui.Info(fmt.Sprintf("%sLast Metadata Fallback:%s %s", ui.Bold, ui.Reset, state.LastMetadataFallback))
 	}
 
+	report := preflight.Evaluate(preflight.Options{})
+	for _, check := range report.Checks {
+		line := fmt.Sprintf("%s%s:%s %s", ui.Bold, check.Title, ui.Reset, check.Detail)
+		switch check.Severity {
+		case preflight.Blocking:
+			ui.Warn(line)
+			issues++
+		case preflight.Warning:
+			ui.Warn(line)
+		default:
+			ui.Info(line)
+		}
+		for _, action := range check.Actions {
+			if action.Command != "" {
+				fmt.Printf("        %s→ %s: %s%s\n", ui.Subtext, action.Label, action.Command, ui.Reset)
+			}
+		}
+	}
+
 	if slsapi.IsPipeAvailable() {
 		ui.Pass(fmt.Sprintf("%sSLSsteam API File:%s Available at %s", ui.Bold, ui.Reset, slsapi.GetPipePath()))
 	} else {
@@ -249,7 +268,7 @@ func RunDoctor() int {
 		}
 	}
 
-	if apiKeyConfigured && sdir != "" {
+	if sdir != "" {
 		if appIDs, err := cheevo.FindInstalledAppIDs(sdir); err == nil && len(appIDs) > 0 {
 			statsDir := filepath.Join(sdir, "appcache/stats")
 			missingCount := 0
@@ -260,7 +279,11 @@ func RunDoctor() int {
 				}
 			}
 			if missingCount > 0 {
-				ui.Info(fmt.Sprintf("%sAchievement Schemas:%s %d of %d installed game(s) missing local schema (run 'stm cheevo' to generate)", ui.Bold, ui.Reset, missingCount, len(appIDs)))
+				if assurance.SLSsteamSchemaFetchEnabled() {
+					ui.Info(fmt.Sprintf("%sAchievement Schemas:%s %d of %d installed game(s) rely on SLSsteam launch-time fetch", ui.Bold, ui.Reset, missingCount, len(appIDs)))
+				} else {
+					ui.Warn(fmt.Sprintf("%sAchievement Schemas:%s %d of %d installed game(s) missing local schema (run 'stm cheevo' or enable MaxSchemaTries)", ui.Bold, ui.Reset, missingCount, len(appIDs)))
+				}
 			} else {
 				ui.Pass(fmt.Sprintf("%sAchievement Schemas:%s Up-to-date across installed library (%d games)", ui.Bold, ui.Reset, len(appIDs)))
 			}

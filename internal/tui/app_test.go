@@ -1267,6 +1267,32 @@ func TestTUIMetadataPriorityToggle(t *testing.T) {
 	}
 }
 
+func TestTUISettingsShowsProviderSetup(t *testing.T) {
+	setupTUITestEnv(t)
+
+	m := initialModel()
+	m.activeTab = tabSettings
+	if !strings.Contains(m.settingsContent(), "SETUP NEEDED") {
+		t.Fatal("expected settings to prompt for a metadata provider")
+	}
+	if !strings.Contains(m.settingsContent(), "Metadata Budget:") {
+		t.Fatal("expected settings to show metadata budget usage")
+	}
+}
+
+func TestTUIDepotReadinessMarksMissingKeyAndManifest(t *testing.T) {
+	m := model{
+		depotKeyReady:      map[int]bool{621: true},
+		depotManifestReady: map[int]bool{},
+	}
+	if got := m.depotReadiness(metadata.AppDepot{ID: 621}); !strings.Contains(got, "no manifest") || strings.Contains(got, "no key") {
+		t.Fatalf("unexpected readiness: %q", got)
+	}
+	if got := m.depotReadiness(metadata.AppDepot{ID: 622}); !strings.Contains(got, "no key") || !strings.Contains(got, "no manifest") {
+		t.Fatalf("unexpected readiness: %q", got)
+	}
+}
+
 func TestTUISearchShowsNamesWithoutPrice(t *testing.T) {
 	setupTUITestEnv(t)
 

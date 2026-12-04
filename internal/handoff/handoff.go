@@ -126,6 +126,7 @@ type HandoffResult struct {
 	MetadataPriority  string         `json:"metadata_priority,omitempty"`
 	MetadataFallback  string         `json:"metadata_fallback,omitempty"`
 	MetadataWarning   string         `json:"metadata_warning,omitempty"`
+	MissingDepots     []int          `json:"missing_depots,omitempty"`
 	SavesReady        bool           `json:"saves_ready"`
 	AchievementsReady bool           `json:"achievements_ready"`
 	AchievementSkips  map[int]string `json:"achievement_skips,omitempty"`
@@ -216,6 +217,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 	manifestsSeeded := metaRes.manifestsSeeded
 	luaDLCIDs := metaRes.luaDLCIDs
 	metadataWarning := metaRes.warning
+	missingDepots := missingSelectedDepots(&opts)
 	config.RecordMetadataResolution(metaRes.priority, metaRes.fallback)
 	if len(pinConflicts) > 0 {
 		if metadataWarning != "" {
@@ -385,6 +387,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		MetadataPriority:  metaRes.priority,
 		MetadataFallback:  metaRes.fallback,
 		MetadataWarning:   metadataWarning,
+		MissingDepots:     missingDepots,
 		SavesReady:        !opts.AutoInstall || saveStatus.Ready,
 		AchievementsReady: achievementStatus.Ready,
 		AchievementSkips:  achievementStatus.Skipped,
@@ -762,6 +765,32 @@ func applyLuaToolsMetadata(opts *HandoffOptions) (string, bool, string, []int) {
 		}
 	}
 	return status, ready, reason, dlcIDs
+}
+
+func missingSelectedDepots(opts *HandoffOptions) []int {
+	required := make(map[int]bool)
+	if opts.SelectedDepots != nil {
+		for depotID, selected := range opts.SelectedDepots {
+			if selected && depotID > 0 {
+				required[depotID] = true
+			}
+		}
+	} else {
+		for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
+			if depot.ID <= 0 || depot.Shared || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
+				continue
+			}
+			required[depot.ID] = true
+		}
+	}
+	var missing []int
+	for depotID := range required {
+		if opts.DepotKeys[depotID] == "" || opts.ManifestIDs[depotID] == "" {
+			missing = append(missing, depotID)
+		}
+	}
+	sort.Ints(missing)
+	return missing
 }
 
 func metadataCoversSelectedDepots(opts *HandoffOptions) bool {
