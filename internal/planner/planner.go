@@ -188,7 +188,7 @@ func Build(input Input) Plan {
 		plan.addAction("repair CloudRedirect with 'stm doctor --fix', then restart Steam via ~/.local/bin/steam")
 	}
 	if !plan.AchievementsReady {
-		plan.addAction(fmt.Sprintf("set a Steam Web API key and run 'stm doctor --fix %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("enable MaxSchemaTries or set a Steam Web API key, then run 'stm doctor --fix %d'", input.AppID))
 	}
 
 	if input.Install != nil {
