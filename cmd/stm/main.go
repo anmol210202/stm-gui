@@ -2008,6 +2008,11 @@ func runAddCommand(args []string) {
 	if len(dlcs) > 0 {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
 	}
+	if budget := metadata.RefreshBudgetCounts(); len(budget) > 0 {
+		fmt.Printf("     %sMetadata budget before:%s Hubcap %d/%d, lua.tools %d/%d\n",
+			ui.Subtext, ui.Reset, budget["hubcap"], metadata.DailyRefreshLimit,
+			budget["luatools"], metadata.DailyRefreshLimit)
+	}
 
 	readiness := preflight.Evaluate(preflight.Options{
 		AppID:            appID,
