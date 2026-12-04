@@ -9,12 +9,12 @@
   },
   "components": {
     "slsteam_64": {
-      "version": "20261112130346",
+      "version": "20261202213223",
       "arch": "64",
       "upstream": "AceSLS/SLSsteam (official 64-bit)",
-      "primary_url": "https://github.com/AceSLS/SLSsteam/releases/download/20261112130346/SLSsteam-Any-release.7z",
+      "primary_url": "https://github.com/AceSLS/SLSsteam/releases/download/20261202213223/SLSsteam-x86_64-Any-release.7z",
       "fallback_url": "https://gitlab.com/stmproject/stm/-/raw/components/SLSsteam-Any-release.7z",
-      "sha256": "8df6c01793f09e5a857516b9f0c1e0beacfb996fb128d8eac6de6c58594afd36"
+      "sha256": "0523db087bdd6cdbc44584a0b02ac2ae4f82741c08449db55b084e6da3a5781b"
     },
     "cloudredirect_64": {
       "version": "clean-20261130",

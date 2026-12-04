@@ -4,6 +4,8 @@ Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed d
 
 ## Unreleased
 
+Updated the bundled SLSsteam component to `20261202213223` (`SLSsteam-x86_64-Any-release.7z`). The release fixes outgoing packet stalls, improves CDKey injection, changes the encrypted ticket format to the `steam_api`-compatible one, and stops `SafeMode`/`WarnHashMissmatch` from hanging when there is no internet.
+
 `stm cloud exclude <appid> [appid...]` removes base AppIDs from SLSsteam's `AdditionalApps` in both `config.yaml` and `luaappids.yaml`, using atomic writes with backups, without touching DLC AppIDs, depots, keys, manifests, or managed library state. CloudRedirect 2.6.6 reads both lists on Linux. This keeps owned and family-shared games on normal Steam Cloud. Restart Steam after excluding apps.
 
 `stm cloud exclude-owned` enumerates owned and family-shared AppIDs and removes them from `config.yaml` and `luaappids.yaml`. It uses the Steam Web API key plus public family profiles; pass `--token <steam_webapi_token>` (or set `STM_STEAM_WEBAPI_TOKEN`) to include private family members via the Steam Family API. The result is cached in `state.json`, and `stm add` uses that cache to avoid re-adding owned or family-shared games to `AdditionalApps`.
