@@ -220,7 +220,7 @@ Use this when a Lua file lists multiple base or DLC depot variants. Deselecting 
 | `t` | paste an existing lua.tools access token |
 | `P` | cycle the preferred provider: Hubcap → lua.tools → Ryuu |
 | `B` | toggle ignoring the local metadata budget for add/repair |
-| `U` | open the Hubcap updater view (Status or Settings tab) |
+| `U` | open the Hubcap updater view (System Status tab only) |
 | `r` | refresh the current view |
 
 When you are entering a value, `Enter` saves and `Esc` cancels.

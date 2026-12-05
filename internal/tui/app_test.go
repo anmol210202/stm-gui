@@ -1975,3 +1975,20 @@ func TestTUIUpdatesViewRendersChangedEntries(t *testing.T) {
 		t.Fatalf("expected show-all view to include unchanged app:\n%s", all)
 	}
 }
+
+func TestTUIHubcapUpdatesOnlyFromStatusTab(t *testing.T) {
+	setupTUITestEnv(t)
+	m := initialModel()
+
+	m.activeTab = tabSettings
+	next, _ := m.Update(runeKey('U'))
+	if next.(model).inUpdatesView {
+		t.Fatal("U must not open Hubcap updates from Settings")
+	}
+
+	m.activeTab = tabStatus
+	next, _ = m.Update(runeKey('U'))
+	if !next.(model).inUpdatesView {
+		t.Fatal("U should open Hubcap updates from System Status")
+	}
+}

@@ -2288,7 +2288,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "U":
-			if (m.activeTab == tabStatus || m.activeTab == tabSettings) && !m.loading && !m.searchInput.Focused() && m.inputtingKey == "" {
+			if m.activeTab == tabStatus && !m.loading && !m.searchInput.Focused() && m.inputtingKey == "" {
 				m.activeTab = tabStatus
 				m.inUpdatesView = true
 				m.updatesApplyAllConfirm = false
