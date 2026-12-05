@@ -13,6 +13,7 @@ import (
 	"stm/internal/config"
 	"stm/internal/install"
 	"stm/internal/metadata"
+	providerpkg "stm/internal/provider"
 	"stm/internal/steam"
 	"stm/internal/steamcmd"
 )
@@ -209,24 +210,15 @@ func metadataProviderConfigured(provider string) bool {
 }
 
 func metadataProviderName(provider string) string {
-	switch provider {
-	case config.MetadataPriorityLuaTools:
-		return "lua.tools"
-	case config.MetadataPriorityRyuu:
-		return "Ryuu"
-	default:
-		return "Hubcap"
-	}
+	return providerpkg.DescriptorFor(provider).Name
 }
 
 func metadataProviderSetupAction(provider string) Action {
-	switch provider {
-	case config.MetadataPriorityLuaTools:
-		return Action{Label: "Save lua.tools token", Command: "stm config set luatools_token <TOKEN>"}
-	case config.MetadataPriorityRyuu:
-		return Action{Label: "Set Ryuu auth key", Command: "stm config set ryuu_key <KEY>", URL: "https://generator.ryuu.lol"}
-	default:
-		return Action{Label: "Set Hubcap key", Command: "stm config set hubcap_key <KEY>", URL: "https://hubcapmanifest.com/api-keys"}
+	descriptor := providerpkg.DescriptorFor(provider)
+	return Action{
+		Label:   "Set " + descriptor.Name + " credentials",
+		Command: descriptor.SetupCommand,
+		URL:     descriptor.SetupURL,
 	}
 }
 
