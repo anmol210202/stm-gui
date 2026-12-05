@@ -22,12 +22,16 @@ import (
 func stubNativeInstallDeps(t *testing.T) {
 	t.Helper()
 	oldDeploy := deployNativePlugins
+	oldHubcapStatus := fetchHubcapAppStatus
+	oldHubcapContents := fetchHubcapContents
 	oldLuaTools := fetchLuaToolsManifest
 	oldRyuu := fetchRyuuManifest
 	oldMRC := fetchMRC
 	t.Setenv("RYUU_AUTH_KEY", "")
 	t.Cleanup(func() {
 		deployNativePlugins = oldDeploy
+		fetchHubcapAppStatus = oldHubcapStatus
+		fetchHubcapContents = oldHubcapContents
 		fetchLuaToolsManifest = oldLuaTools
 		fetchRyuuManifest = oldRyuu
 		fetchMRC = oldMRC
@@ -41,6 +45,12 @@ func stubNativeInstallDeps(t *testing.T) {
 	fetchRyuuManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
 		return nil, fmt.Errorf("Ryuu disabled in test")
 	}
+	fetchHubcapAppStatus = func(appID int) (*metadata.HubcapAppStatus, error) {
+		return nil, fmt.Errorf("hubcap status disabled in test")
+	}
+	fetchHubcapContents = func(appID int) (*metadata.HubcapManifestContents, error) {
+		return nil, fmt.Errorf("hubcap contents disabled in test")
+	}
 	fetchMRC = func(manifestID string) (string, error) {
 		return "", fmt.Errorf("MRC lookup disabled in test")
 	}
@@ -49,10 +59,22 @@ func stubNativeInstallDeps(t *testing.T) {
 func disableDepotSources(t *testing.T) {
 	t.Helper()
 	oldHubcap := fetchHubcapPackage
-	t.Cleanup(func() { fetchHubcapPackage = oldHubcap })
+	oldHubcapStatus := fetchHubcapAppStatus
+	oldHubcapContents := fetchHubcapContents
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchHubcapAppStatus = oldHubcapStatus
+		fetchHubcapContents = oldHubcapContents
+	})
 
 	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
 		return nil, fmt.Errorf("hubcap disabled in test")
+	}
+	fetchHubcapAppStatus = func(appID int) (*metadata.HubcapAppStatus, error) {
+		return nil, fmt.Errorf("hubcap status disabled in test")
+	}
+	fetchHubcapContents = func(appID int) (*metadata.HubcapManifestContents, error) {
+		return nil, fmt.Errorf("hubcap contents disabled in test")
 	}
 }
 
@@ -2036,5 +2058,44 @@ func TestListUnlockedAppsDoesNotCreateConfig(t *testing.T) {
 	cfgPath := filepath.Join(home, ".config", "SLSsteam", "config.yaml")
 	if _, statErr := os.Stat(cfgPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected no config to be created, stat error: %v", statErr)
+	}
+}
+
+func TestApplyHubcapMetadataSkipsUncoveredDownload(t *testing.T) {
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	oldStatus := fetchHubcapAppStatus
+	oldContents := fetchHubcapContents
+	oldPackage := fetchHubcapPackage
+	t.Cleanup(func() {
+		fetchHubcapAppStatus = oldStatus
+		fetchHubcapContents = oldContents
+		fetchHubcapPackage = oldPackage
+	})
+
+	fetchHubcapAppStatus = func(appID int) (*metadata.HubcapAppStatus, error) {
+		return &metadata.HubcapAppStatus{ManifestFileExists: true}, nil
+	}
+	fetchHubcapContents = func(appID int) (*metadata.HubcapManifestContents, error) {
+		return &metadata.HubcapManifestContents{Manifests: []metadata.HubcapDepotManifest{{DepotID: "621"}}}, nil
+	}
+	downloads := 0
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		downloads++
+		return &metadata.HubcapPackage{AppID: appID}, nil
+	}
+
+	opts := &HandoffOptions{
+		AppID:          620,
+		SelectedDepots: map[int]bool{622: true},
+		DepotKeys:      map[int]string{},
+		ManifestIDs:    map[int]string{},
+		AppTokens:      map[int]string{},
+	}
+	status, ready, reason, pkg := applyHubcapMetadata(opts)
+	if ready || pkg != nil || downloads != 0 {
+		t.Fatalf("expected uncovered preflight to skip download, status=%q ready=%t reason=%q downloads=%d", status, ready, reason, downloads)
+	}
+	if !strings.Contains(reason, "does not cover") {
+		t.Fatalf("unexpected reason: %q", reason)
 	}
 }

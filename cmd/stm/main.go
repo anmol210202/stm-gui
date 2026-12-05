@@ -23,6 +23,7 @@ import (
 	"stm/internal/completion"
 	"stm/internal/config"
 	"stm/internal/credits"
+	"stm/internal/depotplan"
 	"stm/internal/doctor"
 	"stm/internal/handoff"
 	"stm/internal/install"
@@ -63,6 +64,8 @@ func printHelp() {
 		{"list", "List games currently unlocked in AceSLS/SLSsteam"},
 		{"verify", "Verify install, saves and achievements for an app"},
 		{"config", "View or set API keys and configuration"},
+		{"metadata", "Inspect provider quotas, coverage, and Ryuu requests"},
+		{"manifest", "Generate or repair a single depot manifest"},
 		{"cloud", "Manage CloudRedirect saves, stats, and hook readiness"},
 		{"doctor", "Check hooks and API pipe; --status shows state, --fix repairs"},
 		{"install", "Deploy AceSLS/SLSsteam and CloudRedirect"},
@@ -948,6 +951,302 @@ func runCloudStatsCommand(args []string) {
 	ui.Pass("CloudRedirect achievement and playtime sync disabled. Cloud saves remain active.")
 }
 
+func runMetadataCommand(args []string) {
+	if len(args) == 0 {
+		fmt.Println("Usage: stm metadata <status|contents|audit|explain|request|request-update|request-branch> [args]")
+		return
+	}
+	switch args[0] {
+	case "status", "dashboard":
+		runMetadataStatusCommand()
+	case "contents":
+		runMetadataContentsCommand(args[1:])
+	case "audit":
+		runMetadataAuditCommand()
+	case "explain":
+		runMetadataExplainCommand(args[1:])
+	case "request":
+		runMetadataRequestCommand(args[1:], "request")
+	case "request-update", "update":
+		runMetadataRequestCommand(args[1:], "update")
+	case "request-branch", "branch":
+		runMetadataRequestCommand(args[1:], "branch")
+	case "help", "-h", "--help":
+		fmt.Println("Usage: stm metadata <status|contents|audit|explain|request|request-update|request-branch> [args]")
+		fmt.Println("  status                         Show provider health, quotas, and key state")
+		fmt.Println("  contents <appid>               List depots inside a Hubcap manifest without downloading")
+		fmt.Println("  audit                          Check Hubcap manifest availability for managed apps")
+		fmt.Println("  explain <appid>                Explain provider and depot coverage")
+		fmt.Println("  request <appid>                Ask Ryuu to add a game")
+		fmt.Println("  request-update <appid> [--branch B]  Ask Ryuu to refresh a game")
+		fmt.Println("  request-branch <appid> --branch B    Ask Ryuu to add a branch")
+	default:
+		ui.Fail(fmt.Sprintf("Unknown metadata command: %s", args[0]))
+		os.Exit(1)
+	}
+}
+
+func runMetadataStatusCommand() {
+	ui.Header("Metadata Provider Status")
+	budget := metadata.RefreshBudgetCounts()
+	if config.GetHubcapKey() == "" {
+		ui.Row("Hubcap", "not configured")
+	} else {
+		if health, err := metadata.FetchHubcapHealth(); err == nil {
+			ui.Row("Hubcap Health", health.Status)
+		} else {
+			ui.Row("Hubcap Health", fmt.Sprintf("unavailable: %v", err))
+		}
+		if stats, err := metadata.FetchHubcapAccountStats(); err == nil {
+			ui.Row("Hubcap Usage", fmt.Sprintf("%d/%d (role %d, custom %d)", stats.DailyUsage, stats.DailyLimit, stats.RoleDailyLimit, stats.CustomAPILimit))
+			ui.Row("Hubcap Key Expires", stats.KeyExpiresAt)
+			ui.Row("Hubcap Can Request", yesNo(stats.CanMakeRequests))
+		}
+		if usage, err := metadata.FetchHubcapGenerationUsage(); err == nil {
+			ui.Row("Hubcap Generation", fmt.Sprintf("single %d/%d, bundle %d/%d, workshop %d/%d", usage.Single.Usage, usage.Single.Limit, usage.Bundle.Usage, usage.Bundle.Limit, usage.Workshop.Usage, usage.Workshop.Limit))
+			ui.Row("Hubcap Steam Service", yesNo(usage.SteamServiceReady))
+		}
+		ui.Row("Hubcap Local Budget", fmt.Sprintf("%d/%d", budget["hubcap"], metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap)))
+	}
+	if metadata.LuaToolsSessionAvailable() {
+		ui.Row("lua.tools", "configured")
+	} else {
+		ui.Row("lua.tools", "not configured")
+	}
+	ui.Row("lua.tools Local Budget", fmt.Sprintf("%d/%d", budget["luatools"], metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools)))
+	if config.GetRyuuKey() != "" {
+		ui.Row("Ryuu", "configured")
+	} else {
+		ui.Row("Ryuu", "not configured")
+	}
+	ui.Row("Ryuu Local Budget", fmt.Sprintf("%d/%d", budget["ryuu"], metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu)))
+	ui.Row("Metadata Priority", config.GetMetadataPriority())
+	ui.Footer()
+	fmt.Println()
+}
+
+func runMetadataContentsCommand(args []string) {
+	if len(args) == 0 {
+		ui.Fail("Usage: stm metadata contents <appid>")
+		os.Exit(1)
+	}
+	appID, err := strconv.Atoi(args[0])
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[0]))
+		os.Exit(1)
+	}
+	contents, err := metadata.FetchHubcapManifestContents(appID)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Hubcap contents lookup failed: %v", err))
+		os.Exit(1)
+	}
+	ui.Header(fmt.Sprintf("Hubcap Manifest Contents: %d", appID))
+	ui.Row("ZIP Exists", yesNo(contents.ZipExists))
+	ui.Row("Manifests", strconv.Itoa(contents.ManifestCount))
+	ui.Row("Last Modified", contents.LastModified)
+	for _, item := range contents.Manifests {
+		ui.Row("Depot "+item.DepotID, fmt.Sprintf("manifest %s  %s", item.ManifestID, item.Filename))
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func runMetadataAuditCommand() {
+	apps, err := handoff.ListUnlockedApps()
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Could not read managed apps: %v", err))
+		os.Exit(1)
+	}
+	if len(apps) == 0 {
+		ui.Info("No managed apps to audit.")
+		return
+	}
+	games, err := metadata.FetchHubcapLibraryApps(apps)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Hubcap library audit failed: %v", err))
+		os.Exit(1)
+	}
+	byID := make(map[string]bool, len(games))
+	for _, game := range games {
+		byID[game.GameID] = game.ManifestAvailable
+	}
+	ui.Header("Hubcap Library Audit")
+	available := 0
+	for _, appID := range apps {
+		ok := byID[strconv.Itoa(appID)]
+		if ok {
+			available++
+		}
+		ui.Row(fmt.Sprintf("AppID %d", appID), yesNo(ok))
+	}
+	ui.Row("Manifest Available", fmt.Sprintf("%d/%d", available, len(apps)))
+	ui.Footer()
+	fmt.Println()
+}
+
+func runMetadataExplainCommand(args []string) {
+	if len(args) == 0 {
+		ui.Fail("Usage: stm metadata explain <appid>")
+		os.Exit(1)
+	}
+	appID, err := strconv.Atoi(args[0])
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[0]))
+		os.Exit(1)
+	}
+	plan := depotplan.Load(appID, nil, runtime.GOOS)
+	ui.Header(fmt.Sprintf("Metadata Explanation: %d", appID))
+	ui.Row("Priority", config.GetMetadataPriority())
+	ui.Row("Order", strings.Join(config.MetadataProviderOrder(config.GetMetadataPriority()), " -> "))
+	if config.GetHubcapKey() != "" {
+		if status, err := metadata.FetchHubcapAppStatus(appID); err == nil {
+			ui.Row("Hubcap Status", status.Status)
+			ui.Row("Hubcap Manifest", yesNo(status.ManifestFileExists))
+		} else {
+			ui.Row("Hubcap Status", fmt.Sprintf("unavailable: %v", err))
+		}
+		if contents, err := metadata.FetchHubcapManifestContents(appID); err == nil {
+			covered := make([]string, 0, len(contents.Manifests))
+			for _, item := range contents.Manifests {
+				covered = append(covered, item.DepotID)
+			}
+			ui.Row("Hubcap Depots", strings.Join(covered, ", "))
+		}
+	}
+	for _, depot := range plan.Depots {
+		if depot.Disabled || depot.Selected {
+			source := "missing"
+			if depot.Key.Available() {
+				source = string(depot.Key.Source)
+			}
+			ui.Row(fmt.Sprintf("Depot %d", depot.ID), fmt.Sprintf("selected=%t key=%s manifest=%t", depot.Selected, source, depot.Manifest.Available()))
+		}
+	}
+	for _, warning := range plan.Warnings {
+		ui.Warn(warning)
+	}
+	ui.Footer()
+	fmt.Println()
+}
+
+func runMetadataRequestCommand(args []string, kind string) {
+	if len(args) == 0 {
+		ui.Fail("Usage: stm metadata request <appid>")
+		os.Exit(1)
+	}
+	appID, err := strconv.Atoi(args[0])
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[0]))
+		os.Exit(1)
+	}
+	branch := ""
+	for i := 1; i < len(args); i++ {
+		if args[i] == "--branch" && i+1 < len(args) {
+			i++
+			branch = strings.TrimSpace(args[i])
+		}
+	}
+	var result string
+	switch kind {
+	case "request":
+		result, err = metadata.RequestRyuuGame(appID)
+	case "update":
+		result, err = metadata.RequestRyuuUpdate(appID, branch)
+	case "branch":
+		result, err = metadata.RequestRyuuBranch(appID, branch)
+	}
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Ryuu request failed: %v", err))
+		os.Exit(1)
+	}
+	ui.Header("Ryuu Request")
+	ui.Row("AppID", strconv.Itoa(appID))
+	ui.Row("Response", result)
+	ui.Info("Ryuu may take time to process the request. This endpoint's quota behavior is not documented.")
+	ui.Footer()
+	fmt.Println()
+}
+
+func runManifestCommand(args []string) {
+	if len(args) < 2 || args[0] != "repair" {
+		fmt.Println("Usage: stm manifest repair <appid> --depot <depotID> [--manifest <gid>]")
+		return
+	}
+	appID, err := strconv.Atoi(args[1])
+	if err != nil || appID <= 0 {
+		ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[1]))
+		os.Exit(1)
+	}
+	depotID := 0
+	manifestID := ""
+	for i := 2; i < len(args); i++ {
+		switch args[i] {
+		case "--depot":
+			if i+1 >= len(args) {
+				ui.Fail("--depot requires a value")
+				os.Exit(1)
+			}
+			i++
+			depotID, err = strconv.Atoi(args[i])
+			if err != nil || depotID <= 0 {
+				ui.Fail(fmt.Sprintf("Invalid depot ID: %s", args[i]))
+				os.Exit(1)
+			}
+		case "--manifest":
+			if i+1 >= len(args) {
+				ui.Fail("--manifest requires a value")
+				os.Exit(1)
+			}
+			i++
+			manifestID = strings.TrimSpace(args[i])
+		default:
+			ui.Fail(fmt.Sprintf("Unknown manifest flag: %s", args[i]))
+			os.Exit(1)
+		}
+	}
+	if depotID <= 0 {
+		ui.Fail("--depot is required")
+		os.Exit(1)
+	}
+	if manifestID == "" {
+		for _, path := range install.GetSLSsteamConfigPaths() {
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				continue
+			}
+			if value, ok := install.ParseSLSConfig(string(data)).GetMapEntry("ManifestIds", strconv.Itoa(depotID)); ok {
+				manifestID = strings.TrimSpace(value)
+			}
+			break
+		}
+	}
+	if manifestID == "" {
+		ui.Fail("No manifest ID configured for that depot; pass --manifest <gid>")
+		os.Exit(1)
+	}
+
+	ui.Header("Manifest Repair")
+	ui.Row("AppID", strconv.Itoa(appID))
+	ui.Row("Depot", strconv.Itoa(depotID))
+	ui.Row("Manifest", manifestID)
+	if usage, usageErr := metadata.FetchHubcapGenerationUsage(); usageErr == nil {
+		ui.Row("Generation Quota", fmt.Sprintf("%d/%d singles remaining %d", usage.Single.Usage, usage.Single.Limit, usage.Single.Remaining))
+	}
+	data, err := metadata.FetchHubcapGeneratedManifest(depotID, manifestID)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Manifest generation failed: %v", err))
+		os.Exit(1)
+	}
+	written := handoff.SaveManifestToDepotCache(depotID, manifestID, data)
+	if written == 0 {
+		ui.Fail("Generated manifest could not be written to any Steam depot cache directory")
+		os.Exit(1)
+	}
+	ui.Pass(fmt.Sprintf("Generated and seeded manifest for depot %d into %d cache location(s).", depotID, written))
+	ui.Footer()
+	fmt.Println()
+}
+
 func runCloudCommand(args []string) {
 	if len(args) == 0 {
 		showCloudStatus()
@@ -1078,6 +1377,10 @@ func main() {
 
 	case "cloud":
 		runCloudCommand(args)
+	case "manifest":
+		runManifestCommand(args)
+	case "metadata":
+		runMetadataCommand(args)
 
 	case "doctor", "doc", "check":
 		runDoctorCommand(args)
@@ -1508,10 +1811,24 @@ func runCompletionCommand(args []string) {
 
 func runSearchCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm search <game title>")
+		ui.Fail("Usage: stm search [--source steam|hubcap] <game title>")
 		os.Exit(1)
 	}
-	query := strings.Join(args, " ")
+	source := "steam"
+	words := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--source" && i+1 < len(args) {
+			i++
+			source = strings.ToLower(strings.TrimSpace(args[i]))
+			continue
+		}
+		words = append(words, args[i])
+	}
+	query := strings.Join(words, " ")
+	if source == "hubcap" {
+		runHubcapSearch(query)
+		return
+	}
 	ui.Info(fmt.Sprintf("Searching Steam Store for %q...", query))
 	results, err := metadata.SearchStore(query)
 	if err != nil {
@@ -1533,6 +1850,29 @@ func runSearchCommand(args []string) {
 	ui.Footer()
 	fmt.Printf("  %sTo add a game: stm add <appid> [--install] [--provider hubcap|luatools|ryuu]%s\n\n", ui.Subtext, ui.Reset)
 	fmt.Printf("  %sLibrary-only:  stm add <appid> --library-only%s\n\n", ui.Subtext, ui.Reset)
+}
+
+func runHubcapSearch(query string) {
+	if config.GetHubcapKey() == "" {
+		ui.Fail("Hubcap API key is not configured")
+		os.Exit(1)
+	}
+	ui.Info(fmt.Sprintf("Searching Hubcap library for %q...", query))
+	results, err := metadata.SearchHubcapLibrary(query, 50)
+	if err != nil {
+		ui.Fail(fmt.Sprintf("Hubcap search failed: %v", err))
+		os.Exit(1)
+	}
+	ui.Header(fmt.Sprintf("Hubcap Search Results (%d matches)", len(results)))
+	for _, item := range results {
+		manifest := "no"
+		if item.ManifestAvailable {
+			manifest = "yes"
+		}
+		ui.Row(fmt.Sprintf("AppID %-8s", item.GameID), fmt.Sprintf("%-45s manifest %s  %s", item.GameName, manifest, item.ManifestUpdated))
+	}
+	ui.Footer()
+	fmt.Println()
 }
 
 func parseAppIDArg(args []string) (int, bool) {
@@ -2171,7 +2511,7 @@ func renderPreflightReport(report preflight.Report) {
 
 func runAddCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools|ryuu] [--library-only] [--allow-incomplete] [--strict]")
+		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools|ryuu] [--no-provider-preflight] [--hubcap-lua|--hubcap-lua-base] [--branch <name>] [--library-only] [--allow-incomplete] [--strict]")
 		os.Exit(1)
 	}
 	appIDStr := args[0]
@@ -2184,6 +2524,9 @@ func runAddCommand(args []string) {
 	libraryOnly := false
 	allowIncomplete := false
 	strict := false
+	noProviderPreflight := false
+	hubcapMode := ""
+	ryuuBranch := ""
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		switch a {
@@ -2197,6 +2540,19 @@ func runAddCommand(args []string) {
 			allowIncomplete = true
 		case "--strict":
 			strict = true
+		case "--no-provider-preflight":
+			noProviderPreflight = true
+		case "--hubcap-lua":
+			hubcapMode = "lua"
+		case "--hubcap-lua-base":
+			hubcapMode = "lua-base"
+		case "--branch":
+			if i+1 >= len(args) {
+				ui.Fail("--branch requires a value")
+				os.Exit(1)
+			}
+			i++
+			ryuuBranch = strings.TrimSpace(args[i])
 		case "--lock":
 			lockOverride = 1
 		case "--no-lock":
@@ -2308,6 +2664,9 @@ func runAddCommand(args []string) {
 	}
 
 	opts.MetadataPriority = metadataPriority
+	opts.NoProviderPreflight = noProviderPreflight
+	opts.HubcapMode = hubcapMode
+	opts.RyuuBranch = ryuuBranch
 	if owned := config.FamilyOwnedAppIDs(); len(owned) > 0 {
 		opts.OwnedAppIDs = make(map[int]bool)
 		for id := range owned {

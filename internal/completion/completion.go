@@ -15,6 +15,8 @@ var AllCommands = []string{
 	"list",
 	"verify",
 	"config",
+	"metadata",
+	"manifest",
 	"cloud",
 	"doctor",
 	"install",
@@ -137,6 +139,8 @@ _stm() {
                 'list:List unlocked games'
                 'verify:Verify install, saves and achievements for an app'
                 'config:View or set API keys and configuration'
+                'metadata:Inspect provider quotas and coverage'
+                'manifest:Generate or repair a single depot manifest'
                 'cloud:Manage CloudRedirect saves'
                 'doctor:Check hooks, API pipe and ELF architecture'
                 'install:Deploy AceSLS/SLSsteam and CloudRedirect'
@@ -243,6 +247,8 @@ complete -c stm -n "__fish_use_subcommand" -a remove -d "Remove an unlocked game
 complete -c stm -n "__fish_use_subcommand" -a list -d "List unlocked games"
 complete -c stm -n "__fish_use_subcommand" -a verify -d "Verify install, saves and achievements"
 complete -c stm -n "__fish_use_subcommand" -a config -d "View or set API keys"
+complete -c stm -n "__fish_use_subcommand" -a metadata -d "Inspect provider quotas and coverage"
+complete -c stm -n "__fish_use_subcommand" -a manifest -d "Generate or repair a single depot manifest"
 complete -c stm -n "__fish_use_subcommand" -a cloud -d "Manage CloudRedirect saves"
 complete -c stm -n "__fish_use_subcommand" -a doctor -d "Check hooks, API pipe and ELF architecture"
 complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
@@ -257,6 +263,8 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync stats ready help"
+complete -c stm -n "__fish_seen_subcommand_from metadata" -a "status contents audit explain request request-update request-branch help"
+complete -c stm -n "__fish_seen_subcommand_from manifest" -a "repair help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all managed cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l dry-run -d "Preview prune without deleting"

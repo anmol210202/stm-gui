@@ -27,7 +27,9 @@ import (
 )
 
 var (
-	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+	fetchHubcapAppStatus = metadata.FetchHubcapAppStatus
+	fetchHubcapContents  = metadata.FetchHubcapManifestContents
+	fetchHubcapPackage   = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
 		if ignoreBudget {
 			return metadata.FetchHubcapPackageIgnoringBudget(appID, apiKey)
 		}
@@ -112,6 +114,9 @@ type HandoffOptions struct {
 	SelectionAuthoritative bool
 	PreserveUnlistedDLCs   bool
 	IgnoreMetadataBudget   bool
+	NoProviderPreflight    bool
+	HubcapMode             string
+	RyuuBranch             string
 	MetadataPriority       string
 	OwnedAppIDs            map[int]bool
 }
@@ -573,6 +578,13 @@ func resolveLuaToolsMetadata(opts *HandoffOptions) string {
 }
 
 func resolveRyuuMetadata(opts *HandoffOptions) string {
+	if strings.TrimSpace(opts.RyuuBranch) != "" {
+		manifest, err := metadata.FetchRyuuManifestBranch(opts.AppID, opts.RyuuBranch, opts.IgnoreMetadataBudget)
+		if err != nil {
+			return fmt.Sprintf("Ryuu metadata unavailable: %v", err)
+		}
+		return applyProviderManifest(opts, manifest)
+	}
 	return resolveProviderLuaMetadata(opts, "Ryuu", fetchRyuuManifest)
 }
 
@@ -580,6 +592,13 @@ func resolveProviderLuaMetadata(opts *HandoffOptions, label string, fetch func(i
 	manifest, err := fetch(opts.AppID, opts.IgnoreMetadataBudget)
 	if err != nil {
 		return fmt.Sprintf("%s metadata unavailable: %v", label, err)
+	}
+	return applyProviderManifest(opts, manifest)
+}
+
+func applyProviderManifest(opts *HandoffOptions, manifest *metadata.LuaToolsManifest) string {
+	if manifest == nil {
+		return ""
 	}
 	warning := manifest.Warning
 
@@ -791,10 +810,93 @@ func providerLabel(provider string) string {
 	}
 }
 
+func hubcapPreflightCoverage(opts *HandoffOptions) (bool, string, error) {
+	if opts == nil || opts.NoProviderPreflight {
+		return true, "", nil
+	}
+	selected := requiredSelectedDepots(opts)
+	if len(selected) == 0 {
+		return true, "", nil
+	}
+	for id := range selected {
+		if opts.DepotKeys[id] != "" && opts.ManifestIDs[id] != "" {
+			delete(selected, id)
+		}
+	}
+	for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
+		if depot.Shared {
+			delete(selected, depot.ID)
+		}
+	}
+	if len(selected) == 0 {
+		return true, "", nil
+	}
+	status, err := fetchHubcapAppStatus(opts.AppID)
+	if err != nil {
+		return true, "", err
+	}
+	if !status.ManifestFileExists {
+		return false, fmt.Sprintf("Hubcap has no manifest for AppID %d", opts.AppID), nil
+	}
+	contents, err := fetchHubcapContents(opts.AppID)
+	if err != nil {
+		return true, "", err
+	}
+	covered := make(map[int]bool, len(contents.Manifests))
+	for _, item := range contents.Manifests {
+		id, err := strconv.Atoi(strings.TrimSpace(item.DepotID))
+		if err == nil && id > 0 {
+			covered[id] = true
+		}
+	}
+	var missing []int
+	for id := range selected {
+		if !covered[id] {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Ints(missing)
+		return false, fmt.Sprintf("Hubcap manifest does not cover selected depot(s) %v", missing), nil
+	}
+	return true, fmt.Sprintf("Hubcap manifest covers %d selected depot(s)", len(selected)), nil
+}
+
 func applyHubcapMetadata(opts *HandoffOptions) (string, bool, string, *metadata.HubcapPackage) {
 	hubcapKey := config.GetHubcapKey()
 	if hubcapKey == "" {
 		return "skipped (no API key)", false, "skipped (no API key)", nil
+	}
+	if opts.HubcapMode == "lua" || opts.HubcapMode == "lua-base" {
+		luaOpts := cloneHandoffOptions(opts)
+		manifest, err := metadata.FetchHubcapLua(opts.AppID, opts.HubcapMode == "lua-base", opts.IgnoreMetadataBudget)
+		if err != nil {
+			status := fmt.Sprintf("unavailable: %v", err)
+			return status, false, status, nil
+		}
+		warning := applyProviderManifest(luaOpts, manifest)
+		mergeHandoffOptions(opts, luaOpts)
+		if opts.SelectionAuthoritative {
+			filterSelectedDepotMaps(opts)
+		}
+		ready := metadataCoversSelectedDepots(opts)
+		status := fmt.Sprintf("applied %d depot key(s) and %d manifest ID(s)", len(luaOpts.DepotKeys), len(luaOpts.ManifestIDs))
+		if warning != "" {
+			status += "; " + warning
+		}
+		reason := ""
+		if !ready {
+			reason = "insufficient coverage for selected depots"
+		}
+		return status, ready, reason, nil
+	}
+
+	preflightNote := ""
+	if ok, detail, err := hubcapPreflightCoverage(opts); err == nil {
+		if !ok {
+			return "preflight: " + detail, false, detail, nil
+		}
+		preflightNote = detail
 	}
 
 	pkg, err := fetchHubcapPackage(opts.AppID, hubcapKey, opts.IgnoreMetadataBudget)
@@ -805,6 +907,9 @@ func applyHubcapMetadata(opts *HandoffOptions) (string, bool, string, *metadata.
 
 	status := "checked (no metadata for this app)"
 	reason := "no metadata for this app"
+	if preflightNote != "" {
+		status = preflightNote + "; " + status
+	}
 	ready := false
 	if len(pkg.DepotKeys) > 0 || len(pkg.ManifestIDs) > 0 {
 		mergeDepotMetadata(opts.DepotKeys, opts.ManifestIDs, pkg.DepotKeys, pkg.ManifestIDs)
@@ -1709,4 +1814,10 @@ func saveManifestToDepotCache(depotID int, manifestGID string, data []byte) int 
 		}
 	}
 	return written
+}
+
+// SaveManifestToDepotCache writes a generated manifest into the local Steam
+// depot cache directories.
+func SaveManifestToDepotCache(depotID int, manifestGID string, data []byte) int {
+	return saveManifestToDepotCache(depotID, manifestGID, data)
 }
