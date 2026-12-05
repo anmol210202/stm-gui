@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -1559,6 +1560,98 @@ func TestTUICloudScanFailureKeepsCachedApps(t *testing.T) {
 	}
 	if updated.cloudStatus.ScanState != "error" {
 		t.Fatalf("expected error scan state, got %q", updated.cloudStatus.ScanState)
+	}
+}
+
+func TestCloudScanDue(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	status := func(scanned string, installed, authenticated bool) *cloud.CloudStatus {
+		return &cloud.CloudStatus{CLIInstalled: installed, Authenticated: authenticated, ScannedAt: scanned}
+	}
+
+	cases := []struct {
+		name        string
+		status      *cloud.CloudStatus
+		lastAttempt time.Time
+		want        bool
+	}{
+		{name: "nil status", status: nil, want: false},
+		{name: "not installed", status: status("", false, true), want: false},
+		{name: "not authenticated", status: status("", true, false), want: false},
+		{name: "fresh scan", status: status(now.Add(-4*time.Minute).Format(time.RFC3339), true, true), want: false},
+		{name: "stale scan", status: status(now.Add(-6*time.Minute).Format(time.RFC3339), true, true), want: true},
+		{name: "no scan", status: status("", true, true), want: true},
+		{name: "recent attempt", status: status("", true, true), lastAttempt: now.Add(-time.Minute), want: false},
+		{name: "stale scan recent attempt", status: status(now.Add(-6*time.Minute).Format(time.RFC3339), true, true), lastAttempt: now.Add(-time.Minute), want: false},
+		{name: "invalid scan old attempt", status: status("invalid", true, true), lastAttempt: now.Add(-6 * time.Minute), want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cloudScanDue(tc.status, tc.lastAttempt, now); got != tc.want {
+				t.Fatalf("cloudScanDue() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTUICloudScanHonorsTTL(t *testing.T) {
+	setupTUITestEnv(t)
+
+	fresh := &cloud.CloudStatus{
+		Provider:      "gdrive",
+		Authenticated: true,
+		CLIInstalled:  true,
+		ScannedAt:     time.Now().Add(-time.Minute).Format(time.RFC3339),
+		Apps:          []cloud.CloudApp{{AccountID: "999", AppID: 200900, Name: "Portal 2"}},
+	}
+	m := initialModel()
+	m.activeTab = tabCloud
+	next, _ := m.Update(cloudStatusDoneMsg{status: fresh})
+	if updated := next.(model); updated.cloudScanPending {
+		t.Fatal("expected fresh cloud cache to skip automatic scan")
+	}
+
+	stale := *fresh
+	stale.ScannedAt = time.Now().Add(-6 * time.Minute).Format(time.RFC3339)
+	m = initialModel()
+	m.activeTab = tabCloud
+	next, cmd := m.Update(cloudStatusDoneMsg{status: &stale})
+	updated := next.(model)
+	if !updated.cloudScanPending {
+		t.Fatal("expected stale cloud cache to start automatic scan")
+	}
+	if cmd == nil {
+		t.Fatal("expected scan command for stale cloud cache")
+	}
+}
+
+func TestTUICloudRefreshForcesScan(t *testing.T) {
+	setupTUITestEnv(t)
+
+	fresh := &cloud.CloudStatus{
+		Provider:      "gdrive",
+		Authenticated: true,
+		CLIInstalled:  true,
+		ScannedAt:     time.Now().Add(-time.Minute).Format(time.RFC3339),
+		Apps:          []cloud.CloudApp{{AccountID: "999", AppID: 200900, Name: "Portal 2"}},
+	}
+	m := initialModel()
+	m.activeTab = tabCloud
+	m.cloudStatus = fresh
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	updated := next.(model)
+	if !updated.cloudForceScan {
+		t.Fatal("expected refresh to force the next cloud scan")
+	}
+
+	next, cmd := updated.Update(cloudStatusDoneMsg{status: fresh})
+	updated = next.(model)
+	if !updated.cloudScanPending {
+		t.Fatal("expected forced refresh to start a cloud scan")
+	}
+	if cmd == nil {
+		t.Fatal("expected scan command for forced refresh")
 	}
 }
 

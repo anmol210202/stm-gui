@@ -38,6 +38,7 @@ const (
 	defaultSeparatorWidth    = 72
 	settingsInputPlaceholder = "Paste API key..."
 	luaToolsLumenSession     = "available via Lumen session"
+	cloudScanTTL             = 5 * time.Minute
 )
 
 type tabIndex int
@@ -118,10 +119,12 @@ type model struct {
 	// System Status
 	systemStatus slsapi.SystemStatus
 
-	cloudStatus       *cloud.CloudStatus
-	selectedCloudIdx  int
-	cloudScrollOffset int
-	cloudScanPending  bool
+	cloudStatus          *cloud.CloudStatus
+	selectedCloudIdx     int
+	cloudScrollOffset    int
+	cloudScanPending     bool
+	cloudForceScan       bool
+	cloudLastScanAttempt time.Time
 
 	// Settings & Key Cache
 	hubcapKey                string
@@ -1345,6 +1348,21 @@ func refreshCloudCmd() tea.Cmd {
 	}
 }
 
+func cloudScanDue(status *cloud.CloudStatus, lastAttempt, now time.Time) bool {
+	if status == nil || !status.CLIInstalled || !status.Authenticated {
+		return false
+	}
+	if status.ScannedAt != "" {
+		if scannedAt, err := time.Parse(time.RFC3339, status.ScannedAt); err == nil && now.Sub(scannedAt) < cloudScanTTL {
+			return false
+		}
+	}
+	if !lastAttempt.IsZero() && now.Sub(lastAttempt) < cloudScanTTL {
+		return false
+	}
+	return true
+}
+
 func scanCloudCmd() tea.Cmd {
 	return func() tea.Msg {
 		result, err := cloud.ScanCloudApps()
@@ -1681,6 +1699,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case cloudStatusDoneMsg:
 		m.loading = false
+		forceScan := m.cloudForceScan
+		m.cloudForceScan = false
 		if msg.err != nil {
 			m.statusMsg = fmt.Sprintf("Cloud error: %v", msg.err)
 			break
@@ -1693,8 +1713,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cloudStatus != nil && m.cloudStatus.ScanState == "cached" && len(m.cloudStatus.Apps) == 0 {
 			m.statusMsg = "No cloud save entries found"
 		}
-		if m.activeTab == tabCloud && m.cloudStatus != nil && m.cloudStatus.CLIInstalled && m.cloudStatus.Authenticated && !m.cloudScanPending {
+		if m.activeTab == tabCloud && !m.cloudScanPending && (forceScan || cloudScanDue(m.cloudStatus, m.cloudLastScanAttempt, time.Now())) {
 			m.cloudScanPending = true
+			m.cloudLastScanAttempt = time.Now()
 			m.cloudStatus.ScanState = "scanning"
 			cmds = append(cmds, scanCloudCmd())
 		}
@@ -2211,6 +2232,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
 				cmds = append(cmds, beginLoading(&m))
 				if m.activeTab == tabCloud {
+					m.cloudForceScan = true
 					cmds = append(cmds, refreshCloudCmd())
 				} else {
 					cmds = append(cmds, refreshLibraryCmd())
@@ -3051,7 +3073,11 @@ func (m model) cloudListContent() string {
 	if st.ScanState != "" {
 		lastChecked += "  (" + st.ScanState + ")"
 	}
-	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Checked:"), lipgloss.NewStyle().Foreground(ColorText).Render(lastChecked)))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Checked:"), lipgloss.NewStyle().Foreground(ColorText).Render(lastChecked)))
+	if st.ScannedAt != "" {
+		b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Scanned:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.ScannedAt)))
+	}
+	b.WriteString("\n")
 
 	b.WriteString(fmt.Sprintf("  %s (%d total):\n\n", lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render("✦ Cloud Apps"), len(st.Apps)))
 	if len(st.Apps) == 0 {
