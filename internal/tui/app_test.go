@@ -17,6 +17,7 @@ import (
 	"stm/internal/assurance"
 	"stm/internal/cloud"
 	"stm/internal/config"
+	"stm/internal/depotplan"
 	"stm/internal/handoff"
 	"stm/internal/install"
 	"stm/internal/metadata"
@@ -1290,6 +1291,106 @@ func TestTUIDepotReadinessMarksMissingKeyAndManifest(t *testing.T) {
 	}
 	if got := m.depotReadiness(metadata.AppDepot{ID: 622}); !strings.Contains(got, "no key") || !strings.Contains(got, "no manifest") {
 		t.Fatalf("unexpected readiness: %q", got)
+	}
+}
+
+func TestTUIDepotReadinessMarksCachedMetadata(t *testing.T) {
+	m := model{
+		depotKeyReady:       map[int]bool{4329262: true},
+		depotManifestReady:  map[int]bool{4329262: true},
+		depotKeySource:      map[int]depotplan.Source{4329262: "lua.tools cache"},
+		depotManifestSource: map[int]depotplan.Source{4329262: "lua.tools cache"},
+	}
+	got := m.depotReadiness(metadata.AppDepot{ID: 4329262})
+	if !strings.Contains(got, "key: lua.tools cache") || !strings.Contains(got, "manifest: lua.tools cache") {
+		t.Fatalf("expected cached source labels, got %q", got)
+	}
+}
+
+func TestTUIDepotReadinessMarksDisabledPlanDepot(t *testing.T) {
+	m := model{
+		depotKeyReady:      map[int]bool{4329262: true},
+		depotManifestReady: map[int]bool{4329262: true},
+		depotPlan: depotplan.Plan{Depots: []depotplan.Depot{{
+			AppDepot: metadata.AppDepot{ID: 4329262},
+			Disabled: true,
+		}}},
+	}
+	if got := m.depotReadiness(metadata.AppDepot{ID: 4329262}); !strings.Contains(got, "disabled") {
+		t.Fatalf("expected disabled label, got %q", got)
+	}
+}
+
+func TestTUIApplyDepotCatalogFallsBackToCachedProtonBase(t *testing.T) {
+	home := setupTUITestEnv(t)
+
+	cacheDir := filepath.Join(home, ".local", "state", "stm", "cache", "luatools")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("a", 64)
+	lua := fmt.Sprintf(`addappid(4329262, 1, "%s")
+setManifestid(4329262, "4898220326903704656")
+-- Missing Depots: 4329263, 4329264
+`, key)
+	if err := os.WriteFile(filepath.Join(cacheDir, "4329260.lua"), []byte(lua), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath, err := handoff.ResolveConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig("")
+	mgr.EnsureStandardSchema()
+	mgr.AddAppID("AdditionalApps", 4329260)
+	if err := mgr.SaveWithBackup(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	m := initialModel()
+	m.activeDetails = &metadata.GameInfo{AppID: 4329260}
+	m.applyDepotCatalog([]metadata.AppDepot{
+		{ID: 4329262, Role: "base", OSList: []string{"windows"}, Size: 5262199282},
+		{ID: 4329263, Role: "base", OSList: []string{"macos"}, Size: 4939212390},
+		{ID: 4329264, Role: "base", OSList: []string{"linux"}, Size: 4939212390},
+	})
+
+	if m.selectedDepots[4329264] {
+		t.Fatal("unready native linux base should not stay selected when cached windows metadata exists")
+	}
+	if !m.selectedDepots[4329262] {
+		t.Fatal("expected cached windows base to be selected via proton")
+	}
+	if m.selectedDepots[4329263] {
+		t.Fatal("macos base must not be selected on linux")
+	}
+	if got := m.depotReadiness(metadata.AppDepot{ID: 4329262}); !strings.Contains(got, "lua.tools cache") {
+		t.Fatalf("expected cached source in readiness, got %q", got)
+	}
+}
+
+func TestTUIDepotToggleKeepsPlatformBasesExclusive(t *testing.T) {
+	m := model{
+		depotCatalog: []metadata.AppDepot{
+			{ID: 4329264, Role: "base", OSList: []string{"linux"}},
+			{ID: 4329262, Role: "base", OSList: []string{"windows"}},
+		},
+		selectedDepots: map[int]bool{4329264: true},
+		selectedDLCs:   map[int]bool{},
+	}
+	for i, row := range m.depotRows() {
+		if row.header == "" && row.depot.ID == 4329262 {
+			m.depotCursor = i
+			break
+		}
+	}
+	m.toggleDepotRow()
+	if m.selectedDepots[4329264] {
+		t.Fatal("selecting the windows base should unselect the linux base")
+	}
+	if !m.selectedDepots[4329262] {
+		t.Fatal("expected windows base to be selected")
 	}
 }
 

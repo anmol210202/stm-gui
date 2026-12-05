@@ -2,6 +2,10 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch.
 
+## Unreleased
+
+Depot selection now resolves local metadata coverage before choosing a platform base. Readiness includes SLSsteam config, the keystore, and cached lua.tools/Hubcap metadata, with the source shown in the TUI and `stm plan`. If a native base depot has no key or manifest and a Windows/Proton base has cached metadata, the Proton base is selected automatically. Explicit `DepotBlacklist` entries are still respected and produce an actionable warning instead of being overridden. Selecting one platform-specific base depot now unselects the other platform bases for that app.
+
 ## v3.7.1
 
 Updated the bundled SLSsteam component to `20261202213223` (`SLSsteam-x86_64-Any-release.7z`). The release fixes outgoing packet stalls, improves CDKey injection, changes the encrypted ticket format to the `steam_api`-compatible one, and stops `SafeMode`/`WarnHashMissmatch` from hanging when there is no internet.

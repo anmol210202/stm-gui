@@ -1947,7 +1947,17 @@ func runPlanCommand(args []string) {
 	if len(plan.Depots) > 0 {
 		fmt.Printf("\n  %sDepot readiness:%s\n", ui.Bold, ui.Reset)
 		for _, depot := range plan.Depots {
-			ui.Row(fmt.Sprintf("  depot %s", depot.DepotID), fmt.Sprintf("key %s, manifest %s", yesNo(depot.KeyReady), yesNo(depot.ManifestReady)))
+			detail := fmt.Sprintf("key %s, manifest %s", yesNo(depot.KeyReady), yesNo(depot.ManifestReady))
+			if depot.KeySource != "" && depot.KeySource != "config" {
+				detail += fmt.Sprintf("; key from %s", depot.KeySource)
+			}
+			if depot.ManifestSource != "" && depot.ManifestSource != "config" {
+				detail += fmt.Sprintf("; manifest from %s", depot.ManifestSource)
+			}
+			if depot.Selected {
+				detail += "; selected"
+			}
+			ui.Row(fmt.Sprintf("  depot %s", depot.DepotID), detail)
 		}
 	}
 	if len(plan.Actions) > 0 {

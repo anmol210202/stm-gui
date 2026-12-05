@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 
 	"stm/internal/assurance"
+	"stm/internal/depotplan"
 	"stm/internal/handoff"
 	"stm/internal/install"
 	"stm/internal/metadata"
@@ -15,9 +17,14 @@ import (
 )
 
 type DepotPlan struct {
-	DepotID       string `json:"depot_id"`
-	KeyReady      bool   `json:"key_ready"`
-	ManifestReady bool   `json:"manifest_ready"`
+	DepotID        string `json:"depot_id"`
+	KeyReady       bool   `json:"key_ready"`
+	ManifestReady  bool   `json:"manifest_ready"`
+	KeySource      string `json:"key_source,omitempty"`
+	ManifestSource string `json:"manifest_source,omitempty"`
+	Selected       bool   `json:"selected,omitempty"`
+	Runnable       bool   `json:"runnable,omitempty"`
+	Native         bool   `json:"native,omitempty"`
 }
 
 type Plan struct {
@@ -47,6 +54,12 @@ type Input struct {
 	ManifestIDs      map[string]string
 	ConfigKeys       map[string]string
 	ConfigManifests  map[string]string
+	CachedKeys       map[string]string
+	CachedManifests  map[string]string
+	CachedKeySources map[string]string
+	CachedManSources map[string]string
+	SelectedDepots   map[string]bool
+	DepotWarnings    []string
 	RegisteredAppIDs []int
 	Saves            assurance.SaveStatus
 	Achievements     assurance.AchievementStatus
@@ -56,17 +69,22 @@ type Input struct {
 
 func Collect(appID int, name, appType string, dlcIDs []int, language string) Input {
 	input := Input{
-		AppID:           appID,
-		Name:            name,
-		Type:            appType,
-		Language:        language,
-		DLCIDs:          dlcIDs,
-		Keys:            map[string]string{},
-		ManifestIDs:     map[string]string{},
-		ConfigKeys:      map[string]string{},
-		ConfigManifests: map[string]string{},
-		Saves:           assurance.CheckSaves(),
-		Achievements:    assurance.CheckAchievements(appID, dlcIDs),
+		AppID:            appID,
+		Name:             name,
+		Type:             appType,
+		Language:         language,
+		DLCIDs:           dlcIDs,
+		Keys:             map[string]string{},
+		ManifestIDs:      map[string]string{},
+		ConfigKeys:       map[string]string{},
+		ConfigManifests:  map[string]string{},
+		CachedKeys:       map[string]string{},
+		CachedManifests:  map[string]string{},
+		CachedKeySources: map[string]string{},
+		CachedManSources: map[string]string{},
+		SelectedDepots:   map[string]bool{},
+		Saves:            assurance.CheckSaves(),
+		Achievements:     assurance.CheckAchievements(appID, dlcIDs),
 	}
 
 	if input.Name == "" {
@@ -75,11 +93,24 @@ func Collect(appID int, name, appType string, dlcIDs []int, language string) Inp
 	if input.Language == "" {
 		input.Language = "english"
 	}
-	for _, depot := range metadata.ResolveDepotCatalog(appID) {
+	catalog := metadata.ResolveDepotCatalog(appID)
+	plan := depotplan.Load(appID, catalog, runtime.GOOS)
+	for _, depot := range plan.Depots {
 		if depot.ID > 0 {
 			input.DepotIDs = append(input.DepotIDs, depot.ID)
+			id := strconv.Itoa(depot.ID)
+			input.SelectedDepots[id] = depot.Selected
+			if depot.Key.Available() {
+				input.CachedKeys[id] = depot.Key.Value
+				input.CachedKeySources[id] = string(depot.Key.Source)
+			}
+			if depot.Manifest.Available() {
+				input.CachedManifests[id] = depot.Manifest.Value
+				input.CachedManSources[id] = string(depot.Manifest.Source)
+			}
 		}
 	}
+	input.DepotWarnings = append(input.DepotWarnings, plan.Warnings...)
 
 	if ks, err := metadata.LoadKeyStore(); err == nil && ks != nil {
 		for id, key := range ks.DepotKeys {
@@ -140,17 +171,44 @@ func Build(input Input) Plan {
 	}
 	for id := range depotIDs {
 		key := input.Keys[id]
+		keySource := ""
 		if key == "" {
 			key = input.ConfigKeys[id]
+			if key != "" {
+				keySource = string(depotplan.SourceConfig)
+			}
+		} else {
+			keySource = string(depotplan.SourceKeyStore)
+		}
+		if key == "" {
+			key = input.CachedKeys[id]
+			if key != "" {
+				keySource = input.CachedKeySources[id]
+			}
 		}
 		manifest := input.ManifestIDs[id]
+		manifestSource := ""
 		if manifest == "" {
 			manifest = input.ConfigManifests[id]
+			if manifest != "" {
+				manifestSource = string(depotplan.SourceConfig)
+			}
+		} else {
+			manifestSource = string(depotplan.SourceKeyStore)
+		}
+		if manifest == "" {
+			manifest = input.CachedManifests[id]
+			if manifest != "" {
+				manifestSource = input.CachedManSources[id]
+			}
 		}
 		plan.Depots = append(plan.Depots, DepotPlan{
-			DepotID:       id,
-			KeyReady:      key != "",
-			ManifestReady: manifest != "",
+			DepotID:        id,
+			KeyReady:       key != "",
+			ManifestReady:  manifest != "",
+			KeySource:      keySource,
+			ManifestSource: manifestSource,
+			Selected:       input.SelectedDepots[id],
 		})
 	}
 	sort.Slice(plan.Depots, func(i, j int) bool {
@@ -216,6 +274,7 @@ func Build(input Input) Plan {
 
 	plan.Warnings = append(plan.Warnings, input.Saves.Warnings...)
 	plan.Warnings = append(plan.Warnings, input.Achievements.Warnings...)
+	plan.Warnings = append(plan.Warnings, input.DepotWarnings...)
 	plan.Warnings = appendUnique(plan.Warnings,
 		fmt.Sprintf("Steam controls depot language selection (%s); set it in Steam > Settings > Downloads before installing", plan.Language))
 	return plan

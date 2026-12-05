@@ -17,6 +17,7 @@ import (
 	"stm/internal/appstate"
 	"stm/internal/assurance"
 	"stm/internal/config"
+	"stm/internal/depotplan"
 	"stm/internal/install"
 	"stm/internal/metadata"
 	"stm/internal/nativeplugins"
@@ -829,21 +830,7 @@ func applyLuaToolsMetadata(opts *HandoffOptions) (string, bool, string, []int) {
 }
 
 func missingSelectedDepots(opts *HandoffOptions) []int {
-	required := make(map[int]bool)
-	if opts.SelectedDepots != nil {
-		for depotID, selected := range opts.SelectedDepots {
-			if selected && depotID > 0 {
-				required[depotID] = true
-			}
-		}
-	} else {
-		for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
-			if depot.ID <= 0 || depot.Shared || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
-				continue
-			}
-			required[depot.ID] = true
-		}
-	}
+	required := requiredSelectedDepots(opts)
 	var missing []int
 	for depotID := range required {
 		if opts.DepotKeys[depotID] == "" || opts.ManifestIDs[depotID] == "" {
@@ -854,7 +841,7 @@ func missingSelectedDepots(opts *HandoffOptions) []int {
 	return missing
 }
 
-func metadataCoversSelectedDepots(opts *HandoffOptions) bool {
+func requiredSelectedDepots(opts *HandoffOptions) map[int]bool {
 	required := make(map[int]bool)
 	if opts.SelectedDepots != nil {
 		for depotID, selected := range opts.SelectedDepots {
@@ -862,14 +849,47 @@ func metadataCoversSelectedDepots(opts *HandoffOptions) bool {
 				required[depotID] = true
 			}
 		}
-	} else {
-		for _, depot := range metadata.ResolveDepotCatalog(opts.AppID) {
-			if depot.ID <= 0 || depot.Shared || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
-				continue
-			}
-			required[depot.ID] = true
+		return required
+	}
+
+	keys := make(map[int]depotplan.Value, len(opts.DepotKeys))
+	manifests := make(map[int]depotplan.Value, len(opts.ManifestIDs))
+	for id, key := range opts.DepotKeys {
+		if id > 0 && strings.TrimSpace(key) != "" {
+			keys[id] = depotplan.Value{Value: key, Source: depotplan.SourceConfig}
 		}
 	}
+	for id, manifest := range opts.ManifestIDs {
+		if id > 0 && strings.TrimSpace(manifest) != "" {
+			manifests[id] = depotplan.Value{Value: manifest, Source: depotplan.SourceConfig}
+		}
+	}
+	blacklisted := make(map[int]bool, len(opts.BlacklistedDepots))
+	for _, id := range opts.BlacklistedDepots {
+		if id > 0 {
+			blacklisted[id] = true
+		}
+	}
+	configPath := filepath.Join(slsapi.ResolveSLSConfigDir(), "config.yaml")
+	if data, err := os.ReadFile(configPath); err == nil {
+		mgr := install.ParseSLSConfig(string(data))
+		for _, id := range mgr.GetAppIDs("DepotBlacklist") {
+			if id > 0 {
+				blacklisted[id] = true
+			}
+		}
+	}
+	plan := depotplan.Build(opts.AppID, metadata.ResolveDepotCatalog(opts.AppID), runtime.GOOS, keys, manifests, blacklisted)
+	for depotID, selected := range plan.Selected {
+		if selected {
+			required[depotID] = true
+		}
+	}
+	return required
+}
+
+func metadataCoversSelectedDepots(opts *HandoffOptions) bool {
+	required := requiredSelectedDepots(opts)
 	if len(required) == 0 {
 		return len(opts.DepotKeys) > 0 && len(opts.ManifestIDs) > 0
 	}

@@ -190,13 +190,16 @@ Metadata comes from Steam’s local `appinfo.vdf`, then from a Lua-derived catal
 * `o` — open the highlighted depot on SteamDB; in the DLC view, open the app’s package list.
 * Shared/runtime depots stay selected and cannot be removed.
 * Depots tagged only for another OS start unselected; Windows depots are usable on Linux through Proton.
-* If a game has both a native base depot and a Windows/Proton base depot, the native one is selected by default. You can still enable the other manually.
+* Readiness uses SLSsteam config, the keystore, and cached lua.tools/Hubcap metadata. Cached entries are shown with their source, for example `key: lua.tools cache`.
+* If a game has both a native base depot and a Windows/Proton base depot, the native one is preferred when it has a key and manifest. If it does not, and the Windows depot has cached metadata, the Windows depot is selected through Proton automatically.
+* If the alternative base is in `DepotBlacklist`, it stays disabled and a warning names the depot and the missing metadata.
+* Selecting a platform-specific base depot unselects the other platform base depots for that app.
 * `D` or `Esc` — return to details.
 * The selected-size line updates as you toggle.
 
 Use this when a Lua file lists multiple base or DLC depot variants. Deselecting a depot also adds it to SLSsteam's `DepotBlacklist`, so Steam does not request it and fail on a missing key; reselecting it removes the blacklist entry. Re-importing a Lua or zip source for the same app clears that app's old source-derived blacklist entries first, so switching from Hubcap to Luie does not keep stale exclusions. Files already downloaded remain until Steam removes or verifies them.
 
-`stm add` warns when it detects more than one large base depot (over 10 GiB) that is compatible with the current platform, and points to the TUI selector. It does not choose a regional or edition variant automatically. Depots tagged only for another OS are ignored; Windows depots are treated as usable on Linux through Proton. If a native base depot exists, the Windows/Proton base depot is not counted as a duplicate.
+`stm add` warns when it detects more than one large base depot (over 10 GiB) that is compatible with the current platform, and points to the TUI selector. It does not choose a regional or edition variant automatically. Depots tagged only for another OS are ignored; Windows depots are treated as usable on Linux through Proton. If a native base depot exists, the Windows/Proton base depot is not counted as a duplicate. `stm plan` reports the key/manifest source for each depot and whether it is selected.
 
 **Cloud Saves**
 

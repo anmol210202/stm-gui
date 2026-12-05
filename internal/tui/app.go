@@ -5,9 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -26,6 +24,7 @@ import (
 	"stm/internal/cheevo"
 	"stm/internal/cloud"
 	"stm/internal/config"
+	"stm/internal/depotplan"
 	"stm/internal/handoff"
 	"stm/internal/install"
 	"stm/internal/metadata"
@@ -106,6 +105,9 @@ type model struct {
 	depotCatalog        []metadata.AppDepot
 	depotKeyReady       map[int]bool
 	depotManifestReady  map[int]bool
+	depotKeySource      map[int]depotplan.Source
+	depotManifestSource map[int]depotplan.Source
+	depotPlan           depotplan.Plan
 	depotCatalogPending bool
 	detailsDLCIdx       int
 	depotCursor         int
@@ -233,80 +235,38 @@ type appPostDoneMsg struct {
 	err    error
 }
 
-func configuredDepotBlacklist() map[int]bool {
-	path := filepath.Join(slsapi.ResolveSLSConfigDir(), "config.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
+func (m *model) updateDepotReadiness() {
+	appID := 0
+	if m.activeDetails != nil {
+		appID = m.activeDetails.AppID
 	}
-	mgr := install.ParseSLSConfig(string(data))
-	blacklist := make(map[int]bool)
-	for _, id := range mgr.GetAppIDs("DepotBlacklist") {
-		if id > 0 {
-			blacklist[id] = true
+	m.depotPlan = depotplan.Load(appID, m.depotCatalog, runtime.GOOS)
+	m.depotKeyReady = make(map[int]bool, len(m.depotPlan.Depots))
+	m.depotManifestReady = make(map[int]bool, len(m.depotPlan.Depots))
+	m.depotKeySource = make(map[int]depotplan.Source, len(m.depotPlan.Depots))
+	m.depotManifestSource = make(map[int]depotplan.Source, len(m.depotPlan.Depots))
+	for _, depot := range m.depotPlan.Depots {
+		m.depotKeyReady[depot.ID] = depot.Key.Available()
+		m.depotManifestReady[depot.ID] = depot.Manifest.Available()
+		if depot.Key.Available() {
+			m.depotKeySource[depot.ID] = depot.Key.Source
 		}
-	}
-	return blacklist
-}
-
-func configuredDepotReadiness() (map[int]bool, map[int]bool) {
-	keys := make(map[int]bool)
-	manifests := make(map[int]bool)
-	if ks, err := metadata.LoadKeyStore(); err == nil && ks != nil {
-		for id, key := range ks.DepotKeys {
-			if depotID, err := strconv.Atoi(id); err == nil && depotID > 0 && key != "" {
-				keys[depotID] = true
-			}
-		}
-		for id, manifest := range ks.ManifestIDs {
-			if depotID, err := strconv.Atoi(id); err == nil && depotID > 0 && manifest != "" {
-				manifests[depotID] = true
-			}
+		if depot.Manifest.Available() {
+			m.depotManifestSource[depot.ID] = depot.Manifest.Source
 		}
 	}
-	for _, path := range install.GetSLSsteamConfigPaths() {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		mgr := install.ParseSLSConfig(string(data))
-		for id, key := range mgr.GetMapEntries("DecryptionKeys") {
-			depotID, err := strconv.Atoi(id)
-			if err == nil && depotID > 0 && key != "" {
-				keys[depotID] = true
-			}
-		}
-		for id, manifest := range mgr.GetMapEntries("ManifestIds") {
-			depotID, err := strconv.Atoi(id)
-			if err == nil && depotID > 0 && manifest != "" {
-				manifests[depotID] = true
-			}
-		}
-		break
-	}
-	return keys, manifests
 }
 
 func (m *model) applyDepotCatalog(catalog []metadata.AppDepot) {
 	m.depotCatalog = catalog
 	m.depotCatalogPending = false
-	m.depotKeyReady, m.depotManifestReady = configuredDepotReadiness()
-	m.selectedDepots = make(map[int]bool, len(catalog))
+	m.updateDepotReadiness()
+	m.selectedDepots = m.depotPlan.SelectedIDs()
 	if m.selectedDLCs == nil {
 		m.selectedDLCs = make(map[int]bool)
 	}
-	configured := configuredDepotBlacklist()
-	preferNative := metadata.HasNativeBase(catalog, runtime.GOOS)
-	for _, depot := range catalog {
-		selected := !depot.Blacklisted && depot.RunsOn(runtime.GOOS)
-		if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
-			selected = false
-		}
-		if configured[depot.ID] && !depot.Blacklisted && !depot.Shared {
-			selected = false
-		}
-		m.selectedDepots[depot.ID] = selected
-		if selected && depot.DLCAppID > 0 {
+	for _, depot := range m.depotPlan.Depots {
+		if depot.Selected && depot.DLCAppID > 0 {
 			if _, exists := m.selectedDLCs[depot.DLCAppID]; !exists {
 				m.selectedDLCs[depot.DLCAppID] = true
 			}
@@ -641,22 +601,49 @@ func (m model) depotLabel(depot metadata.AppDepot) string {
 	}
 	if len(depot.OSList) > 0 {
 		label += "  [" + strings.Join(depot.OSList, ",") + "]"
+		switch {
+		case depot.NativeOn(runtime.GOOS):
+			label += " [native]"
+		case depot.RunsOn(runtime.GOOS):
+			label += " [proton]"
+		default:
+			label += " [other OS]"
+		}
 	}
 	return label
 }
 
 func (m model) depotReadiness(depot metadata.AppDepot) string {
-	if depot.Shared || depot.Blacklisted {
+	if depot.Shared {
 		return ""
 	}
-	var missing []string
-	if m.depotKeyReady != nil && !m.depotKeyReady[depot.ID] {
-		missing = append(missing, "no key")
+	var parts []string
+	keyReady := m.depotKeyReady != nil && m.depotKeyReady[depot.ID]
+	manifestReady := m.depotManifestReady != nil && m.depotManifestReady[depot.ID]
+	keySource := m.depotKeySource[depot.ID]
+	manifestSource := m.depotManifestSource[depot.ID]
+
+	if !keyReady {
+		parts = append(parts, "no key")
+	} else if keySource != "" && keySource != depotplan.SourceConfig {
+		parts = append(parts, "key: "+string(keySource))
 	}
-	if m.depotManifestReady != nil && !m.depotManifestReady[depot.ID] {
-		missing = append(missing, "no manifest")
+	if !manifestReady {
+		parts = append(parts, "no manifest")
+	} else if manifestSource != "" && manifestSource != depotplan.SourceConfig {
+		parts = append(parts, "manifest: "+string(manifestSource))
 	}
-	return strings.Join(missing, ", ")
+	if depot.Blacklisted {
+		parts = append(parts, "disabled")
+	} else if len(m.depotPlan.Depots) > 0 {
+		for _, planned := range m.depotPlan.Depots {
+			if planned.ID == depot.ID && planned.Disabled {
+				parts = append(parts, "disabled")
+				break
+			}
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (m *model) focusFirstDepot() {
@@ -700,6 +687,16 @@ func (m *model) toggleDepotRow() {
 	}
 	selected := !m.selectedDepots[depot.ID]
 	m.selectedDepots[depot.ID] = selected
+	if selected && depot.Role == "base" && len(depot.OSList) > 0 {
+		for _, candidate := range m.depotCatalog {
+			if candidate.ID == depot.ID || candidate.Role != "base" || len(candidate.OSList) == 0 {
+				continue
+			}
+			if !sameOSList(candidate.OSList, depot.OSList) {
+				m.selectedDepots[candidate.ID] = false
+			}
+		}
+	}
 	if depot.DLCAppID > 0 {
 		anySelected := false
 		for _, candidate := range m.depotCatalog {
@@ -712,16 +709,51 @@ func (m *model) toggleDepotRow() {
 	}
 }
 
+func sameOSList(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := make(map[string]int, len(left))
+	for _, value := range left {
+		seen[strings.ToLower(strings.TrimSpace(value))]++
+	}
+	for _, value := range right {
+		key := strings.ToLower(strings.TrimSpace(value))
+		seen[key]--
+		if seen[key] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (m model) prefersNativeBase() bool {
+	if len(m.depotPlan.Depots) > 0 {
+		for _, depot := range m.depotPlan.Depots {
+			if depot.Selected && depot.Role == "base" && depot.Native && len(depot.OSList) > 0 {
+				return true
+			}
+		}
+		return false
+	}
 	return metadata.HasNativeBase(m.depotCatalog, runtime.GOOS)
 }
 
 func (m *model) toggleAllDepots() {
 	allSelected := true
 	preferNative := m.prefersNativeBase()
+	hasPlan := len(m.depotPlan.Depots) > 0
 	selectable := func(depot metadata.AppDepot) bool {
 		if depot.Shared || depot.Blacklisted || !depot.RunsOn(runtime.GOOS) {
 			return false
+		}
+		if hasPlan {
+			for _, planned := range m.depotPlan.Depots {
+				if planned.ID == depot.ID && planned.Disabled {
+					return false
+				}
+			}
+			return !m.depotPlan.Alternatives[depot.ID]
 		}
 		if preferNative && depot.Role == "base" && len(depot.OSList) > 0 && !depot.NativeOn(runtime.GOOS) {
 			return false
@@ -1504,7 +1536,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		budget := metadata.RefreshBudgetCounts()
 		m.hubcapBudget = budget["hubcap"]
 		m.luaToolsBudget = budget["luatools"]
-		m.depotKeyReady, m.depotManifestReady = configuredDepotReadiness()
+		m.updateDepotReadiness()
 		if m.selectedLibIdx >= len(m.installedApps) {
 			m.selectedLibIdx = max(0, len(m.installedApps)-1)
 		}
@@ -1788,7 +1820,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		budget := metadata.RefreshBudgetCounts()
 		m.hubcapBudget = budget["hubcap"]
 		m.luaToolsBudget = budget["luatools"]
-		m.depotKeyReady, m.depotManifestReady = configuredDepotReadiness()
+		m.updateDepotReadiness()
 		if m.activeDetails != nil {
 			if m.installedNames == nil {
 				m.installedNames = make(map[int]string)
@@ -2737,6 +2769,9 @@ func (m model) detailsContent() string {
 		}
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorSubtext).Render(
 			fmt.Sprintf("Selected content: %s   [D] Depots", formatSize(selectedSize))) + "\n")
+		for _, warning := range m.depotPlan.Warnings {
+			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonYellow).Render("Warning: "+warning) + "\n")
+		}
 		if largeBaseDepots > 1 {
 			b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonYellow).Render(
 				fmt.Sprintf("Warning: %d large base depots selected; check [D] and [o] SteamDB before installing.", largeBaseDepots)) + "\n")
