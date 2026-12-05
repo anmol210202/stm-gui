@@ -43,41 +43,26 @@ func TestPrintHelp(t *testing.T) {
 	out := captureOutput(printHelp)
 	visibleCommands := []string{
 		"tui",
-		"search",
-		"add",
-		"plan",
-		"post",
-		"remove",
-		"list",
-		"verify",
-		"config",
+		"game",
+		"metadata",
+		"system",
 		"cloud",
-		"doctor",
-		"install",
-		"cheevo",
+		"config",
 		"report",
-		"update",
-		"launch",
+		"logs",
 		"completion",
 		"version",
 		"help",
 	}
-
 	for _, name := range visibleCommands {
 		if !commandListed(out, name) {
 			t.Errorf("printHelp output missing command: %s", name)
 		}
 	}
 
-	for _, name := range []string{"status", "fix", "snapshot", "rollback", "launch-hook", "purge", "logs", "credits"} {
+	for _, name := range []string{"status", "fix", "snapshot", "rollback", "launch-hook", "purge", "credits", "search", "add", "plan", "post", "remove", "list", "verify", "doctor", "install", "cheevo", "update", "launch"} {
 		if commandListed(out, name) {
 			t.Errorf("printHelp output still lists hidden command: %s", name)
-		}
-	}
-
-	for _, token := range []string{"--status", "--fix", "--logs", "--credits"} {
-		if !strings.Contains(out, token) {
-			t.Errorf("printHelp output missing folded flag: %s", token)
 		}
 	}
 

@@ -12,6 +12,7 @@ If you only read one section, read [The ordinary workflow](#the-ordinary-workflo
 * [The ordinary workflow](#the-ordinary-workflow)
 * [Words you will see](#words-you-will-see)
 * [The TUI, key by key](#the-tui-key-by-key)
+* [Command surface policy](COMMANDS.md)
 * [Adding games](#adding-games)
 * [Importing `.lua` files and locking builds](#importing-lua-files-and-locking-builds)
 * [Config, keys, and where things live](#config-keys-and-where-things-live)
@@ -56,10 +57,10 @@ Plugins: yes
 
 ```
 curl -fsSL https://gitlab.com/stmproject/stm/-/raw/master/install.sh | sh
-stm install
+stm system install
 ```
 
-The shell installer downloads the verified binary from the `binaries` branch. `stm install` then handles the AceSLS and CloudRedirect components from the `components` mirror and the managed launchers.
+The shell installer downloads the verified binary from the `binaries` branch. `stm system install` then handles the AceSLS and CloudRedirect components from the `components` mirror and the managed launchers.
 
 No root is required, but the installer does write a few files outside `~/.local/bin` so GUI sessions can find the wrapper:
 
@@ -70,18 +71,18 @@ No root is required, but the installer does write a few files outside `~/.local/
 
 You need a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`) for AceSLS archives. `stm` verifies the archive listing before extracting it, rejects path traversal, and checks the pinned SHA-256. If none is available, install fails loudly instead of pretending.
 
-`stm install` also downloads Valve’s portable SteamCMD archive into `$XDG_DATA_HOME/stm/steamcmd/`. It is used only as a depot-metadata fallback when local `appinfo.vdf` is missing or incomplete. It is not required for normal operation. The first metadata lookup may make SteamCMD self-update (about 40 MB), and SteamCMD needs 32-bit runtime libraries (`ld-linux.so.2`). Set `STEAMCMD_PATH` to use an existing binary. If SteamCMD is unavailable, stm falls back to local/cached Lua and Hubcap data and the SteamDB links.
+`stm system install` also downloads Valve’s portable SteamCMD archive into `$XDG_DATA_HOME/stm/steamcmd/`. It is used only as a depot-metadata fallback when local `appinfo.vdf` is missing or incomplete. It is not required for normal operation. The first metadata lookup may make SteamCMD self-update (about 40 MB), and SteamCMD needs 32-bit runtime libraries (`ld-linux.so.2`). Set `STEAMCMD_PATH` to use an existing binary. If SteamCMD is unavailable, stm falls back to local/cached Lua and Hubcap data and the SteamDB links.
 
-Only x86-64 Linux is supported. `stm install --32` is a hard error. Use `--64` only if you need to force the 64-bit path.
+Only x86-64 Linux is supported. `stm system install --32` is a hard error. Use `--64` only if you need to force the 64-bit path.
 
 After installing, run:
 
 ```
-stm doctor
+stm system doctor
 stm tui
 ```
 
-`stm doctor` is the health check. It is not a vibe check; it notices a broken API pipe, a missing hook, CloudRedirect trouble, and Steam update drift.
+`stm system doctor` is the health check. It is not a vibe check; it notices a broken API pipe, a missing hook, CloudRedirect trouble, and Steam update drift.
 
 ### The ordinary workflow
 
@@ -96,10 +97,10 @@ With no arguments and a real terminal, `stm` opens the TUI. With stdout redirect
 From the TUI you can search the Store, add a game, watch its install state, check saves, and generate achievement schemas. If you prefer the shell:
 
 ```
-stm search "Hollow Knight"
-stm add 367520 --install
-stm verify 367520
-stm post 367520 --shortcuts
+stm game search "Hollow Knight"
+stm game add 367520 --install
+stm game verify 367520
+stm game post 367520 --shortcuts
 ```
 
 What these do, in order:
@@ -109,11 +110,11 @@ What these do, in order:
 3. `verify` checks install, saves, and achievements and exits non-zero if a gate fails.
 4. `post` refreshes the managed Steam shortcuts after Steam has finished downloading.
 
-One important rule: `stm add --install` does not claim success for a zero-depot install or for a command that was merely queued. It waits for Steam to acknowledge the native install command, then checks the gates. If the download is still running when you want to refresh shortcuts, run `stm post <appid>` later.
+One important rule: `stm game add --install` does not claim success for a zero-depot install or for a command that was merely queued. It waits for Steam to acknowledge the native install command, then checks the gates. If the download is still running when you want to refresh shortcuts, run `stm game post <appid>` later.
 
-Before staging, `stm` checks the setup. If no Hubcap key or lua.tools session is configured, it prints the exact commands to add one. Without them, a plain `stm add` still unlocks the game in the library, but it cannot stage depot keys or manifests for a native download. `stm add --install` refuses to send a doomed install command until the blocking prerequisites are fixed.
+Before staging, `stm` checks the setup. If no Hubcap key or lua.tools session is configured, it prints the exact commands to add one. Without them, a plain `stm game add` still unlocks the game in the library, but it cannot stage depot keys or manifests for a native download. `stm game add --install` refuses to send a doomed install command until the blocking prerequisites are fixed.
 
-`stm` also reads the installed Steam client build from `package/steam_client_*.manifest` and compares it with the SLSsteam compatibility pin published in the manifest. A mismatch is reported in `stm add`, `stm plan`, and `stm doctor`. `stm` does not downgrade or block Steam updates.
+`stm` also reads the installed Steam client build from `package/steam_client_*.manifest` and compares it with the SLSsteam compatibility pin published in the manifest. A mismatch is reported in `stm game add`, `stm game plan`, and `stm system doctor`. `stm` does not downgrade or block Steam updates.
 
 ### Words you will see
 
@@ -200,7 +201,7 @@ Metadata comes from Steam’s local `appinfo.vdf`, then from a Lua-derived catal
 
 Use this when a Lua file lists multiple base or DLC depot variants. Deselecting a depot also adds it to SLSsteam's `DepotBlacklist`, so Steam does not request it and fail on a missing key; reselecting it removes the blacklist entry. Re-importing a Lua or zip source for the same app clears that app's old source-derived blacklist entries first, so switching from Hubcap to Luie does not keep stale exclusions. Files already downloaded remain until Steam removes or verifies them.
 
-`stm add` warns when it detects more than one large base depot (over 10 GiB) that is compatible with the current platform, and points to the TUI selector. It does not choose a regional or edition variant automatically. Depots tagged only for another OS are ignored; Windows depots are treated as usable on Linux through Proton. If a native base depot exists, the Windows/Proton base depot is not counted as a duplicate. `stm plan` reports the key/manifest source for each depot and whether it is selected.
+`stm game add` warns when it detects more than one large base depot (over 10 GiB) that is compatible with the current platform, and points to the TUI selector. It does not choose a regional or edition variant automatically. Depots tagged only for another OS are ignored; Windows depots are treated as usable on Linux through Proton. If a native base depot exists, the Windows/Proton base depot is not counted as a duplicate. `stm game plan` reports the key/manifest source for each depot and whether it is selected.
 
 **Cloud Saves**
 
@@ -235,12 +236,12 @@ Metadata caches are revalidated lazily during add/repair for the selected AppID 
 
 ### Adding games
 
-`stm add` takes either an AppID or a Lua import path.
+`stm game add` takes either an AppID or a Lua import path.
 
 ```
-stm add 367520
-stm add 367520 --install
-stm add 367520 --post
+stm game add 367520
+stm game add 367520 --install
+stm game add 367520 --post
 ```
 
 Flags:
@@ -264,7 +265,7 @@ Flags:
 
 Without `--install`, the game is unlocked in the Steam library and you click Install yourself. With `--install`, `stm` waits for Steam to accept and start the native install, then checks saves and achievements. A queued-only install is not success.
 
-`--post` is ignored unless `--install` was used. If the download is still running, run `stm post <appid>` when it finishes.
+`--post` is ignored unless `--install` was used. If the download is still running, run `stm game post <appid>` when it finishes.
 
 The add command prints a summary in stages:
 
@@ -276,7 +277,7 @@ The add command prints a summary in stages:
 * `Deployed N native download plugins; restart Steam if it was already running.`
 * Then install, save, and achievement results.
 
-Exit codes from `stm add`:
+Exit codes from `stm game add`:
 
 | Code | Meaning |
 | :--- | :--- |
@@ -288,7 +289,7 @@ Exit codes from `stm add`:
 
 ### Importing `.lua` files and locking builds
 
-`stm add` accepts `.lua` files, directories containing one, and `.zip` bundles exported by lua.tools/Luie or Hubcap Manifest. Parsing is static. `stm` reads the text; it never executes Lua and never starts CEF/Lumen.
+`stm game add` accepts `.lua` files, directories containing one, and `.zip` bundles exported by lua.tools/Luie or Hubcap Manifest. Parsing is static. `stm` reads the text; it never executes Lua and never starts CEF/Lumen.
 
 It understands:
 
@@ -320,15 +321,15 @@ To prefer another provider, set `metadata_priority` or pass `--provider` for one
 ```
 stm config set metadata_priority luatools
 stm config set metadata_priority ryuu
-stm add 620 --provider ryuu
+stm game add 620 --provider ryuu
 stm config unset metadata_priority
 ```
 
 `STM_METADATA_PRIORITY=ryuu` overrides the stored setting. Precedence is `--provider` > `STM_METADATA_PRIORITY` > stored setting > Hubcap. The preferred provider is tried first; the remaining providers follow in the order Hubcap → LuaTools → Ryuu. Imported Lua data still takes precedence over all providers.
 
-Hubcap's free endpoints are used for diagnostics and preflight. `stm metadata status` shows provider health, server usage, key expiry, generation quota, and local budgets. `stm metadata contents <appid>` lists the depots inside a Hubcap ZIP without downloading it. `stm metadata audit` checks managed apps against Hubcap and compares them with the stored per-AppID manifest snapshot. It reports `new`, `same`, `changed`, or `missing`; changed entries list added, removed, and changed depots. `stm updates` shows only changed entries by default and records first-seen entries as baselines; `--all` includes everything. The TUI updater view shows changed entries by default with a count of new baselines, unchanged, missing, and errors. Use `[Enter]` to apply the selected changed entry, `[A]` twice to apply all changed entries, `[f]` to show all checked apps, and `[r]` to refresh. Applying refreshes metadata/config but does not auto-install. `stm metadata explain <appid>` combines provider state with the local depot plan. `stm search --source hubcap <query>` searches the Hubcap library instead of the Steam Store.
+Hubcap's free endpoints are used for diagnostics and preflight. `stm metadata status` shows provider health, server usage, key expiry, generation quota, and local budgets. `stm metadata contents <appid>` lists the depots inside a Hubcap ZIP without downloading it. `stm metadata audit` checks managed apps against Hubcap and compares them with the stored per-AppID manifest snapshot. It reports `new`, `same`, `changed`, or `missing`; changed entries list added, removed, and changed depots. `stm metadata updates` shows only changed entries by default and records first-seen entries as baselines; `--all` includes everything. The TUI updater view shows changed entries by default with a count of new baselines, unchanged, missing, and errors. Use `[Enter]` to apply the selected changed entry, `[A]` twice to apply all changed entries, `[f]` to show all checked apps, and `[r]` to refresh. Applying refreshes metadata/config but does not auto-install. `stm metadata explain <appid>` combines provider state with the local depot plan. `stm game search --source hubcap <query>` searches the Hubcap library instead of the Steam Store.
 
-Before a counted Hubcap ZIP download, `stm add` checks `/status` and `/manifest/<appid>/contents` and skips the download when the selected depots are not covered. Use `--no-provider-preflight` to disable that check, `--hubcap-lua` or `--hubcap-lua-base` for the smaller Lua endpoints, and `--branch <name>` for Ryuu branches. `stm manifest repair <appid> --depot <id> [--manifest <gid>]` generates one depot manifest through Hubcap's separate generation quota.
+Before a counted Hubcap ZIP download, `stm game add` checks `/status` and `/manifest/<appid>/contents` and skips the download when the selected depots are not covered. Use `--no-provider-preflight` to disable that check, `--hubcap-lua` or `--hubcap-lua-base` for the smaller Lua endpoints, and `--branch <name>` for Ryuu branches. `stm metadata manifest repair <appid> --depot <id> [--manifest <gid>]` generates one depot manifest through Hubcap's separate generation quota.
 
 ### Config, keys, and where things live
 
@@ -422,7 +423,7 @@ stm cloud exclude-owned
 stm cloud exclude-owned --token <steam_webapi_token>
 ```
 
-The first form uses the Steam Web API key and checks public family profiles. The token form uses `IFamilyGroupsService/GetSharedLibraryApps` and includes private family members. `STM_STEAM_WEBAPI_TOKEN` can provide the token without putting it in shell history. The detected AppIDs are cached, and `stm add` uses that cache to avoid putting owned or family-shared games back into `AdditionalApps`.
+The first form uses the Steam Web API key and checks public family profiles. The token form uses `IFamilyGroupsService/GetSharedLibraryApps` and includes private family members. `STM_STEAM_WEBAPI_TOKEN` can provide the token without putting it in shell history. The detected AppIDs are cached, and `stm game add` uses that cache to avoid putting owned or family-shared games back into `AdditionalApps`.
 
 Restart Steam afterward; CloudRedirect only drops removed apps on restart.
 
@@ -456,17 +457,17 @@ Steam being fully stopped is a warning, not a failure. Post-exit uploads are que
 
 **Achievements**: SLSsteam fetches achievement schemas at game launch when `MaxSchemaTries` is greater than `0`, which is the default. This does not use a Steam Web API key. A key remains optional: it lets `stm` pre-generate local `UserGameStatsSchema_*.bin` and stats stubs for offline use or for games SLSsteam cannot resolve.
 
-If `MaxSchemaTries` is `0` and no Web API key is configured, per-app achievement checks still fail because there is no schema source. Apps with no achievements are skipped as warnings. `stm doctor` reports the effective mode instead of treating every missing local schema as an emergency.
+If `MaxSchemaTries` is `0` and no Web API key is configured, per-app achievement checks still fail because there is no schema source. Apps with no achievements are skipped as warnings. `stm system doctor` reports the effective mode instead of treating every missing local schema as an emergency.
 
 Where the gates are enforced:
 
 | Command | Behavior |
 | :--- | :--- |
-| `stm add --install` | Hard failure if install, save, or achievement source gates fail |
-| `stm verify <appid>` | Exits 1 if install, saves, or achievement source gates fail |
-| `stm doctor --fix <appid>` | Exits 1 while any app issue remains |
-| `stm doctor` | Save issues are hard; achievement mode is reported as info or warning |
-| `stm cheevo` | Optional offline pre-seed; still requires a Web API key |
+| `stm game add --install` | Hard failure if install, save, or achievement source gates fail |
+| `stm game verify <appid>` | Exits 1 if install, saves, or achievement source gates fail |
+| `stm game repair <appid>` | Exits 1 while any app issue remains |
+| `stm system doctor` | Save issues are hard; achievement mode is reported as info or warning |
+| `stm game achievements` | Optional offline pre-seed; still requires a Web API key |
 
 ### Caches and refresh behavior
 
@@ -484,12 +485,12 @@ Hubcap keys cache by AppID plus a hash of the API key, so changing keys does not
 
 Nothing refetches on a timer, and there is no global "refresh cache" key. Expiry means the next add/repair for that AppID may revalidate it. Hubcap and LuaTools are limited to 20 revalidations per provider per day locally, and Ryuu to 40, tracked in `refresh_budget.json`. With `hubcap_budget_mode=hybrid` or `server`, Hubcap also checks the free `/user/stats` endpoint, reserves the final two requests, and uses the server-side daily limit as the authority. This leaves headroom under the providers' limits (25/day for Hubcap and LuaTools, 50/day for Ryuu). If a refresh fails, or the local budget is exhausted, the last cached entry is reused with a warning. LuaTools also retries on rate limits and then tries a community mirror.
 
-`STM_HUBCAP_NO_CACHE`, `STM_LUATOOLS_NO_CACHE`, and `STM_RYUU_NO_CACHE` bypass fresh reads and stale fallback for a single run. To ignore only the local budget while keeping stale fallback, set `STM_METADATA_IGNORE_BUDGET` for a CLI command or press `B` in TUI Settings; the TUI toggle applies to subsequent add/repair actions in that session. Run `stm doctor` to see cache freshness and today's revalidation counts without fetching anything.
+`STM_HUBCAP_NO_CACHE`, `STM_LUATOOLS_NO_CACHE`, and `STM_RYUU_NO_CACHE` bypass fresh reads and stale fallback for a single run. To ignore only the local budget while keeping stale fallback, set `STM_METADATA_IGNORE_BUDGET` for a CLI command or press `B` in TUI Settings; the TUI toggle applies to subsequent add/repair actions in that session. Run `stm system doctor` to see cache freshness and today's revalidation counts without fetching anything.
 
 For a one-off timing trace of the add/handoff phases:
 
 ```
-STM_HANDOFF_TIMING=1 stm add 367520
+STM_HANDOFF_TIMING=1 stm game add 367520
 ```
 
 That writes `/tmp/stm-handoff-timing.log`. It is off by default.
@@ -511,24 +512,26 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | Command | Notes |
 | :--- | :--- |
 | `stm tui` | Interactive companion; no args in a TTY opens it |
-| `stm search <title>` | Steam Store title/DLC search |
-| `stm add <appid\|file.lua\|bundle.zip>` | Register or import; see flags above |
-| `stm plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements; default language `english` |
-| `stm post <appid> [--shortcuts]` | Refresh managed Steam shortcuts |
-| `stm remove <appid>` | Remove from managed config |
-| `stm list` | List managed games |
-| `stm verify <appid>` | Hard install/save/achievement check |
+| `stm game search <title>` | Steam Store title/DLC search |
+| `stm game add <appid\|file.lua\|bundle.zip>` | Register or import; see flags above |
+| `stm game plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements; default language `english` |
+| `stm game post <appid> [--shortcuts]` | Refresh managed Steam shortcuts |
+| `stm game remove <appid>` | Remove from managed config |
+| `stm game list` | List managed games |
+| `stm game verify <appid>` | Hard install/save/achievement check |
 | `stm config get\|set\|unset ...` | Supported keys and provider priority |
 | `stm metadata status\|contents\|audit\|explain ...` | Provider quotas, Hubcap coverage, and Ryuu requests |
-| `stm updates [--all]` | List new or changed Hubcap manifests for managed apps |
-| `stm manifest repair <appid> --depot <id> [--manifest <gid>]` | Generate one depot manifest through Hubcap |
+| `stm metadata updates [--all]` | List new or changed Hubcap manifests for managed apps |
+| `stm metadata manifest repair <appid> --depot <id> [--manifest <gid>]` | Generate one depot manifest through Hubcap |
 | `stm cloud status\|list\|auth\|logout\|exclude\|exclude-owned\|prune\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion and pruning, save sync, optional stats toggle, offline hook mode |
-| `stm doctor [--status\|--fix [AppID]]` | System check; with AppID, app repair |
-| `stm install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
-| `stm cheevo generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
+| `stm system doctor [--status\|--fix]` | System check and system repair |
+| `stm game repair <appid>` | Repair one app |
+| `stm system install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
+| `stm game achievements generate [AppID\|--all]` | `set-key <key>` configures the Web API key |
 | `stm report [--logs [count]] [--copy] [--output path]` | Sanitized support bundle; log tail defaults to 50 lines |
-| `stm update` | Self-update, unless `STM_NO_SELF_UPDATE=1` |
-| `stm launch [--foreground] [steam args...]` | Managed wrapper; extra args go to Steam |
+| `stm system update` | Self-update, unless `STM_NO_SELF_UPDATE=1` |
+| `stm system launch [--foreground] [steam args...]` | Managed wrapper; extra args go to Steam |
+| `stm system status\|snapshot\|rollback\|purge` | Show state, snapshots, rollback, uninstall |
 | `stm completion <bash\|zsh\|fish>` | Print completion script; no arg prints install recipes |
 | `stm version [--credits]` | Version and component credits |
 | `stm help` | Short help |
@@ -574,7 +577,7 @@ These still work, but they are hidden from help and completions because they are
 | `purge`, `uninstall` | still callable; full local removal |
 | `launch-hook`, `on-launch` | still callable; internal launch watcher |
 
-`stm install` auto-snapshots before changing the install, which is why `snapshot`/`rollback` were kept rather than deleted.
+`stm system install` auto-snapshots before changing the install, which is why `snapshot`/`rollback` were kept rather than deleted.
 
 Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check-app` → `verify`, `cfg` → `config`, `doc`/`check` → `doctor`, `upgrade` → `update`, `achievements`/`achievement` → `cheevo`, `troubleshoot`/`support` → `report`, `autocomplete` → `completion`, `on-launch` → `launch-hook`, `-v`/`--version` → `version`, `-h`/`--help` → `help`.
 
@@ -601,7 +604,7 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 | `STM_NO_SELF_UPDATE` | Exactly `1` disables self-update |
 | `STM_CLOUDREDIRECT` | CloudRedirect hook gate: `off` skips, `on`/`auto` follows readiness, `force` injects a 64-bit hook and overrides disable gates |
 | `STM_CLOUD_SCAN_TIMEOUT` | Remote cloud scan timeout, default `60s`; clamped to `10s`–`10m` |
-| `XDG_STATE_HOME` | Absolute state root for metadata caches and `stm purge`; default `~/.local/state` |
+| `XDG_STATE_HOME` | Absolute state root for metadata caches and `stm system purge`; default `~/.local/state` |
 | `PATH` | Must contain `~/.local/bin` before system Steam paths |
 
 `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, `DISPLAY`, and `WAYLAND_DISPLAY` are only recorded in support reports.
@@ -611,10 +614,10 @@ Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check
 Start with the boring commands. They solve most problems without guesswork:
 
 ```
-stm doctor
-stm doctor --fix
-stm doctor --status
-stm verify <appid>
+stm system doctor
+stm system doctor --fix
+stm system doctor --status
+stm game verify <appid>
 stm report --logs
 stm report
 ```
@@ -622,16 +625,16 @@ stm report
 Then match the symptom:
 
 **"Native install did not start"**
-Steam did not accept the install command. Check that the API pipe exists, that Steam was restarted after plugins were deployed, and that `stm doctor` is clean. A queued-only install is not success; retry with `stm add <appid> --install`.
+Steam did not accept the install command. Check that the API pipe exists, that Steam was restarted after plugins were deployed, and that `stm system doctor` is clean. A queued-only install is not success; retry with `stm game add <appid> --install`.
 
 **"Saves: CloudRedirect is not ready"**
-Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud ready`. The hook must be present and 64-bit; SLS config must have `DisableCloud: no`. The managed `local-first` mode serves saves from disk immediately and uploads queued saves in the background; sign in with `stm cloud auth <provider>` when you want those uploads to reach that provider.
+Run `stm system doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `stm cloud ready`. The hook must be present and 64-bit; SLS config must have `DisableCloud: no`. The managed `local-first` mode serves saves from disk immediately and uploads queued saves in the background; sign in with `stm cloud auth <provider>` when you want those uploads to reach that provider.
 
 **"Achievement schema or stats files are missing"**
-First check `MaxSchemaTries` in `$XDG_CONFIG_HOME/SLSsteam/config.yaml`. When it is greater than `0`, SLSsteam fetches schemas at game launch and no Web API key is needed. If it is `0`, either enable it or set a key with `stm config set steam_api_key <key>` and run `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings.
+First check `MaxSchemaTries` in `$XDG_CONFIG_HOME/SLSsteam/config.yaml`. When it is greater than `0`, SLSsteam fetches schemas at game launch and no Web API key is needed. If it is `0`, either enable it or set a key with `stm config set steam_api_key <key>` and run `stm game achievements generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings.
 
 **"No metadata provider is configured"**
-Set a Hubcap key with `stm config set hubcap_key <key>`, set a Ryuu key with `stm config set ryuu_key <key>`, or log in to lua.tools from TUI Settings `[l]`. Without any of them, `stm add` can still unlock the game in the library, but it cannot stage depot keys or manifests for a native download. Importing a Lua or zip source with depot keys also works.
+Set a Hubcap key with `stm config set hubcap_key <key>`, set a Ryuu key with `stm config set ryuu_key <key>`, or log in to lua.tools from TUI Settings `[l]`. Without any of them, `stm game add` can still unlock the game in the library, but it cannot stage depot keys or manifests for a native download. Importing a Lua or zip source with depot keys also works.
 
 **"Unable to inspect archive"**
 No `7z`-compatible extractor is available. Install `7z`, `7za`, or `7zz` and make sure it is on `PATH`.
@@ -640,13 +643,13 @@ No `7z`-compatible extractor is available. Install `7z`, `7za`, or `7zz` and mak
 The code must be exactly six characters after trim and uppercase. Get a fresh one from the lua.tools Discord bot `/login`. If it is expired, generate another.
 
 **"CloudRedirect hook skipped"**
-`stm cloud ready` reported `unavailable` or `stm doctor` reported an architecture mismatch. Reinstall CloudRedirect with `stm install` and restart Steam. A local-first CloudRedirect still needs a usable 64-bit hook to serve saves; remote login is only required for queued uploads.
+`stm cloud ready` reported `unavailable` or `stm system doctor` reported an architecture mismatch. Reinstall CloudRedirect with `stm system install` and restart Steam. A local-first CloudRedirect still needs a usable 64-bit hook to serve saves; remote login is only required for queued uploads.
 
 **Metadata looks stale or wrong**
-There is no global cache bump. Run `stm doctor` to inspect freshness and budget use. To force one AppID, use `STM_HUBCAP_NO_CACHE=1` or `STM_LUATOOLS_NO_CACHE=1` with that app's `stm add`/repair command; this consumes provider quota.
+There is no global cache bump. Run `stm system doctor` to inspect freshness and budget use. To force one AppID, use `STM_HUBCAP_NO_CACHE=1` or `STM_LUATOOLS_NO_CACHE=1` with that app's `stm game add`/repair command; this consumes provider quota.
 
 **Steam update broke the hook**
-Run `stm doctor --fix`, then restart Steam. If it still fails, `stm install` re-applies the managed components. `stm rollback` restores the previous snapshot if an update made things worse.
+Run `stm system doctor --fix`, then restart Steam. If it still fails, `stm system install` re-applies the managed components. `stm system rollback` restores the previous snapshot if an update made things worse.
 
 For support, attach `stm-report.txt` from `stm report`, not raw logs. The report is sanitized. If you need to show a developer a log tail, use `stm report --logs`; that path is sanitized too.
 
@@ -662,13 +665,13 @@ No. It deploys official AceSLS releases unmodified and configures them through n
 Not for the core hook. The CloudRedirect local hook/cache is required for the save/release gate in `add --install` and `verify`; a remote provider and login are optional and only needed for queued uploads.
 
 **Can I still play games without importing a `.lua`?**
-Yes. `stm add <appid>` fetches metadata from Steam Store and the preferred metadata provider, falling back to the other only when needed. `.lua` import is for build locking and for cases where you already have a known-good build file.
+Yes. `stm game add <appid>` fetches metadata from Steam Store and the preferred metadata provider, falling back to the other only when needed. `.lua` import is for build locking and for cases where you already have a known-good build file.
 
 **Why did a DLC update even though I locked the game?**
 Only depots with an active pin are frozen. Unpinned DLC depots are allowed to update. Import the newer build `.lua` with `--lock` to pin those too.
 
 **Why are unlocked DLCs missing from Steam?**
-AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm add`, TUI installs, and `stm doctor --fix <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm doctor --fix <parent-appid>` for the game, then fully restart Steam.
+AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm game add`, TUI installs, and `stm system doctor --fix <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm system doctor --fix <parent-appid>` for the game, then fully restart Steam.
 
 **Why is `doctor` calmer about achievements than `verify`?**
 `doctor` reports the effective achievement mode. SLSsteam schema fetching is informational because SLSsteam resolves schemas at launch. `verify` checks one app and is strict only when there is no schema source at all: `MaxSchemaTries: 0` and no Web API key.

@@ -7,24 +7,13 @@ import (
 
 var AllCommands = []string{
 	"tui",
-	"search",
-	"add",
-	"plan",
-	"post",
-	"remove",
-	"list",
-	"verify",
-	"config",
+	"game",
 	"metadata",
-	"manifest",
-	"updates",
+	"system",
 	"cloud",
-	"doctor",
-	"install",
-	"cheevo",
+	"config",
 	"report",
-	"update",
-	"launch",
+	"logs",
 	"completion",
 	"version",
 	"help",
@@ -57,6 +46,18 @@ _stm_completions() {
     fi
 
     case "${COMP_WORDS[1]}" in
+        game)
+            COMPREPLY=($(compgen -W "search add plan post verify remove list repair achievements help" -- "$cur"))
+            return 0
+            ;;
+        metadata)
+            COMPREPLY=($(compgen -W "status contents audit explain updates manifest request request-update request-branch help" -- "$cur"))
+            return 0
+            ;;
+        system)
+            COMPREPLY=($(compgen -W "install update doctor fix status snapshot rollback launch purge help" -- "$cur"))
+            return 0
+            ;;
         config|cfg)
             COMPREPLY=($(compgen -W "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority hubcap_budget_mode" -- "$cur"))
             return 0
@@ -132,24 +133,13 @@ _stm() {
             local -a commands
             commands=(
                 'tui:Interactive terminal companion'
-                'search:Search Steam Store for games and DLCs'
-                'add:Unlock a game in the Steam library'
-                'plan:Preview depots, DLCs, saves and achievements for an app'
-                'post:Refresh managed Steam shortcuts'
-                'remove:Remove an unlocked game'
-                'list:List unlocked games'
-                'verify:Verify install, saves and achievements for an app'
-                'config:View or set API keys and configuration'
-                'metadata:Inspect provider quotas and coverage'
-                'manifest:Generate or repair a single depot manifest'
-                'updates:List new Hubcap manifests for managed apps'
+                'game:Search, add, plan, verify, remove, or list games'
+                'metadata:Provider quotas, Hubcap coverage/updates, Ryuu requests'
+                'system:Install, update, repair, snapshot, rollback, or launch Steam'
                 'cloud:Manage CloudRedirect saves'
-                'doctor:Check hooks, API pipe and ELF architecture'
-                'install:Deploy AceSLS/SLSsteam and CloudRedirect'
-                'cheevo:Generate achievement schemas (SLS-AH)'
+                'config:View or set API keys and configuration'
                 'report:Generate a support bundle or print logs'
-                'update:Check for and install stm updates'
-                'launch:Launch Steam via the managed wrapper'
+                'logs:Print sanitized log output'
                 'completion:Generate shell completion script'
                 'version:Show CLI and manifest version'
                 'help:Show help screen'
@@ -176,6 +166,15 @@ _stm() {
                         '--output[Write report to custom output file]:filename:_files' \
                         '-o[Write report to custom output file]:filename:_files' \
                         '--logs[Print sanitized log tail]:lines:'
+                    ;;
+                game)
+                    _values 'game action' 'search[Search Steam Store]' 'add[Add a game]' 'plan[Preview depots and DLCs]' 'post[Refresh shortcuts]' 'verify[Verify install and saves]' 'remove[Remove a game]' 'list[List games]' 'repair[Repair one app]' 'achievements[Generate schemas]'
+                    ;;
+                metadata)
+                    _values 'metadata action' 'status[Provider health and quotas]' 'contents[Hubcap contents]' 'audit[Compare Hubcap snapshots]' 'explain[Explain depot coverage]' 'updates[List Hubcap updates]' 'manifest[Repair one manifest]' 'request[Request a game]' 'request-update[Request an update]' 'request-branch[Request a branch]'
+                    ;;
+                system)
+                    _values 'system action' 'install[Deploy components]' 'update[Update stm]' 'doctor[Run diagnostics]' 'fix[Repair the system]' 'status[Show status]' 'snapshot[Create snapshot]' 'rollback[Restore snapshot]' 'launch[Launch Steam]' 'purge[Uninstall]'
                     ;;
                 doctor)
                     _arguments \
@@ -241,24 +240,13 @@ complete -c stm -f
 
 # Top level commands
 complete -c stm -n "__fish_use_subcommand" -a tui -d "Interactive terminal companion"
-complete -c stm -n "__fish_use_subcommand" -a search -d "Search Steam Store for games and DLCs"
-complete -c stm -n "__fish_use_subcommand" -a add -d "Unlock a game in the Steam library"
-complete -c stm -n "__fish_use_subcommand" -a plan -d "Preview depots, DLCs, saves and achievements"
-complete -c stm -n "__fish_use_subcommand" -a post -d "Run optional post-install tasks"
-complete -c stm -n "__fish_use_subcommand" -a remove -d "Remove an unlocked game"
-complete -c stm -n "__fish_use_subcommand" -a list -d "List unlocked games"
-complete -c stm -n "__fish_use_subcommand" -a verify -d "Verify install, saves and achievements"
-complete -c stm -n "__fish_use_subcommand" -a config -d "View or set API keys"
-complete -c stm -n "__fish_use_subcommand" -a metadata -d "Inspect provider quotas and coverage"
-complete -c stm -n "__fish_use_subcommand" -a manifest -d "Generate or repair a single depot manifest"
-complete -c stm -n "__fish_use_subcommand" -a updates -d "List new Hubcap manifests for managed apps"
+complete -c stm -n "__fish_use_subcommand" -a game -d "Search, add, plan, verify, remove, or list games"
+complete -c stm -n "__fish_use_subcommand" -a metadata -d "Provider quotas and Hubcap coverage"
+complete -c stm -n "__fish_use_subcommand" -a system -d "Install, update, repair, snapshot, rollback, or launch"
 complete -c stm -n "__fish_use_subcommand" -a cloud -d "Manage CloudRedirect saves"
-complete -c stm -n "__fish_use_subcommand" -a doctor -d "Check hooks, API pipe and ELF architecture"
-complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
-complete -c stm -n "__fish_use_subcommand" -a cheevo -d "Generate achievement schemas (SLS-AH)"
+complete -c stm -n "__fish_use_subcommand" -a config -d "View or set API keys"
 complete -c stm -n "__fish_use_subcommand" -a report -d "Generate a support bundle or print logs"
-complete -c stm -n "__fish_use_subcommand" -a update -d "Check for and install stm updates"
-complete -c stm -n "__fish_use_subcommand" -a launch -d "Launch Steam via managed wrapper"
+complete -c stm -n "__fish_use_subcommand" -a logs -d "Print sanitized log output"
 complete -c stm -n "__fish_use_subcommand" -a completion -d "Generate shell completion script"
 complete -c stm -n "__fish_use_subcommand" -a version -d "Show CLI and manifest version"
 complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
@@ -266,7 +254,9 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority hubcap_budget_mode"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync stats ready help"
-complete -c stm -n "__fish_seen_subcommand_from metadata" -a "status contents audit explain request request-update request-branch help"
+complete -c stm -n "__fish_seen_subcommand_from game" -a "search add plan post verify remove list repair achievements help"
+complete -c stm -n "__fish_seen_subcommand_from metadata" -a "status contents audit explain updates manifest request request-update request-branch help"
+complete -c stm -n "__fish_seen_subcommand_from system" -a "install update doctor fix status snapshot rollback launch purge help"
 complete -c stm -n "__fish_seen_subcommand_from manifest" -a "repair help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all managed cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"

@@ -22,6 +22,7 @@ The CLI is deliberately small. The TUI is there when you want to browse.
 * [Install](#install)
 * [Quick start](#quick-start)
 * [Commands](#commands)
+* [Command surface policy](COMMANDS.md)
 * [Why stm?](#why-stm)
 * [MANUAL.md](MANUAL.md) — the long-form guide, with the boring details included
 * [Troubleshooting](#troubleshooting)
@@ -32,10 +33,10 @@ The CLI is deliberately small. The TUI is there when you want to browse.
 
 ```
 curl -fsSL https://gitlab.com/stmproject/stm/-/raw/master/install.sh | sh
-stm install
+stm system install
 ```
 
-The shell installer fetches a verified `stm` binary, then `stm install` deploys AceSLS SLSsteam and the managed launchers. It does not need root.
+The shell installer fetches a verified `stm` binary, then `stm system install` deploys AceSLS SLSsteam and the managed launchers. It does not need root.
 
 It writes a few files outside `~/.local/bin` so GUI sessions can find the wrapper:
 
@@ -57,34 +58,39 @@ Managed runtime paths are XDG-aware. The defaults are shown below; set `XDG_DATA
 ### Quick start
 
 ```
-stm install
-stm doctor
+stm system install
+stm system doctor
 stm tui
 ```
 
-That is the whole first-run loop. Add a game with `stm add 3404260`, or import a build-locked Lua file with `stm add ~/Downloads/3404260_26577163.lua --lock --install`. After Steam finishes doing its thing, `stm verify <appid>` tells you whether saves and achievement schemas are actually usable.
+That is the whole first-run loop. Add a game with `stm game add 3404260`, or import a build-locked Lua file with `stm game add ~/Downloads/3404260_26577163.lua --lock --install`. After Steam finishes doing its thing, `stm game verify <appid>` tells you whether saves and achievement schemas are actually usable.
 
-If something looks off, do not guess. Start with `stm doctor`, then read [MANUAL.md](MANUAL.md). It walks through configs, login modes, caches, TUI keys, and the failure messages that are easy to misread.
+If something looks off, do not guess. Start with `stm system doctor`, then read [MANUAL.md](MANUAL.md). It walks through configs, login modes, caches, TUI keys, and the failure messages that are easy to misread.
 
 ### Commands
 
 | Command | What it does |
 | :--- | :--- |
-| `stm install [--64]` | Deploy and configure AceSLS and selected components |
-| `stm update` | Update `stm`, then re-apply managed components |
-| `stm launch [--foreground]` | Start Steam with the managed environment and hooks |
-| `stm doctor [--status\|--fix [AppID]]` | Check health, show install state, or repair drift |
+| `stm system install [--64]` | Deploy and configure AceSLS and selected components |
+| `stm system update` | Update `stm`, then re-apply managed components |
+| `stm system launch [--foreground]` | Start Steam with the managed environment and hooks |
+| `stm system doctor [--status\|--fix]` | Check health, show install state, or repair system drift |
 | `stm tui` | Browse managed games, search the Store, inspect cloud/status |
-| `stm search <title>` | Search the Steam Store by title |
-| `stm add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua/Luie/Hubcap bundle, with optional version locking |
-| `stm plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements, and next actions |
-| `stm post <appid> [--shortcuts]` | Refresh managed Steam shortcuts after install |
-| `stm remove <appid>` | Remove an AppID from the managed config |
-| `stm list` | List games managed by STM/SLSsteam |
-| `stm verify <appid>` | Verify install, saves, and achievements for an app |
+| `stm game search <title>` | Search the Steam Store by title |
+| `stm game add <appid\|file.lua\|bundle.zip> [--install] [--post] [--lock] [--no-lock]` | Register an AppID or import a Lua/Luie/Hubcap bundle, with optional version locking |
+| `stm game plan <appid> [--language <lang>]` | Preview depots, DLC, saves, achievements, and next actions |
+| `stm game post <appid> [--shortcuts]` | Refresh managed Steam shortcuts after install |
+| `stm game remove <appid>` | Remove an AppID from the managed config |
+| `stm game list` | List games managed by STM/SLSsteam |
+| `stm game verify <appid>` | Verify install, saves, and achievements for an app |
+| `stm game repair <appid>` | Repair one app |
+| `stm metadata status\|contents\|audit\|explain` | Provider quotas, Hubcap coverage and update state |
+| `stm metadata updates [--all]` | List changed Hubcap manifests |
+| `stm metadata manifest repair <appid> --depot <id>` | Generate one depot manifest |
 | `stm config get\|set\|unset <key> [value]` | Manage local settings such as API keys |
 | `stm cloud status\|list\|auth\|sync\|stats\|ready` | Inspect, authenticate, sync saves, toggle stats, and check hook readiness |
-| `stm cheevo generate [AppID\|--all]` | Generate achievement schemas; `stm cheevo set-key <key>` configures the Steam Web API key |
+| `stm system status\|snapshot\|rollback\|purge` | Show state, create/restore snapshots, or uninstall |
+| `stm game achievements generate [AppID\|--all]` | Generate achievement schemas; `stm game achievements set-key <key>` configures the Steam Web API key |
 | `stm report [--copy\|--logs [count]]` | Generate a sanitized support report or print the log tail |
 | `stm completion <bash\|zsh\|fish>` | Print shell completion script |
 | `stm version [--credits]` | Print the installed version or component credits |
@@ -97,21 +103,21 @@ Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `roll
 * **AceSLS-only.** Stock AceSLS releases, used as shipped.
 * **Zero root.** No elevated privileges for the normal install.
 * **64-bit hook.** Loads the official `SLSsteam.so` through the Steam launch environment.
-* **Self-healing.** `stm doctor` detects drift and `stm doctor --fix` repairs it.
+* **Self-healing.** `stm system doctor` detects drift and `stm system doctor --fix` repairs it.
 * **Fails closed.** `add --install`, `verify`, and `doctor --fix <appid>` refuse to call success on zero-depot installs, broken saves, or missing achievement schemas.
 * **Build locking.** Static `.lua` import reads active `setManifestid` pins without executing Lua. `--lock` imports pins; `--no-lock` ignores them.
 * **Provider fallback.** Hubcap, lua.tools, and Ryuu are queried in order, only when needed. Choose the preferred provider with config, `--provider`, or `STM_METADATA_PRIORITY`.
 * **Still optional.** CloudRedirect, SLS-AH, Hubcap, lua.tools, Ryuu, and Store search are add-ons, not core hook requirements.
 
-Extraction of AceSLS archives needs a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`). `stm install` also downloads Valve’s portable SteamCMD into `~/.local/share/stm/steamcmd/` as an optional depot-metadata fallback; normal use does not require it.
+Extraction of AceSLS archives needs a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`). `stm system install` also downloads Valve’s portable SteamCMD into `~/.local/share/stm/steamcmd/` as an optional depot-metadata fallback; normal use does not require it.
 
 ### Troubleshooting
 
 Start here:
 
 ```
-stm doctor
-stm doctor --fix
+stm system doctor
+stm system doctor --fix
 stm report --logs
 stm report
 ```

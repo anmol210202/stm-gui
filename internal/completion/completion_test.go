@@ -61,7 +61,7 @@ func TestHiddenCommandsAreNotAdvertised(t *testing.T) {
 	zsh := GenZshCompletion()
 	fish := GenFishCompletion()
 
-	for _, name := range []string{"status", "fix", "snapshot", "rollback", "launch-hook", "purge", "logs", "credits"} {
+	for _, name := range []string{"status", "fix", "snapshot", "rollback", "launch-hook", "purge", "credits"} {
 		if strings.Contains(all, name) {
 			t.Errorf("AllCommands still contains hidden command: %s", name)
 		}

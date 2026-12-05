@@ -34,7 +34,6 @@ import (
 	"stm/internal/steam"
 	"stm/internal/tui"
 	"stm/internal/ui"
-	"stm/internal/updater"
 	"stm/internal/wrapper"
 )
 
@@ -51,27 +50,16 @@ func printHelp() {
 
 	fmt.Printf(" %sCOMMANDS%s\n", ui.Bold, ui.Reset)
 	commands := [][2]string{
-		{"tui", "Launch interactive terminal companion for AceSLS/SLSsteam"},
-		{"search", "Search Steam Store for games and DLCs"},
-		{"add", "Unlock game by AppID or .lua file & optionally queue download"},
-		{"plan", "Preview depots, DLCs, saves and achievements for an app"},
-		{"post", "Refresh managed Steam shortcuts after install"},
-		{"remove", "Remove unlocked game from AceSLS/SLSsteam"},
-		{"list", "List games currently unlocked in AceSLS/SLSsteam"},
-		{"verify", "Verify install, saves and achievements for an app"},
-		{"config", "View or set API keys and configuration"},
-		{"metadata", "Inspect provider quotas, coverage, and Ryuu requests"},
-		{"updates", "List new Hubcap manifests for managed apps"},
-		{"manifest", "Generate or repair a single depot manifest"},
+		{"tui", "Launch interactive terminal companion"},
+		{"game", "Search, add, plan, verify, remove, or list games"},
+		{"metadata", "Provider quotas, Hubcap coverage/updates, Ryuu requests"},
+		{"system", "Install, update, repair, snapshot, rollback, or launch Steam"},
 		{"cloud", "Manage CloudRedirect saves, stats, and hook readiness"},
-		{"doctor", "Check hooks and API pipe; --status shows state, --fix repairs"},
-		{"install", "Deploy AceSLS/SLSsteam and CloudRedirect"},
-		{"cheevo", "Generate achievement schemas & stats (powered by SLS-AH by niwia)"},
-		{"report", "Generate a support bundle; --logs prints the sanitized log tail"},
-		{"update", "Check for and install stm binary updates"},
-		{"launch", "Launch Steam via managed universal wrapper"},
-		{"completion", "Generate shell completion script (bash, zsh, fish)"},
-		{"version", "Display version and manifest metadata; --credits shows credits"},
+		{"config", "View or set API keys and configuration"},
+		{"report", "Generate a support bundle or print logs"},
+		{"logs", "Print sanitized log output"},
+		{"completion", "Generate shell completion script"},
+		{"version", "Display version and manifest metadata"},
 		{"help", "Show this help screen"},
 	}
 
@@ -80,10 +68,10 @@ func printHelp() {
 	}
 
 	fmt.Printf("\n %sEXAMPLES%s\n", ui.Bold, ui.Reset)
-	fmt.Printf("   %s$ stm doctor%s         %s# Inspect current environment health%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
-	fmt.Printf("   %s$ stm doctor --fix%s   %s# Repair permissions, launchers and config drift%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
-	fmt.Printf("   %s$ stm install%s        %s# Deploy AceSLS hooks & launchers%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
-	fmt.Printf("   %s$ stm launch%s         %s# Start Steam with hooks active%s\n\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm game add 620 --install%s   %s# Add and install a game%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm metadata updates%s         %s# Check for new Hubcap manifests%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm system doctor --fix%s      %s# Repair the Steam environment%s\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
+	fmt.Printf("   %s$ stm system launch%s            %s# Start Steam with hooks active%s\n\n", ui.Muted, ui.Reset, ui.Subtext, ui.Reset)
 }
 
 func printVersion() {
@@ -272,175 +260,26 @@ func main() {
 	args := os.Args[2:]
 
 	switch cmd {
-	case "tui", "gui", "app":
+	case "tui":
 		if err := tui.RunTUI(Version); err != nil {
 			ui.Fail(fmt.Sprintf("TUI error: %v", err))
 			os.Exit(1)
 		}
 
-	case "search":
-		runSearchCommand(args)
+	case "game":
+		runGameCommand(args)
 
-	case "add":
-		runAddCommand(args)
+	case "metadata":
+		runMetadataCommand(args)
 
-	case "plan":
-		runPlanCommand(args)
-
-	case "post":
-		runPostCommand(args)
-
-	case "remove", "rm":
-		runRemoveCommand(args)
-
-	case "list", "ls":
-		runListCommand()
-
-	case "verify", "check-app":
-		runVerifyCommand(args)
-
-	case "config", "cfg":
-		runConfigCommand(args)
+	case "system":
+		runSystemCommand(args)
 
 	case "cloud":
 		runCloudCommand(args)
-	case "manifest":
-		runManifestCommand(args)
-	case "metadata":
-		runMetadataCommand(args)
-	case "updates":
-		runUpdatesCommand(args)
 
-	case "doctor", "doc", "check":
-		runDoctorCommand(args)
-
-	case "fix", "repair":
-		if len(args) > 0 {
-			runAppRepairCommand(args)
-		} else {
-			runSystemRepair()
-		}
-
-	case "install":
-		forceArch := ""
-		for _, a := range args {
-			switch a {
-			case "--64", "64", "x86_64":
-				forceArch = "x86_64"
-			case "--32", "32", "i686":
-				ui.Fail("32-bit installs are no longer supported")
-				os.Exit(1)
-			}
-		}
-		if err := install.Install(forceArch, Version); err != nil {
-			ui.Fail(fmt.Sprintf("Install failed: %v", err))
-			os.Exit(1)
-		}
-		ui.Pass("Steam environment configured and ready!")
-		fmt.Printf("     %sYou can now launch Steam via 'stm launch' or from your application menu.%s\n\n", ui.Subtext, ui.Reset)
-		credits.PrintCredits()
-
-	case "update", "upgrade":
-		if err := updater.RunUpdateCommand(Version); err != nil {
-			os.Exit(1)
-		}
-		if err := install.FixEnvironment(); err != nil {
-			ui.Warn(fmt.Sprintf("Post-update repair skipped: %v", err))
-		}
-
-	case "status":
-		showStatus()
-
-	case "snapshot", "backup":
-		ui.Header("Creating Safety Snapshot")
-		id, err := install.CreateSnapshot()
-		if err != nil {
-			ui.Fail(fmt.Sprintf("Failed to create snapshot: %v", err))
-			os.Exit(1)
-		}
-		ui.Footer()
-		ui.Pass(fmt.Sprintf("Snapshot created: %s%s%s", ui.Bold, id, ui.Reset))
-		fmt.Println()
-
-	case "rollback", "restore":
-		ui.Header("Snapshot Rollback")
-		ui.Info("Restoring previous hooks, sidecars, and configs...")
-		if err := install.Rollback(); err != nil {
-			ui.Fail(fmt.Sprintf("Rollback failed: %v", err))
-			os.Exit(1)
-		}
-		ui.Footer()
-		ui.Pass("Successfully restored previous working snapshot!")
-		fmt.Println()
-
-	case "launch":
-		foreground := false
-		var forwardArgs []string
-		for _, a := range args {
-			if a == "--foreground" || a == "-f" || a == "--fg" {
-				foreground = true
-			} else {
-				forwardArgs = append(forwardArgs, a)
-			}
-		}
-
-		wPath := wrapper.GetWrapperPath()
-		if _, err := os.Stat(wPath); os.IsNotExist(err) {
-			if err := wrapper.DeployUserLauncher(); err != nil {
-				ui.Fail(fmt.Sprintf("Failed to deploy Steam launcher: %v", err))
-				os.Exit(1)
-			}
-		}
-
-		if foreground {
-			if steam.IsSteamRunning() && !steam.IsSLSsteamInjectedInRunningSteam() {
-				terminateUnhookedSteam("Steam is running UNHOOKED! Terminating and relaunching with hooks...")
-			}
-			launchCmd := exec.Command(wPath, forwardArgs...)
-			launchCmd.Stdin = os.Stdin
-			launchCmd.Stdout = os.Stdout
-			launchCmd.Stderr = os.Stderr
-			if err := launchCmd.Run(); err != nil {
-				ui.Fail(fmt.Sprintf("Steam launch failed: %v", err))
-				os.Exit(1)
-			}
-			break
-		}
-
-		ui.Header("Steam Universal Launcher")
-		if steam.IsSteamRunning() {
-			if !steam.IsSLSsteamInjectedInRunningSteam() {
-				terminateUnhookedSteam("Steam is running UNHOOKED (AceSLS hooks not attached)!")
-				ui.Info("Starting Steam in background with AceSLS hooks...")
-				launchCmd, err := startSteamInBackground(wPath, forwardArgs)
-				if err != nil {
-					ui.Fail(fmt.Sprintf("Failed to relaunch Steam: %v", err))
-					os.Exit(1)
-				}
-				ui.Pass(fmt.Sprintf("Steam relaunched successfully with hooks! (PID: %d)", launchCmd.Process.Pid))
-			} else {
-				ui.Info("Steam is already running with hooks active. Forwarding launch command to active instance...")
-				launchCmd := exec.Command(wPath, forwardArgs...)
-				if err := launchCmd.Run(); err != nil {
-					ui.Fail(fmt.Sprintf("Failed to forward launch command: %v", err))
-					os.Exit(1)
-				}
-				ui.Pass("Command forwarded successfully!")
-			}
-		} else {
-			ui.Info("Starting Steam in background with AceSLS hooks...")
-			launchCmd, err := startSteamInBackground(wPath, forwardArgs)
-			if err != nil {
-				ui.Fail(fmt.Sprintf("Failed to launch Steam: %v", err))
-				os.Exit(1)
-			}
-			ui.Pass(fmt.Sprintf("Steam launched successfully! (PID: %d)", launchCmd.Process.Pid))
-			ui.Info("Tip: Run 'stm launch --foreground' to attach live terminal logs.")
-		}
-		ui.Footer()
-
-	case "cheevo", "achievements", "achievement":
-		runCheevoCommand(args)
+	case "config", "cfg":
+		runConfigCommand(args)
 
 	case "report", "troubleshoot", "support":
 		runReportCommand(args)
@@ -451,14 +290,8 @@ func main() {
 	case "completion", "autocomplete":
 		runCompletionCommand(args)
 
-	case "credits", "credit", "authors", "thanks":
-		credits.PrintCredits()
-
 	case "launch-hook", "on-launch":
 		launchhook.RunLaunchHook(Version)
-
-	case "purge", "uninstall":
-		runPurgeCommand(args)
 
 	case "version", "-v", "--version":
 		runVersionCommand(args)

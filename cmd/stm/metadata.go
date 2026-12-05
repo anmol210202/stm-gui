@@ -17,7 +17,7 @@ import (
 
 func runMetadataCommand(args []string) {
 	if len(args) == 0 {
-		fmt.Println("Usage: stm metadata <status|contents|audit|explain|request|request-update|request-branch> [args]")
+		fmt.Println("Usage: stm metadata <status|contents|audit|explain|updates|manifest|request|request-update|request-branch> [args]")
 		return
 	}
 	switch args[0] {
@@ -27,6 +27,10 @@ func runMetadataCommand(args []string) {
 		runMetadataContentsCommand(args[1:])
 	case "audit":
 		runMetadataAuditCommand()
+	case "updates":
+		runUpdatesCommand(args[1:])
+	case "manifest":
+		runManifestCommand(args[1:])
 	case "explain":
 		runMetadataExplainCommand(args[1:])
 	case "request":
@@ -36,10 +40,12 @@ func runMetadataCommand(args []string) {
 	case "request-branch", "branch":
 		runMetadataRequestCommand(args[1:], "branch")
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm metadata <status|contents|audit|explain|request|request-update|request-branch> [args]")
+		fmt.Println("Usage: stm metadata <status|contents|audit|explain|updates|manifest|request|request-update|request-branch> [args]")
 		fmt.Println("  status                         Show provider health, quotas, and key state")
 		fmt.Println("  contents <appid>               List depots inside a Hubcap manifest without downloading")
 		fmt.Println("  audit                          Compare managed apps with stored Hubcap snapshots")
+		fmt.Println("  updates [--all]                List changed Hubcap manifests")
+		fmt.Println("  manifest repair <appid> ...    Generate one depot manifest")
 		fmt.Println("  explain <appid>                Explain provider and depot coverage")
 		fmt.Println("  request <appid>                Ask Ryuu to add a game")
 		fmt.Println("  request-update <appid> [--branch B]  Ask Ryuu to refresh a game")
