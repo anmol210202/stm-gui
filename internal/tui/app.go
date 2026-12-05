@@ -144,6 +144,7 @@ type model struct {
 	hubcapUpdatesApplying    bool
 	updatesApplyAllConfirm   bool
 	inUpdatesView            bool
+	updatesShowAll           bool
 	updateCursor             int
 	hubcapBudget             int
 	luaToolsBudget           int
@@ -1617,7 +1618,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.hubcapUpdatesPending = false
 		m.hubcapUpdatesApplying = false
 		m.hubcapUpdatesChecked = true
-		m.updateCursor = clampIndex(m.updateCursor, len(msg.updates))
+		m.updateCursor = clampIndex(m.updateCursor, len(m.visibleHubcapUpdates()))
 		if msg.err != nil {
 			m.statusMsg = fmt.Sprintf("Hubcap update check failed: %v", msg.err)
 			break
@@ -2062,9 +2063,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "down", "j":
-				if m.updateCursor+1 < len(m.hubcapUpdates) {
+				if m.updateCursor+1 < len(m.visibleHubcapUpdates()) {
 					m.updateCursor++
 				}
+				return m, nil
+			case "f":
+				m.updatesShowAll = !m.updatesShowAll
+				m.updateCursor = 0
 				return m, nil
 			case "r":
 				if !m.hubcapUpdatesPending && !m.hubcapUpdatesApplying {
@@ -2074,10 +2079,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "enter":
-				if m.hubcapUpdatesPending || m.hubcapUpdatesApplying || m.updateCursor < 0 || m.updateCursor >= len(m.hubcapUpdates) {
+				visible := m.visibleHubcapUpdates()
+				if m.hubcapUpdatesPending || m.hubcapUpdatesApplying || m.updateCursor < 0 || m.updateCursor >= len(visible) {
 					return m, nil
 				}
-				update := m.hubcapUpdates[m.updateCursor]
+				update := visible[m.updateCursor]
 				if update.Status != "changed" && update.Status != "new" {
 					m.statusMsg = "Only changed or new Hubcap entries can be applied"
 					return m, nil
@@ -3372,44 +3378,81 @@ func (m model) renderStatusView() string {
 	return panelBoxStyle(m.panelWidth()).Render(m.statusViewport.View()) + "\n"
 }
 
+func (m model) visibleHubcapUpdates() []metadata.HubcapUpdate {
+	if m.updatesShowAll {
+		return m.hubcapUpdates
+	}
+	result := make([]metadata.HubcapUpdate, 0, len(m.hubcapUpdates))
+	for _, update := range m.hubcapUpdates {
+		if update.Status == "changed" || update.Status == "error" {
+			result = append(result, update)
+		}
+	}
+	return result
+}
+
 func (m model) updatesContent() string {
 	var b strings.Builder
-	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Hubcap Manifest Updates") + "\n\n")
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Hubcap Updates") + "\n\n")
 	if m.hubcapUpdatesPending {
-		b.WriteString("  " + StyleBadgeWarning.Render("Checking Hubcap manifest updates...") + "\n")
+		b.WriteString("  " + StyleBadgeWarning.Render("Checking Hubcap for newer manifests...") + "\n")
 		return b.String()
 	}
 	if m.hubcapUpdatesApplying {
-		b.WriteString("  " + StyleBadgeWarning.Render("Applying Hubcap metadata updates...") + "\n")
+		b.WriteString("  " + StyleBadgeWarning.Render("Updating selected app(s)...") + "\n")
 		return b.String()
 	}
-	if len(m.hubcapUpdates) == 0 {
-		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("No update data. Press [r] to check.") + "\n")
+	changed, newCount, same, missing, errors := 0, 0, 0, 0, 0
+	for _, update := range m.hubcapUpdates {
+		switch update.Status {
+		case "changed":
+			changed++
+		case "new":
+			newCount++
+		case "same":
+			same++
+		case "missing":
+			missing++
+		case "error":
+			errors++
+		}
+	}
+	b.WriteString(fmt.Sprintf("  %d changed · %d new baseline · %d unchanged · %d missing · %d error\n", changed, newCount, same, missing, errors))
+	if changed == 0 {
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("No newer Hubcap manifests for your managed apps.") + "\n")
+	}
+	b.WriteString("\n")
+
+	visible := m.visibleHubcapUpdates()
+	if len(visible) == 0 {
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Nothing to update. Press [f] to show all checked apps.") + "\n")
 		return b.String()
 	}
-	for i, update := range m.hubcapUpdates {
+	for i, update := range visible {
 		cursor := "  "
 		if i == m.updateCursor {
 			cursor = "▶ "
 		}
-		status := update.Status
-		style := lipgloss.NewStyle().Foreground(ColorSubtext)
-		switch status {
-		case "changed":
-			style = StyleBadgeWarning
-		case "new":
-			style = StyleBadgeSuccess
-		case "error":
-			style = StyleBadgeDanger
-		}
-		summary := metadata.HubcapUpdateSummary(update)
 		name := update.Name
 		if name == "" {
 			name = fmt.Sprintf("AppID %d", update.AppID)
 		}
-		b.WriteString(fmt.Sprintf("%s%-8d %-8s %-45s %s\n", cursor, update.AppID, style.Render(status), truncateRunes(name, 45), summary))
+		switch update.Status {
+		case "changed":
+			b.WriteString(fmt.Sprintf("%s%d  %s  [UPDATE]\n", cursor, update.AppID, truncateRunes(name, 48)))
+			b.WriteString(fmt.Sprintf("    %s\n", metadata.HubcapUpdateSummary(update)))
+		case "error":
+			b.WriteString(fmt.Sprintf("%s%d  %s  [ERROR]\n", cursor, update.AppID, truncateRunes(name, 48)))
+			b.WriteString(fmt.Sprintf("    %s\n", metadata.HubcapUpdateSummary(update)))
+		case "new":
+			b.WriteString(fmt.Sprintf("%s%d  %s  [baseline, not an update]\n", cursor, update.AppID, truncateRunes(name, 48)))
+		case "same":
+			b.WriteString(fmt.Sprintf("%s%d  %s  [unchanged]\n", cursor, update.AppID, truncateRunes(name, 48)))
+		case "missing":
+			b.WriteString(fmt.Sprintf("%s%d  %s  [Hubcap has no manifest]\n", cursor, update.AppID, truncateRunes(name, 48)))
+		}
 	}
-	b.WriteString("\n  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Apply selected   [A] Apply all changed/new   [r] Refresh   [Esc] Back") + "\n")
+	b.WriteString("\n  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] update selected   [A] update all changed   [f] show all   [r] re-check   [Esc] back") + "\n")
 	return b.String()
 }
 
@@ -3453,7 +3496,7 @@ func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [q] Quit"
 	switch {
 	case m.inUpdatesView:
-		keys = "[↑/↓] Updates   [Enter] Apply   [A] Apply all   [r] Refresh   [Esc] Back   [q] Quit"
+		keys = "[↑/↓] Updates   [Enter] Update   [A] Update all changed   [f] Show all   [r] Re-check   [Esc] Back   [q] Quit"
 	case m.inDepotView:
 		keys = "[↑/↓] Depots   [Space] Toggle   [A] All   [o] SteamDB   [D/Esc] Back   [q] Quit"
 	case m.inDetailsView:

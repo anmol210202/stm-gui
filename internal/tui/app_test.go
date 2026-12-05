@@ -1962,9 +1962,16 @@ func TestTUIUpdatesViewRendersChangedEntries(t *testing.T) {
 		},
 	}
 	view := m.updatesContent()
-	for _, want := range []string{"Hubcap Manifest Updates", "changed", "4329264", "Portal 2"} {
+	for _, want := range []string{"Hubcap Updates", "[UPDATE]", "4329264", "1 unchanged"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected updates view to contain %q, got:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "Portal 2") {
+		t.Fatalf("unchanged app should be hidden by default:\n%s", view)
+	}
+	m.updatesShowAll = true
+	if all := m.updatesContent(); !strings.Contains(all, "Portal 2") {
+		t.Fatalf("expected show-all view to include unchanged app:\n%s", all)
 	}
 }
