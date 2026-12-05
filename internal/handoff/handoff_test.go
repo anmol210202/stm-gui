@@ -24,6 +24,7 @@ func stubNativeInstallDeps(t *testing.T) {
 	oldDeploy := deployNativePlugins
 	oldHubcapStatus := fetchHubcapAppStatus
 	oldHubcapContents := fetchHubcapContents
+	oldHubcapSnapshot := checkHubcapSnapshot
 	oldLuaTools := fetchLuaToolsManifest
 	oldRyuu := fetchRyuuManifest
 	oldMRC := fetchMRC
@@ -32,6 +33,7 @@ func stubNativeInstallDeps(t *testing.T) {
 		deployNativePlugins = oldDeploy
 		fetchHubcapAppStatus = oldHubcapStatus
 		fetchHubcapContents = oldHubcapContents
+		checkHubcapSnapshot = oldHubcapSnapshot
 		fetchLuaToolsManifest = oldLuaTools
 		fetchRyuuManifest = oldRyuu
 		fetchMRC = oldMRC
@@ -51,6 +53,9 @@ func stubNativeInstallDeps(t *testing.T) {
 	fetchHubcapContents = func(appID int) (*metadata.HubcapManifestContents, error) {
 		return nil, fmt.Errorf("hubcap contents disabled in test")
 	}
+	checkHubcapSnapshot = func(appID int) metadata.HubcapUpdate {
+		return metadata.HubcapUpdate{AppID: appID, Status: "same"}
+	}
 	fetchMRC = func(manifestID string) (string, error) {
 		return "", fmt.Errorf("MRC lookup disabled in test")
 	}
@@ -61,10 +66,12 @@ func disableDepotSources(t *testing.T) {
 	oldHubcap := fetchHubcapPackage
 	oldHubcapStatus := fetchHubcapAppStatus
 	oldHubcapContents := fetchHubcapContents
+	oldHubcapSnapshot := checkHubcapSnapshot
 	t.Cleanup(func() {
 		fetchHubcapPackage = oldHubcap
 		fetchHubcapAppStatus = oldHubcapStatus
 		fetchHubcapContents = oldHubcapContents
+		checkHubcapSnapshot = oldHubcapSnapshot
 	})
 
 	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
@@ -75,6 +82,9 @@ func disableDepotSources(t *testing.T) {
 	}
 	fetchHubcapContents = func(appID int) (*metadata.HubcapManifestContents, error) {
 		return nil, fmt.Errorf("hubcap contents disabled in test")
+	}
+	checkHubcapSnapshot = func(appID int) metadata.HubcapUpdate {
+		return metadata.HubcapUpdate{AppID: appID, Status: "same"}
 	}
 }
 

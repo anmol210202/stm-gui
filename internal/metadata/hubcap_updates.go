@@ -105,7 +105,23 @@ func CheckHubcapUpdates(appIDs []int) []HubcapUpdate {
 			continue
 		}
 		prev, hadPrev := snapshots.Apps[strconv.Itoa(appID)]
-		if hadPrev && prev.ManifestUpdated != "" && game.ManifestUpdated != "" && prev.ManifestUpdated == game.ManifestUpdated {
+		if !hadPrev {
+			current := hubcapSnapshot{
+				AppID:           appID,
+				ManifestUpdated: game.ManifestUpdated,
+				CheckedAt:       time.Now().Format(time.RFC3339),
+			}
+			snapshots.Apps[strconv.Itoa(appID)] = current
+			changed = true
+			updates = append(updates, HubcapUpdate{
+				AppID:          appID,
+				Name:           game.GameName,
+				Status:         "new",
+				CurrentUpdated: game.ManifestUpdated,
+			})
+			continue
+		}
+		if prev.ManifestUpdated != "" && game.ManifestUpdated != "" && prev.ManifestUpdated == game.ManifestUpdated {
 			updates = append(updates, HubcapUpdate{
 				AppID:           appID,
 				Name:            game.GameName,
@@ -126,14 +142,12 @@ func CheckHubcapUpdates(appIDs []int) []HubcapUpdate {
 		update := HubcapUpdate{
 			AppID:           appID,
 			Name:            game.GameName,
+			Status:          "changed",
 			CurrentUpdated:  game.ManifestUpdated,
 			PreviousUpdated: prev.ManifestUpdated,
 			LastModified:    current.LastModified,
 		}
-		if !hadPrev {
-			update.Status = "new"
-		} else {
-			update.Status = "changed"
+		if len(prev.Manifests) > 0 {
 			update.AddedDepots, update.RemovedDepots, update.ChangedDepots = diffHubcapManifests(prev.Manifests, current.Manifests)
 		}
 		snapshots.Apps[strconv.Itoa(appID)] = current

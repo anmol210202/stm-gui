@@ -64,7 +64,20 @@ func TestCheckHubcapUpdatesDetectsChangedManifest(t *testing.T) {
 	if third.Status != "changed" {
 		t.Fatalf("third status = %q, want changed", third.Status)
 	}
-	if len(third.ChangedDepots) != 1 || third.ChangedDepots[0] != 621 {
-		t.Fatalf("expected changed depot 621, got %+v", third.ChangedDepots)
+	if len(third.ChangedDepots) != 0 {
+		t.Fatalf("first change should only report the timestamp, got depots %+v", third.ChangedDepots)
+	}
+
+	updated = "2026-12-06T00:00:00"
+	manifestID = "333"
+	hubcapAPICacheMu.Lock()
+	hubcapAPICache = map[string]hubcapAPICacheEntry{}
+	hubcapAPICacheMu.Unlock()
+	fourth := CheckHubcapUpdate(620)
+	if fourth.Status != "changed" {
+		t.Fatalf("fourth status = %q, want changed", fourth.Status)
+	}
+	if len(fourth.ChangedDepots) != 1 || fourth.ChangedDepots[0] != 621 {
+		t.Fatalf("expected changed depot 621, got %+v", fourth.ChangedDepots)
 	}
 }

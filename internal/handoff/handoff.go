@@ -29,6 +29,7 @@ import (
 var (
 	fetchHubcapAppStatus = metadata.FetchHubcapAppStatus
 	fetchHubcapContents  = metadata.FetchHubcapManifestContents
+	checkHubcapSnapshot  = metadata.CheckHubcapUpdate
 	fetchHubcapPackage   = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
 		if ignoreBudget {
 			return metadata.FetchHubcapPackageIgnoringBudget(appID, apiKey)
@@ -874,6 +875,7 @@ func applyHubcapMetadata(opts *HandoffOptions) (string, bool, string, *metadata.
 			status := fmt.Sprintf("unavailable: %v", err)
 			return status, false, status, nil
 		}
+		_ = checkHubcapSnapshot(opts.AppID)
 		warning := applyProviderManifest(luaOpts, manifest)
 		mergeHandoffOptions(opts, luaOpts)
 		if opts.SelectionAuthoritative {
@@ -904,6 +906,7 @@ func applyHubcapMetadata(opts *HandoffOptions) (string, bool, string, *metadata.
 		status := fmt.Sprintf("unavailable: %v", err)
 		return status, false, status, nil
 	}
+	_ = checkHubcapSnapshot(opts.AppID)
 
 	status := "checked (no metadata for this app)"
 	reason := "no metadata for this app"
