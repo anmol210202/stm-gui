@@ -1941,3 +1941,30 @@ func TestTUIDetailsMarksMissingDepotCatalogPending(t *testing.T) {
 		t.Fatalf("expected SteamCMD status, got %q", m.statusMsg)
 	}
 }
+
+func TestTUIUpdatesViewRendersChangedEntries(t *testing.T) {
+	m := model{
+		inUpdatesView: true,
+		hubcapUpdates: []metadata.HubcapUpdate{
+			{
+				AppID:           4329260,
+				Name:            "Substance 3D Painter 2026",
+				Status:          "changed",
+				PreviousUpdated: "2026-10-21",
+				CurrentUpdated:  "2026-12-03",
+				ChangedDepots:   []int{4329264},
+			},
+			{
+				AppID:  620,
+				Name:   "Portal 2",
+				Status: "same",
+			},
+		},
+	}
+	view := m.updatesContent()
+	for _, want := range []string{"Hubcap Manifest Updates", "changed", "4329264", "Portal 2"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected updates view to contain %q, got:\n%s", want, view)
+		}
+	}
+}

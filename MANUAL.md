@@ -220,7 +220,7 @@ Use this when a Lua file lists multiple base or DLC depot variants. Deselecting 
 | `t` | paste an existing lua.tools access token |
 | `P` | cycle the preferred provider: Hubcap → lua.tools → Ryuu |
 | `B` | toggle ignoring the local metadata budget for add/repair |
-| `U` | check managed apps for new Hubcap manifests (Status or Settings tab) |
+| `U` | open the Hubcap updater view (Status or Settings tab) |
 | `r` | refresh the current view |
 
 When you are entering a value, `Enter` saves and `Esc` cancels.
@@ -326,7 +326,7 @@ stm config unset metadata_priority
 
 `STM_METADATA_PRIORITY=ryuu` overrides the stored setting. Precedence is `--provider` > `STM_METADATA_PRIORITY` > stored setting > Hubcap. The preferred provider is tried first; the remaining providers follow in the order Hubcap → LuaTools → Ryuu. Imported Lua data still takes precedence over all providers.
 
-Hubcap's free endpoints are used for diagnostics and preflight. `stm metadata status` shows provider health, server usage, key expiry, generation quota, and local budgets. `stm metadata contents <appid>` lists the depots inside a Hubcap ZIP without downloading it. `stm metadata audit` checks managed apps against Hubcap and compares them with the stored per-AppID manifest snapshot. It reports `new`, `same`, `changed`, or `missing`; changed entries list added, removed, and changed depots. `stm updates` shows only changed/new entries by default, or everything with `--all`. `stm metadata explain <appid>` combines provider state with the local depot plan. `stm search --source hubcap <query>` searches the Hubcap library instead of the Steam Store.
+Hubcap's free endpoints are used for diagnostics and preflight. `stm metadata status` shows provider health, server usage, key expiry, generation quota, and local budgets. `stm metadata contents <appid>` lists the depots inside a Hubcap ZIP without downloading it. `stm metadata audit` checks managed apps against Hubcap and compares them with the stored per-AppID manifest snapshot. It reports `new`, `same`, `changed`, or `missing`; changed entries list added, removed, and changed depots. `stm updates` shows only changed entries by default and records first-seen entries as baselines; `--all` includes everything. The TUI updater view uses `[Enter]` to apply the selected changed entry, `[A]` twice to apply all changed entries, and `[r]` to refresh. Applying refreshes metadata/config but does not auto-install. `stm metadata explain <appid>` combines provider state with the local depot plan. `stm search --source hubcap <query>` searches the Hubcap library instead of the Steam Store.
 
 Before a counted Hubcap ZIP download, `stm add` checks `/status` and `/manifest/<appid>/contents` and skips the download when the selected depots are not covered. Use `--no-provider-preflight` to disable that check, `--hubcap-lua` or `--hubcap-lua-base` for the smaller Lua endpoints, and `--branch <name>` for Ryuu branches. `stm manifest repair <appid> --depot <id> [--manifest <gid>]` generates one depot manifest through Hubcap's separate generation quota.
 

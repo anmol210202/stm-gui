@@ -1101,14 +1101,24 @@ func runUpdatesCommand(args []string) {
 	ui.Header("Hubcap Manifest Updates")
 	printed := 0
 	for _, update := range updates {
-		if !showAll && update.Status != "changed" && update.Status != "new" && update.Status != "error" {
+		if !showAll && update.Status != "changed" && update.Status != "error" {
 			continue
 		}
 		printed++
 		ui.Row(fmt.Sprintf("AppID %d", update.AppID), fmt.Sprintf("%s — %s", metadata.HubcapUpdateSummary(update), update.Name))
 	}
 	if printed == 0 {
-		ui.Info("No new Hubcap manifests. Baselines are stored for future checks.")
+		newBaselines := 0
+		for _, update := range updates {
+			if update.Status == "new" {
+				newBaselines++
+			}
+		}
+		if newBaselines > 0 {
+			ui.Info(fmt.Sprintf("No changed Hubcap manifests. Stored %d new baseline(s) for future checks.", newBaselines))
+		} else {
+			ui.Info("No new Hubcap manifests.")
+		}
 	}
 	ui.Info("Run 'stm updates --all' to include unchanged and missing apps.")
 	ui.Footer()

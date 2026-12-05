@@ -141,6 +141,10 @@ type model struct {
 	hubcapUpdates            []metadata.HubcapUpdate
 	hubcapUpdatesPending     bool
 	hubcapUpdatesChecked     bool
+	hubcapUpdatesApplying    bool
+	updatesApplyAllConfirm   bool
+	inUpdatesView            bool
+	updateCursor             int
 	hubcapBudget             int
 	luaToolsBudget           int
 	ryuuBudget               int
@@ -179,6 +183,12 @@ type namesResolvedMsg map[int]string
 
 type hubcapUpdatesDoneMsg struct {
 	updates []metadata.HubcapUpdate
+	err     error
+}
+
+type hubcapUpdatesAppliedMsg struct {
+	applied int
+	failed  int
 	err     error
 }
 
@@ -1238,6 +1248,31 @@ func fetchHubcapUpdatesCmd() tea.Cmd {
 	}
 }
 
+func applyHubcapUpdatesCmd(updates []metadata.HubcapUpdate, priority string) tea.Cmd {
+	return func() tea.Msg {
+		applied, failed := 0, 0
+		for _, update := range updates {
+			if update.Status != "changed" {
+				continue
+			}
+			_, err := handoff.PerformHandoff(handoff.HandoffOptions{
+				AppID:                update.AppID,
+				AppName:              update.Name,
+				AutoInstall:          false,
+				IgnoreMetadataBudget: handoff.IgnoreMetadataBudgetFromEnv(),
+				MetadataPriority:     priority,
+			})
+			if err != nil {
+				failed++
+				continue
+			}
+			applied++
+			_ = metadata.CheckHubcapUpdate(update.AppID)
+		}
+		return hubcapUpdatesAppliedMsg{applied: applied, failed: failed}
+	}
+}
+
 func generateAchievementSchemasCmd(apiKey string) tea.Cmd {
 	return func() tea.Msg {
 		steamDir, err := steam.FindSteamDir()
@@ -1580,7 +1615,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case hubcapUpdatesDoneMsg:
 		m.hubcapUpdatesPending = false
+		m.hubcapUpdatesApplying = false
 		m.hubcapUpdatesChecked = true
+		m.updateCursor = clampIndex(m.updateCursor, len(msg.updates))
 		if msg.err != nil {
 			m.statusMsg = fmt.Sprintf("Hubcap update check failed: %v", msg.err)
 			break
@@ -1593,6 +1630,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.statusMsg = fmt.Sprintf("Hubcap update check complete: %d changed/new", changed)
+
+	case hubcapUpdatesAppliedMsg:
+		m.hubcapUpdatesApplying = false
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Hubcap update apply failed: %v", msg.err)
+		} else {
+			m.statusMsg = fmt.Sprintf("Hubcap update applied: %d succeeded, %d failed", msg.applied, msg.failed)
+		}
+		m.hubcapUpdatesPending = true
+		return m, fetchHubcapUpdatesCmd()
 
 	case achievementSchemasDoneMsg:
 		m.loading = false
@@ -2001,6 +2048,70 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		if m.inUpdatesView {
+			switch msg.String() {
+			case "ctrl+c":
+				return m, tea.Quit
+			case "esc":
+				m.inUpdatesView = false
+				m.updatesApplyAllConfirm = false
+				return m, nil
+			case "up", "k":
+				if m.updateCursor > 0 {
+					m.updateCursor--
+				}
+				return m, nil
+			case "down", "j":
+				if m.updateCursor+1 < len(m.hubcapUpdates) {
+					m.updateCursor++
+				}
+				return m, nil
+			case "r":
+				if !m.hubcapUpdatesPending && !m.hubcapUpdatesApplying {
+					m.hubcapUpdatesPending = true
+					m.statusMsg = "Checking Hubcap manifest updates..."
+					return m, fetchHubcapUpdatesCmd()
+				}
+				return m, nil
+			case "enter":
+				if m.hubcapUpdatesPending || m.hubcapUpdatesApplying || m.updateCursor < 0 || m.updateCursor >= len(m.hubcapUpdates) {
+					return m, nil
+				}
+				update := m.hubcapUpdates[m.updateCursor]
+				if update.Status != "changed" && update.Status != "new" {
+					m.statusMsg = "Only changed or new Hubcap entries can be applied"
+					return m, nil
+				}
+				m.hubcapUpdatesApplying = true
+				m.statusMsg = fmt.Sprintf("Applying Hubcap metadata for AppID %d...", update.AppID)
+				return m, applyHubcapUpdatesCmd([]metadata.HubcapUpdate{update}, m.metadataPriority)
+			case "A", "a":
+				if m.hubcapUpdatesPending || m.hubcapUpdatesApplying {
+					return m, nil
+				}
+				if !m.updatesApplyAllConfirm {
+					m.updatesApplyAllConfirm = true
+					m.statusMsg = "Press A again to apply every changed Hubcap entry"
+					return m, nil
+				}
+				m.updatesApplyAllConfirm = false
+				selected := make([]metadata.HubcapUpdate, 0, len(m.hubcapUpdates))
+				for _, update := range m.hubcapUpdates {
+					if update.Status == "changed" {
+						selected = append(selected, update)
+					}
+				}
+				if len(selected) == 0 {
+					m.statusMsg = "No changed Hubcap entries to apply"
+					return m, nil
+				}
+				m.hubcapUpdatesApplying = true
+				m.statusMsg = fmt.Sprintf("Applying %d changed Hubcap metadata update(s)...", len(selected))
+				return m, applyHubcapUpdatesCmd(selected, m.metadataPriority)
+			}
+			return m, nil
+		}
+
 		if m.activeTab == tabLibrary && m.libSearchInput.Focused() && !m.inDetailsView {
 			switch msg.String() {
 			case "ctrl+c":
@@ -2172,6 +2283,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "U":
 			if (m.activeTab == tabStatus || m.activeTab == tabSettings) && !m.loading && !m.searchInput.Focused() && m.inputtingKey == "" {
+				m.activeTab = tabStatus
+				m.inUpdatesView = true
+				m.updatesApplyAllConfirm = false
 				m.hubcapUpdatesPending = true
 				m.statusMsg = "Checking Hubcap manifest updates..."
 				return m, fetchHubcapUpdatesCmd()
@@ -3252,7 +3366,51 @@ func (m model) settingsContent() string {
 }
 
 func (m model) renderStatusView() string {
+	if m.inUpdatesView {
+		return panelBoxStyle(m.panelWidth()).Render(m.updatesContent()) + "\n"
+	}
 	return panelBoxStyle(m.panelWidth()).Render(m.statusViewport.View()) + "\n"
+}
+
+func (m model) updatesContent() string {
+	var b strings.Builder
+	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Hubcap Manifest Updates") + "\n\n")
+	if m.hubcapUpdatesPending {
+		b.WriteString("  " + StyleBadgeWarning.Render("Checking Hubcap manifest updates...") + "\n")
+		return b.String()
+	}
+	if m.hubcapUpdatesApplying {
+		b.WriteString("  " + StyleBadgeWarning.Render("Applying Hubcap metadata updates...") + "\n")
+		return b.String()
+	}
+	if len(m.hubcapUpdates) == 0 {
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("No update data. Press [r] to check.") + "\n")
+		return b.String()
+	}
+	for i, update := range m.hubcapUpdates {
+		cursor := "  "
+		if i == m.updateCursor {
+			cursor = "▶ "
+		}
+		status := update.Status
+		style := lipgloss.NewStyle().Foreground(ColorSubtext)
+		switch status {
+		case "changed":
+			style = StyleBadgeWarning
+		case "new":
+			style = StyleBadgeSuccess
+		case "error":
+			style = StyleBadgeDanger
+		}
+		summary := metadata.HubcapUpdateSummary(update)
+		name := update.Name
+		if name == "" {
+			name = fmt.Sprintf("AppID %d", update.AppID)
+		}
+		b.WriteString(fmt.Sprintf("%s%-8d %-8s %-45s %s\n", cursor, update.AppID, style.Render(status), truncateRunes(name, 45), summary))
+	}
+	b.WriteString("\n  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Apply selected   [A] Apply all changed/new   [r] Refresh   [Esc] Back") + "\n")
+	return b.String()
 }
 
 func (m model) renderSettingsView() string {
@@ -3294,6 +3452,8 @@ func wrapHelp(text string, width int) string {
 func (m model) renderFooter() string {
 	keys := "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Select   [r] Refresh   [q] Quit"
 	switch {
+	case m.inUpdatesView:
+		keys = "[↑/↓] Updates   [Enter] Apply   [A] Apply all   [r] Refresh   [Esc] Back   [q] Quit"
 	case m.inDepotView:
 		keys = "[↑/↓] Depots   [Space] Toggle   [A] All   [o] SteamDB   [D/Esc] Back   [q] Quit"
 	case m.inDetailsView:
