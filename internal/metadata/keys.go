@@ -72,8 +72,8 @@ func LoadKeyStore(customPath ...string) (*KeyStore, error) {
 
 // Save persists the keystore to disk.
 func (ks *KeyStore) Save() error {
-	ks.mu.RLock()
-	defer ks.mu.RUnlock()
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
 
 	dir := filepath.Dir(ks.filePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -85,7 +85,32 @@ func (ks *KeyStore) Save() error {
 		return fmt.Errorf("failed serializing keystore: %w", err)
 	}
 
-	return os.WriteFile(ks.filePath, data, 0644)
+	tmp, err := os.CreateTemp(dir, ".keys-*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed creating temporary keystore: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("failed writing temporary keystore: %w", err)
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		tmp.Close()
+		return fmt.Errorf("failed setting keystore permissions: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("failed syncing temporary keystore: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed closing temporary keystore: %w", err)
+	}
+	if err := os.Rename(tmpPath, ks.filePath); err != nil {
+		return fmt.Errorf("failed replacing keystore: %w", err)
+	}
+	return nil
 }
 
 // SetDepotKey stores a decryption key for a depot ID.

@@ -2,6 +2,10 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch. Command names in historical entries reflect the surface at that release.
 
+## Unreleased
+
+Keystore writes are now atomic, so an interrupted or concurrent save can no longer leave `keys.json` with concatenated JSON and block `stm game add`.
+
 ## v4.0.0
 
 **Breaking:** The CLI command surface is now namespaced. Game operations live under `stm game`, metadata and Hubcap update operations under `stm metadata`, and installation/lifecycle operations under `stm system`. Old flat commands were removed rather than aliased. See `COMMANDS.md` for the complete mapping and policy. This is an intentional breaking change.

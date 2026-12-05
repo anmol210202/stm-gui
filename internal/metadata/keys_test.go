@@ -35,6 +35,40 @@ func TestDefaultKeyStorePathRespectsXDGStateHome(t *testing.T) {
 	}
 }
 
+func TestKeyStoreSaveReplacesCorruptFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	keyFile := filepath.Join(tmpDir, "keys.json")
+
+	ks, err := LoadKeyStore(keyFile)
+	if err != nil {
+		t.Fatalf("LoadKeyStore failed: %v", err)
+	}
+	if err := os.WriteFile(keyFile, []byte(`{}"junk"`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ks.SetDepotKey(621, strings.Repeat("a", 64))
+	if err := ks.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	reloaded, err := LoadKeyStore(keyFile)
+	if err != nil {
+		t.Fatalf("Reload failed: %v", err)
+	}
+	if _, ok := reloaded.GetDepotKey(621); !ok {
+		t.Fatal("expected depot key after replacing corrupt keystore")
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keys.json" {
+		t.Fatalf("unexpected files after save: %v", entries)
+	}
+}
+
 func TestKeyStoreOperations(t *testing.T) {
 	tmpDir := t.TempDir()
 	keyFile := filepath.Join(tmpDir, "keys.json")
