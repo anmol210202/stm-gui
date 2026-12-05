@@ -65,6 +65,7 @@ func printHelp() {
 		{"verify", "Verify install, saves and achievements for an app"},
 		{"config", "View or set API keys and configuration"},
 		{"metadata", "Inspect provider quotas, coverage, and Ryuu requests"},
+		{"updates", "List new Hubcap manifests for managed apps"},
 		{"manifest", "Generate or repair a single depot manifest"},
 		{"cloud", "Manage CloudRedirect saves, stats, and hook readiness"},
 		{"doctor", "Check hooks and API pipe; --status shows state, --fix repairs"},
@@ -975,7 +976,7 @@ func runMetadataCommand(args []string) {
 		fmt.Println("Usage: stm metadata <status|contents|audit|explain|request|request-update|request-branch> [args]")
 		fmt.Println("  status                         Show provider health, quotas, and key state")
 		fmt.Println("  contents <appid>               List depots inside a Hubcap manifest without downloading")
-		fmt.Println("  audit                          Check Hubcap manifest availability for managed apps")
+		fmt.Println("  audit                          Compare managed apps with stored Hubcap snapshots")
 		fmt.Println("  explain <appid>                Explain provider and depot coverage")
 		fmt.Println("  request <appid>                Ask Ryuu to add a game")
 		fmt.Println("  request-update <appid> [--branch B]  Ask Ryuu to refresh a game")
@@ -1066,25 +1067,50 @@ func runMetadataAuditCommand() {
 		ui.Info("No managed apps to audit.")
 		return
 	}
-	games, err := metadata.FetchHubcapLibraryApps(apps)
+	updates := metadata.CheckHubcapUpdates(apps)
+	ui.Header("Hubcap Manifest Audit")
+	changed := 0
+	for _, update := range updates {
+		if update.Status == "changed" || update.Status == "new" {
+			changed++
+		}
+		ui.Row(fmt.Sprintf("AppID %d", update.AppID), fmt.Sprintf("%s — %s", update.Status, metadata.HubcapUpdateSummary(update)))
+	}
+	ui.Row("Changed/New", fmt.Sprintf("%d/%d", changed, len(updates)))
+	ui.Footer()
+	fmt.Println()
+}
+
+func runUpdatesCommand(args []string) {
+	showAll := false
+	for _, arg := range args {
+		if arg == "--all" || arg == "-a" {
+			showAll = true
+		}
+	}
+	apps, err := handoff.ListUnlockedApps()
 	if err != nil {
-		ui.Fail(fmt.Sprintf("Hubcap library audit failed: %v", err))
+		ui.Fail(fmt.Sprintf("Could not read managed apps: %v", err))
 		os.Exit(1)
 	}
-	byID := make(map[string]bool, len(games))
-	for _, game := range games {
-		byID[game.GameID] = game.ManifestAvailable
+	if len(apps) == 0 {
+		ui.Info("No managed apps to check.")
+		return
 	}
-	ui.Header("Hubcap Library Audit")
-	available := 0
-	for _, appID := range apps {
-		ok := byID[strconv.Itoa(appID)]
-		if ok {
-			available++
+	updates := metadata.CheckHubcapUpdates(apps)
+	ui.Header("Hubcap Manifest Updates")
+	printed := 0
+	for _, update := range updates {
+		if !showAll && update.Status != "changed" && update.Status != "new" && update.Status != "error" {
+			continue
 		}
-		ui.Row(fmt.Sprintf("AppID %d", appID), yesNo(ok))
+		printed++
+		ui.Row(fmt.Sprintf("AppID %d", update.AppID), fmt.Sprintf("%s — %s", metadata.HubcapUpdateSummary(update), update.Name))
 	}
-	ui.Row("Manifest Available", fmt.Sprintf("%d/%d", available, len(apps)))
+	if printed == 0 {
+		ui.Info("No new Hubcap manifests. Baselines are stored for future checks.")
+	}
+	ui.Info("Run 'stm updates --all' to include unchanged and missing apps.")
 	ui.Footer()
 	fmt.Println()
 }
@@ -1386,6 +1412,8 @@ func main() {
 		runManifestCommand(args)
 	case "metadata":
 		runMetadataCommand(args)
+	case "updates":
+		runUpdatesCommand(args)
 
 	case "doctor", "doc", "check":
 		runDoctorCommand(args)

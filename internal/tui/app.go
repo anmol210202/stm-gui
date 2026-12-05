@@ -138,6 +138,9 @@ type model struct {
 	ignoreMetadataBudget     bool
 	metadataPriority         string
 	lastMetadataFallback     string
+	hubcapUpdates            []metadata.HubcapUpdate
+	hubcapUpdatesPending     bool
+	hubcapUpdatesChecked     bool
 	hubcapBudget             int
 	luaToolsBudget           int
 	ryuuBudget               int
@@ -173,6 +176,11 @@ type handoffDoneMsg struct {
 }
 
 type namesResolvedMsg map[int]string
+
+type hubcapUpdatesDoneMsg struct {
+	updates []metadata.HubcapUpdate
+	err     error
+}
 
 type refreshDoneMsg struct {
 	apps          []int
@@ -1220,6 +1228,16 @@ func refreshLibraryCmd() tea.Cmd {
 	}
 }
 
+func fetchHubcapUpdatesCmd() tea.Cmd {
+	return func() tea.Msg {
+		apps, err := handoff.ListUnlockedApps()
+		if err != nil {
+			return hubcapUpdatesDoneMsg{err: err}
+		}
+		return hubcapUpdatesDoneMsg{updates: metadata.CheckHubcapUpdates(apps)}
+	}
+}
+
 func generateAchievementSchemasCmd(apiKey string) tea.Cmd {
 	return func() tea.Msg {
 		steamDir, err := steam.FindSteamDir()
@@ -1559,6 +1577,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(missing) > 0 {
 			cmds = append(cmds, resolveMissingNamesCmd(missing))
 		}
+
+	case hubcapUpdatesDoneMsg:
+		m.hubcapUpdatesPending = false
+		m.hubcapUpdatesChecked = true
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Hubcap update check failed: %v", msg.err)
+			break
+		}
+		m.hubcapUpdates = msg.updates
+		changed := 0
+		for _, update := range msg.updates {
+			if update.Status == "changed" || update.Status == "new" {
+				changed++
+			}
+		}
+		m.statusMsg = fmt.Sprintf("Hubcap update check complete: %d changed/new", changed)
 
 	case achievementSchemasDoneMsg:
 		m.loading = false
@@ -2134,6 +2168,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.metadataPriority = next
 					m.statusMsg = fmt.Sprintf("✓ Metadata priority set to %s", next)
 				}
+			}
+
+		case "U":
+			if (m.activeTab == tabStatus || m.activeTab == tabSettings) && !m.loading && !m.searchInput.Focused() && m.inputtingKey == "" {
+				m.hubcapUpdatesPending = true
+				m.statusMsg = "Checking Hubcap manifest updates..."
+				return m, fetchHubcapUpdatesCmd()
 			}
 
 		case "B":
@@ -3076,6 +3117,23 @@ func (m model) statusContent() string {
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("SLS Config Directory:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.ConfigDir)))
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("SLSsteam Log File:"), lipgloss.NewStyle().Foreground(ColorText).Render(st.LogPath)))
 
+	if m.hubcapUpdatesPending {
+		b.WriteString("\n  " + StyleBadgeWarning.Render("Checking Hubcap manifest updates...") + "\n")
+	} else if m.hubcapUpdatesChecked {
+		b.WriteString("\n  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Hubcap Manifest Updates") + "\n")
+		printed := 0
+		for _, update := range m.hubcapUpdates {
+			if update.Status != "changed" && update.Status != "new" && update.Status != "error" {
+				continue
+			}
+			printed++
+			b.WriteString(fmt.Sprintf("  %-12d %-8s %s\n", update.AppID, update.Status, metadata.HubcapUpdateSummary(update)))
+		}
+		if printed == 0 {
+			b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("No new Hubcap manifests.") + "\n")
+		}
+	}
+
 	return b.String()
 }
 
@@ -3257,7 +3315,7 @@ func (m model) renderFooter() string {
 			keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter] Details   [Esc] Edit Query   [r] Refresh   [q] Quit"
 		}
 	case m.activeTab == tabStatus:
-		keys = "[Tab] Switch Tabs   [r] Refresh   [q] Quit"
+		keys = "[Tab] Switch Tabs   [r] Refresh   [U] Hubcap updates   [q] Quit"
 	case m.activeTab == tabCloud:
 		keys = "[Tab] Switch Tabs   [↑/↓] Navigate   [Enter/s] Sync   [r] Refresh   [q] Quit"
 	case m.activeTab == tabSettings:

@@ -4,6 +4,8 @@ Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed d
 
 ## Unreleased
 
+`stm updates` and `stm metadata audit` now track Hubcap manifest changes. stm stores a per-AppID snapshot of Hubcap's `manifest_updated`, `last_modified`, and depot manifest IDs, then reports `new`, `same`, `changed`, or `missing` on later runs. Changed entries include added, removed, and changed depots. Snapshots live in `$XDG_STATE_HOME/stm/hubcap_snapshots.json`.
+
 Hubcap budget enforcement is now configurable with `hubcap_budget_mode`. `hybrid` (default) uses the free `/user/stats` endpoint as the authoritative quota check with a two-request reserve and falls back to the local 20/day budget; `server` requires server stats and fails closed; `local` keeps the old behavior. `stm metadata status` shows the active mode and both server and local usage.
 
 Hubcap's free endpoints are now used before spending a counted download. `stm add` checks manifest availability and depot coverage first, and skips the ZIP when the selected depots are not covered. New `stm metadata status`, `contents`, `audit`, `explain`, and Ryuu request commands expose provider health, server-side usage, generation quota, manifest contents, and library availability without consuming download quota. `stm search --source hubcap` searches Hubcap's free library, `stm manifest repair` generates a single missing depot manifest, and `stm add --hubcap-lua`/`--hubcap-lua-base` use Hubcap's smaller Lua endpoints. Ryuu adds `--branch` support and manual request commands.

@@ -17,6 +17,7 @@ var AllCommands = []string{
 	"config",
 	"metadata",
 	"manifest",
+	"updates",
 	"cloud",
 	"doctor",
 	"install",
@@ -141,6 +142,7 @@ _stm() {
                 'config:View or set API keys and configuration'
                 'metadata:Inspect provider quotas and coverage'
                 'manifest:Generate or repair a single depot manifest'
+                'updates:List new Hubcap manifests for managed apps'
                 'cloud:Manage CloudRedirect saves'
                 'doctor:Check hooks, API pipe and ELF architecture'
                 'install:Deploy AceSLS/SLSsteam and CloudRedirect'
@@ -249,6 +251,7 @@ complete -c stm -n "__fish_use_subcommand" -a verify -d "Verify install, saves a
 complete -c stm -n "__fish_use_subcommand" -a config -d "View or set API keys"
 complete -c stm -n "__fish_use_subcommand" -a metadata -d "Inspect provider quotas and coverage"
 complete -c stm -n "__fish_use_subcommand" -a manifest -d "Generate or repair a single depot manifest"
+complete -c stm -n "__fish_use_subcommand" -a updates -d "List new Hubcap manifests for managed apps"
 complete -c stm -n "__fish_use_subcommand" -a cloud -d "Manage CloudRedirect saves"
 complete -c stm -n "__fish_use_subcommand" -a doctor -d "Check hooks, API pipe and ELF architecture"
 complete -c stm -n "__fish_use_subcommand" -a install -d "Deploy AceSLS/SLSsteam and CloudRedirect"
