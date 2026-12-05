@@ -351,6 +351,7 @@ stm config set metadata_priority ryuu
 | `steam_api_key` | `steam_key`, `steam` | Optional offline achievement pre-seed; env override: `STEAM_API_KEY`; also read from `$XDG_CONFIG_HOME/SLSsteam/.env` |
 | `luatools_token` | `luatools`, `lua_tools_token` | Advanced raw-token fallback; no auto-refresh |
 | `metadata_priority` | `metadata`, `priority` | `hubcap` (default), `luatools`, or `ryuu`; env override: `STM_METADATA_PRIORITY` |
+| `hubcap_budget_mode` | `hubcap_budget`, `budget_mode` | `hybrid` (default), `server`, or `local`; env override: `STM_HUBCAP_BUDGET_MODE` |
 
 `unset` writes an empty value; it does not remove the JSON field. Unknown keys are rejected. Values are trimmed.
 
@@ -480,7 +481,7 @@ Cache root is `$XDG_STATE_HOME/stm/cache`, which defaults to `~/.local/state/stm
 
 Hubcap keys cache by AppID plus a hash of the API key, so changing keys does not reuse someone else's answer. Negative "no manifest" results are cached too.
 
-Nothing refetches on a timer, and there is no global "refresh cache" key. Expiry means the next add/repair for that AppID may revalidate it. Hubcap and LuaTools are limited to 20 revalidations per provider per day, and Ryuu to 40, tracked in `refresh_budget.json`. This leaves headroom under the providers' limits (25/day for Hubcap and LuaTools, 50/day for Ryuu). If a refresh fails, or the local budget is exhausted, the last cached entry is reused with a warning. LuaTools also retries on rate limits and then tries a community mirror.
+Nothing refetches on a timer, and there is no global "refresh cache" key. Expiry means the next add/repair for that AppID may revalidate it. Hubcap and LuaTools are limited to 20 revalidations per provider per day locally, and Ryuu to 40, tracked in `refresh_budget.json`. With `hubcap_budget_mode=hybrid` or `server`, Hubcap also checks the free `/user/stats` endpoint, reserves the final two requests, and uses the server-side daily limit as the authority. This leaves headroom under the providers' limits (25/day for Hubcap and LuaTools, 50/day for Ryuu). If a refresh fails, or the local budget is exhausted, the last cached entry is reused with a warning. LuaTools also retries on rate limits and then tries a community mirror.
 
 `STM_HUBCAP_NO_CACHE`, `STM_LUATOOLS_NO_CACHE`, and `STM_RYUU_NO_CACHE` bypass fresh reads and stale fallback for a single run. To ignore only the local budget while keeping stale fallback, set `STM_METADATA_IGNORE_BUDGET` for a CLI command or press `B` in TUI Settings; the TUI toggle applies to subsequent add/repair actions in that session. Run `stm doctor` to see cache freshness and today's revalidation counts without fetching anything.
 

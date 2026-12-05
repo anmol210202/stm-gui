@@ -64,6 +64,7 @@ type State struct {
 	SteamAPIKey          string         `json:"steam_api_key,omitempty"`
 	HubcapAPIKey         string         `json:"hubcap_api_key,omitempty"`
 	RyuuAuthKey          string         `json:"ryuu_auth_key,omitempty"`
+	HubcapBudgetMode     string         `json:"hubcap_budget_mode,omitempty"`
 	LuaToolsToken        string         `json:"luatools_token,omitempty"`
 	LuaToolsRefreshToken string         `json:"luatools_refresh_token,omitempty"`
 	LuaToolsExpiresAt    int64          `json:"luatools_expires_at,omitempty"`
@@ -195,6 +196,57 @@ const (
 	MetadataPriorityLuaTools = "luatools"
 	MetadataPriorityRyuu     = "ryuu"
 )
+
+const (
+	HubcapBudgetLocal  = "local"
+	HubcapBudgetServer = "server"
+	HubcapBudgetHybrid = "hybrid"
+)
+
+// NormalizeHubcapBudgetMode maps accepted budget modes to a canonical value.
+func NormalizeHubcapBudgetMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case HubcapBudgetLocal:
+		return HubcapBudgetLocal
+	case HubcapBudgetServer:
+		return HubcapBudgetServer
+	case HubcapBudgetHybrid, "auto":
+		return HubcapBudgetHybrid
+	default:
+		return ""
+	}
+}
+
+// GetHubcapBudgetMode resolves the Hubcap budget policy.
+func GetHubcapBudgetMode() string {
+	if mode := NormalizeHubcapBudgetMode(os.Getenv("STM_HUBCAP_BUDGET_MODE")); mode != "" {
+		return mode
+	}
+	state, err := LoadState()
+	if err == nil {
+		if mode := NormalizeHubcapBudgetMode(state.HubcapBudgetMode); mode != "" {
+			return mode
+		}
+	}
+	return HubcapBudgetHybrid
+}
+
+// SetHubcapBudgetMode persists the Hubcap budget policy.
+func SetHubcapBudgetMode(value string) error {
+	mode := NormalizeHubcapBudgetMode(value)
+	if strings.TrimSpace(value) != "" && mode == "" {
+		return fmt.Errorf("invalid Hubcap budget mode %q (use local, server, or hybrid)", value)
+	}
+	if strings.TrimSpace(value) == "" {
+		mode = ""
+	}
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.HubcapBudgetMode = mode
+	return SaveState(state)
+}
 
 // NormalizeMetadataPriority maps accepted provider names to the canonical value.
 // An empty result means the value is not a known provider.

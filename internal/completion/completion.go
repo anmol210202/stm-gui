@@ -57,7 +57,7 @@ _stm_completions() {
 
     case "${COMP_WORDS[1]}" in
         config|cfg)
-            COMPREPLY=($(compgen -W "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority" -- "$cur"))
+            COMPREPLY=($(compgen -W "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority hubcap_budget_mode" -- "$cur"))
             return 0
             ;;
         cloud)
@@ -158,7 +158,7 @@ _stm() {
             case $line[1] in
                 config)
                     _values 'config action' 'get[Show configuration]' 'set[Set a key]' 'unset[Remove a key]' 'list[Show configuration]' 'show[Show configuration]'
-                    _values 'config key' 'hubcap_key[Hubcap API key]' 'ryuu_key[Ryuu auth key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]'
+                    _values 'config key' 'hubcap_key[Hubcap API key]' 'ryuu_key[Ryuu auth key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]' 'hubcap_budget_mode[Hubcap budget mode]'
                     ;;
                 cloud)
                     _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'prune[Delete stale unmanaged remote app folders]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
@@ -261,7 +261,7 @@ complete -c stm -n "__fish_use_subcommand" -a version -d "Show CLI and manifest 
 complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
-complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority"
+complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority hubcap_budget_mode"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync stats ready help"
 complete -c stm -n "__fish_seen_subcommand_from metadata" -a "status contents audit explain request request-update request-branch help"
 complete -c stm -n "__fish_seen_subcommand_from manifest" -a "repair help"

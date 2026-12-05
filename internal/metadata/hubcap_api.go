@@ -300,6 +300,19 @@ func hubcapAPICacheGet(key string) ([]byte, bool) {
 	return entry.data, true
 }
 
+// InvalidateHubcapAccountStatsCache forces the next quota check to use fresh
+// server-side usage after a counted download.
+func InvalidateHubcapAccountStatsCache() {
+	key := config.GetHubcapKey()
+	if key == "" {
+		return
+	}
+	cacheKey := hubcapKeyHash(key) + ":/user/stats"
+	hubcapAPICacheMu.Lock()
+	delete(hubcapAPICache, cacheKey)
+	hubcapAPICacheMu.Unlock()
+}
+
 func hubcapAPICachePut(key string, ttl time.Duration, data []byte) {
 	copied := append([]byte(nil), data...)
 	hubcapAPICacheMu.Lock()
@@ -339,6 +352,7 @@ func FetchHubcapLua(appID int, baseOnly bool, ignoreBudget bool) (*LuaToolsManif
 	if len(manifest.DepotKeys) == 0 && len(manifest.ManifestIDs) == 0 && len(manifest.ExtraAppIDs) == 0 {
 		return nil, fmt.Errorf("Hubcap returned no depot metadata")
 	}
+	InvalidateHubcapAccountStatsCache()
 	return manifest, nil
 }
 

@@ -1006,7 +1006,12 @@ func runMetadataStatusCommand() {
 			ui.Row("Hubcap Generation", fmt.Sprintf("single %d/%d, bundle %d/%d, workshop %d/%d", usage.Single.Usage, usage.Single.Limit, usage.Bundle.Usage, usage.Bundle.Limit, usage.Workshop.Usage, usage.Workshop.Limit))
 			ui.Row("Hubcap Steam Service", yesNo(usage.SteamServiceReady))
 		}
-		ui.Row("Hubcap Local Budget", fmt.Sprintf("%d/%d", budget["hubcap"], metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap)))
+		ui.Row("Hubcap Budget Mode", config.GetHubcapBudgetMode())
+		hubcapBudgetDetail := fmt.Sprintf("%d/%d", budget["hubcap"], metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap))
+		if config.GetHubcapBudgetMode() != config.HubcapBudgetLocal {
+			hubcapBudgetDetail += " (server reserve 2)"
+		}
+		ui.Row("Hubcap Local Budget", hubcapBudgetDetail)
 	}
 	if metadata.LuaToolsSessionAvailable() {
 		ui.Row("lua.tools", "configured")
@@ -2944,6 +2949,7 @@ func runConfigCommand(args []string) {
 		}
 		ui.Row("lua.tools Session", maskSecret(luatoolsToken))
 		ui.Row("Metadata Priority", config.GetMetadataPriority())
+		ui.Row("Hubcap Budget Mode", config.GetHubcapBudgetMode())
 		providers := make([]string, 0, 3)
 		if config.GetHubcapKey() != "" {
 			providers = append(providers, "Hubcap")
@@ -2973,7 +2979,8 @@ func runConfigCommand(args []string) {
 		fmt.Printf("    stm config set ryuu_key <KEY>           %s# Set Ryuu Manifests auth key%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm cheevo set-key <KEY>                %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n", ui.Subtext, ui.Reset)
-		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap, luatools, or ryuu first%s\n\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap, luatools, or ryuu first%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set hubcap_budget_mode <m>   %s# local, hybrid, or server%s\n\n", ui.Subtext, ui.Reset)
 		return
 	}
 
@@ -2982,7 +2989,7 @@ func runConfigCommand(args []string) {
 	case "set":
 		if len(args) < 3 {
 			ui.Fail("Usage: stm config set <key_name> <value>")
-			ui.Info("Supported keys: hubcap_key, ryuu_key, steam_api_key, luatools_token, metadata_priority")
+			ui.Info("Supported keys: hubcap_key, ryuu_key, steam_api_key, luatools_token, metadata_priority, hubcap_budget_mode")
 			os.Exit(1)
 		}
 		keyName := strings.ToLower(args[1])
@@ -3019,9 +3026,15 @@ func runConfigCommand(args []string) {
 				os.Exit(1)
 			}
 			ui.Pass(fmt.Sprintf("✓ Metadata priority set to %s.", config.GetMetadataPriority()))
+		case "hubcap_budget_mode", "hubcap_budget", "budget_mode":
+			if err := config.SetHubcapBudgetMode(val); err != nil {
+				ui.Fail(err.Error())
+				os.Exit(1)
+			}
+			ui.Pass(fmt.Sprintf("✓ Hubcap budget mode set to %s.", config.GetHubcapBudgetMode()))
 		default:
 			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
-			ui.Info("Supported keys: hubcap_key, ryuu_key, steam_api_key, luatools_token, metadata_priority")
+			ui.Info("Supported keys: hubcap_key, ryuu_key, steam_api_key, luatools_token, metadata_priority, hubcap_budget_mode")
 			os.Exit(1)
 		}
 
@@ -3062,6 +3075,12 @@ func runConfigCommand(args []string) {
 				os.Exit(1)
 			}
 			ui.Pass("✓ Metadata priority reset to hubcap.")
+		case "hubcap_budget_mode", "hubcap_budget", "budget_mode":
+			if err := config.SetHubcapBudgetMode(""); err != nil {
+				ui.Fail(err.Error())
+				os.Exit(1)
+			}
+			ui.Pass("✓ Hubcap budget mode reset to hybrid.")
 		default:
 			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
 			os.Exit(1)

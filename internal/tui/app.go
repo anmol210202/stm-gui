@@ -3131,6 +3131,7 @@ func (m model) settingsContent() string {
 		priority = config.GetMetadataPriority()
 	}
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Metadata Priority:"), lipgloss.NewStyle().Foreground(ColorText).Render(priority+" first  [P] toggle")))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Hubcap Budget Mode:"), lipgloss.NewStyle().Foreground(ColorText).Render(config.GetHubcapBudgetMode())))
 	if m.lastMetadataFallback != "" {
 		b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Last Fallback:"), lipgloss.NewStyle().Foreground(ColorOverlay).Render(m.lastMetadataFallback)))
 	}

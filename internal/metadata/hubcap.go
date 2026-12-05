@@ -210,6 +210,7 @@ func fetchHubcapPackage(appID int, apiKey string, ignoreBudget bool) (*HubcapPac
 		return useStale(err.Error())
 	}
 	saveHubcapCache(appID, key, true, archive)
+	InvalidateHubcapAccountStatsCache()
 	return pkg, nil
 }
 

@@ -456,3 +456,27 @@ func TestFetchLatestManifestReplacesStaleOverrideComponent(t *testing.T) {
 		t.Fatalf("stale override SLSsteam version = %q, want embedded %q", got, want)
 	}
 }
+
+func TestHubcapBudgetMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("STM_HUBCAP_BUDGET_MODE", "")
+
+	if got := GetHubcapBudgetMode(); got != HubcapBudgetHybrid {
+		t.Fatalf("default mode = %q, want %q", got, HubcapBudgetHybrid)
+	}
+	if err := SetHubcapBudgetMode("server"); err != nil {
+		t.Fatal(err)
+	}
+	if got := GetHubcapBudgetMode(); got != HubcapBudgetServer {
+		t.Fatalf("stored mode = %q, want %q", got, HubcapBudgetServer)
+	}
+	t.Setenv("STM_HUBCAP_BUDGET_MODE", "local")
+	if got := GetHubcapBudgetMode(); got != HubcapBudgetLocal {
+		t.Fatalf("env mode = %q, want %q", got, HubcapBudgetLocal)
+	}
+	if err := SetHubcapBudgetMode("invalid"); err == nil {
+		t.Fatal("expected invalid mode to fail")
+	}
+}

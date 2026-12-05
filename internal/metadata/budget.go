@@ -2,11 +2,14 @@ package metadata
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"stm/internal/config"
 )
 
 const (
@@ -17,6 +20,10 @@ const (
 	providerLuaTools = "luatools"
 	providerRyuu     = "ryuu"
 )
+
+const hubcapBudgetReserve = 2
+
+var fetchHubcapBudgetStats = FetchHubcapAccountStats
 
 var dailyRefreshLimits = map[string]int{
 	providerHubcap:   20,
@@ -63,6 +70,54 @@ func saveRefreshBudget(budget refreshBudget) {
 }
 
 func allowRefresh(provider string) bool {
+	if provider != providerHubcap {
+		return allowLocalRefresh(provider)
+	}
+	switch config.GetHubcapBudgetMode() {
+	case config.HubcapBudgetLocal:
+		return allowLocalRefresh(provider)
+	case config.HubcapBudgetServer:
+		allowed, err := hubcapServerAllows()
+		if err != nil || !allowed {
+			return false
+		}
+		recordRefresh(provider)
+		return true
+	default: // hybrid
+		allowed, err := hubcapServerAllows()
+		if err != nil {
+			return allowLocalRefresh(provider)
+		}
+		if !allowed {
+			return false
+		}
+		recordRefresh(provider)
+		return true
+	}
+}
+
+func hubcapServerAllows() (bool, error) {
+	if HubcapBaseURL != "https://hubcapmanifest.com/api/v1" {
+		return false, fmt.Errorf("Hubcap server budget requires the official endpoint")
+	}
+	stats, err := fetchHubcapBudgetStats()
+	if err != nil {
+		return false, err
+	}
+	if !stats.CanMakeRequests {
+		return false, nil
+	}
+	if stats.DailyLimit <= 0 {
+		return true, nil
+	}
+	reserve := hubcapBudgetReserve
+	if stats.DailyLimit <= reserve {
+		reserve = 0
+	}
+	return stats.DailyUsage < stats.DailyLimit-reserve, nil
+}
+
+func allowLocalRefresh(provider string) bool {
 	refreshBudgetMu.Lock()
 	defer refreshBudgetMu.Unlock()
 
@@ -74,6 +129,14 @@ func allowRefresh(provider string) bool {
 	budget.Counts[provider]++
 	saveRefreshBudget(budget)
 	return true
+}
+
+func recordRefresh(provider string) {
+	refreshBudgetMu.Lock()
+	defer refreshBudgetMu.Unlock()
+	budget := loadRefreshBudget()
+	budget.Counts[provider]++
+	saveRefreshBudget(budget)
 }
 
 // RefreshBudgetCounts returns today's revalidation counts by provider.
