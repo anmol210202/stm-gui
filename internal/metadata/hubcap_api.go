@@ -36,14 +36,15 @@ type HubcapHealth struct {
 
 // HubcapAppStatus is the free /status/{appid} response.
 type HubcapAppStatus struct {
-	AppID              string `json:"app_id"`
-	GameName           string `json:"game_name"`
-	Status             string `json:"status"`
-	ManifestFileExists bool   `json:"manifest_file_exists"`
-	FileSize           int64  `json:"file_size"`
-	FileModified       string `json:"file_modified"`
-	NeedsUpdate        bool   `json:"needs_update"`
-	UpdateReason       string `json:"update_reason"`
+	AppID              string  `json:"app_id"`
+	GameName           string  `json:"game_name"`
+	Status             string  `json:"status"`
+	ManifestFileExists bool    `json:"manifest_file_exists"`
+	FileSize           int64   `json:"file_size"`
+	FileModified       string  `json:"file_modified"`
+	FileAgeDays        float64 `json:"file_age_days"`
+	NeedsUpdate        bool    `json:"needs_update"`
+	UpdateReason       string  `json:"update_reason"`
 }
 
 // HubcapDepotManifest describes one manifest inside a Hubcap ZIP.
@@ -197,17 +198,26 @@ func FetchHubcapLibraryApps(appIDs []int) ([]HubcapLibraryGame, error) {
 	if len(appIDs) > 5000 {
 		appIDs = appIDs[:5000]
 	}
-	payload, err := json.Marshal(map[string]any{"app_ids": appIDs, "limit": len(appIDs)})
-	if err != nil {
-		return nil, err
+	var games []HubcapLibraryGame
+	for start := 0; start < len(appIDs); start += 100 {
+		end := start + 100
+		if end > len(appIDs) {
+			end = len(appIDs)
+		}
+		chunk := appIDs[start:end]
+		payload, err := json.Marshal(map[string]any{"app_ids": chunk, "limit": len(chunk)})
+		if err != nil {
+			return nil, err
+		}
+		var out struct {
+			Games []HubcapLibraryGame `json:"games"`
+		}
+		if err := hubcapAPIPostJSON("/library", payload, 15*time.Minute, &out); err != nil {
+			return nil, err
+		}
+		games = append(games, out.Games...)
 	}
-	var out struct {
-		Games []HubcapLibraryGame `json:"games"`
-	}
-	if err := hubcapAPIPostJSON("/library", payload, 15*time.Minute, &out); err != nil {
-		return nil, err
-	}
-	return out.Games, nil
+	return games, nil
 }
 
 func hubcapAPIGetJSON(endpoint string, ttl time.Duration, out any) error {

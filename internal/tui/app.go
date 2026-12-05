@@ -1241,6 +1241,9 @@ func refreshLibraryCmd() tea.Cmd {
 
 func fetchHubcapUpdatesCmd() tea.Cmd {
 	return func() tea.Msg {
+		if config.GetHubcapKey() == "" {
+			return hubcapUpdatesDoneMsg{err: fmt.Errorf("Hubcap API key is not configured")}
+		}
 		apps, err := handoff.ListUnlockedApps()
 		if err != nil {
 			return hubcapUpdatesDoneMsg{err: err}

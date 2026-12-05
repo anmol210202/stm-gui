@@ -1058,6 +1058,10 @@ func runMetadataContentsCommand(args []string) {
 }
 
 func runMetadataAuditCommand() {
+	if config.GetHubcapKey() == "" {
+		ui.Fail("Hubcap API key is not configured")
+		os.Exit(1)
+	}
 	apps, err := handoff.ListUnlockedApps()
 	if err != nil {
 		ui.Fail(fmt.Sprintf("Could not read managed apps: %v", err))
@@ -1082,6 +1086,10 @@ func runMetadataAuditCommand() {
 }
 
 func runUpdatesCommand(args []string) {
+	if config.GetHubcapKey() == "" {
+		ui.Fail("Hubcap API key is not configured")
+		os.Exit(1)
+	}
 	showAll := false
 	for _, arg := range args {
 		if arg == "--all" || arg == "-a" {
@@ -1143,6 +1151,11 @@ func runMetadataExplainCommand(args []string) {
 		if status, err := metadata.FetchHubcapAppStatus(appID); err == nil {
 			ui.Row("Hubcap Status", status.Status)
 			ui.Row("Hubcap Manifest", yesNo(status.ManifestFileExists))
+			ui.Row("Hubcap Needs Update", yesNo(status.NeedsUpdate))
+			if status.UpdateReason != "" {
+				ui.Row("Hubcap Update Reason", status.UpdateReason)
+			}
+			ui.Row("Hubcap File Age", fmt.Sprintf("%.1f days", status.FileAgeDays))
 		} else {
 			ui.Row("Hubcap Status", fmt.Sprintf("unavailable: %v", err))
 		}
@@ -1282,6 +1295,18 @@ func runManifestCommand(args []string) {
 	if written == 0 {
 		ui.Fail("Generated manifest could not be written to any Steam depot cache directory")
 		os.Exit(1)
+	}
+	if cfgPath, cfgErr := handoff.ResolveConfigFile(); cfgErr == nil {
+		if content, readErr := os.ReadFile(cfgPath); readErr == nil {
+			mgr := install.ParseSLSConfig(string(content))
+			if mgr.SetMapEntry("ManifestIds", strconv.Itoa(depotID), manifestID) {
+				if saveErr := mgr.SaveWithBackup(cfgPath); saveErr != nil {
+					ui.Warn(fmt.Sprintf("Manifest seeded but could not be pinned: %v", saveErr))
+				} else {
+					ui.Pass(fmt.Sprintf("Pinned depot %d to manifest %s.", depotID, manifestID))
+				}
+			}
+		}
 	}
 	ui.Pass(fmt.Sprintf("Generated and seeded manifest for depot %d into %d cache location(s).", depotID, written))
 	ui.Footer()

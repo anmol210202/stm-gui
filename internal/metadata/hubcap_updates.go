@@ -37,7 +37,6 @@ type HubcapUpdate struct {
 	AddedDepots     []int
 	RemovedDepots   []int
 	ChangedDepots   []int
-	snapshot        hubcapSnapshot
 	Err             error
 }
 
@@ -114,7 +113,6 @@ func CheckHubcapUpdates(appIDs []int) []HubcapUpdate {
 				PreviousUpdated: prev.ManifestUpdated,
 				CurrentUpdated:  game.ManifestUpdated,
 				LastModified:    prev.LastModified,
-				snapshot:        prev,
 			})
 			continue
 		}
@@ -131,7 +129,6 @@ func CheckHubcapUpdates(appIDs []int) []HubcapUpdate {
 			CurrentUpdated:  game.ManifestUpdated,
 			PreviousUpdated: prev.ManifestUpdated,
 			LastModified:    current.LastModified,
-			snapshot:        current,
 		}
 		if !hadPrev {
 			update.Status = "new"
