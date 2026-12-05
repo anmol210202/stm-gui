@@ -21,7 +21,6 @@ import (
 type Source string
 
 const (
-	SourceMissing  Source = ""
 	SourceConfig   Source = "config"
 	SourceKeyStore Source = "keystore"
 )

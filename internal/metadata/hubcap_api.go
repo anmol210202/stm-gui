@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -145,25 +144,6 @@ func FetchHubcapManifestContents(appID int) (*HubcapManifestContents, error) {
 		return nil, err
 	}
 	return &out, nil
-}
-
-// HubcapDepotKeyIDs lists depot IDs that have keys on Hubcap. The endpoint
-// returns IDs only; it never returns key values.
-func FetchHubcapDepotKeyIDs() (map[int]bool, error) {
-	var out struct {
-		DepotIDs []string `json:"depot_ids"`
-	}
-	if err := hubcapAPIGetJSON("/depot-keys", 24*time.Hour, &out); err != nil {
-		return nil, err
-	}
-	ids := make(map[int]bool, len(out.DepotIDs))
-	for _, text := range out.DepotIDs {
-		id, err := strconv.Atoi(text)
-		if err == nil && id > 0 {
-			ids[id] = true
-		}
-	}
-	return ids, nil
 }
 
 // HubcapGenerationUsage reports the separate single/bundle/workshop quotas.
