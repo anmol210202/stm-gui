@@ -52,12 +52,12 @@ func TestBuildReadyPlan(t *testing.T) {
 		t.Fatalf("expected base and DLC depot rows, got %+v", plan.Depots)
 	}
 	joined := strings.Join(plan.Actions, "\n")
-	for _, want := range []string{"1 DLC AppID(s)", "wait for Steam to finish", "stm post 620"} {
+	for _, want := range []string{"1 DLC AppID(s)", "wait for Steam to finish", "stm game post 620"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected action %q in %q", want, joined)
 		}
 	}
-	if strings.Contains(joined, "stm add 620") {
+	if strings.Contains(joined, "stm game add 620") {
 		t.Fatalf("ready app should not need another staging action: %q", joined)
 	}
 	if !strings.Contains(strings.Join(plan.Warnings, "\n"), "language selection") {
@@ -84,7 +84,7 @@ func TestBuildUnreadyPlanAddsRepairActions(t *testing.T) {
 		t.Fatalf("unexpected install state: %q", plan.InstallState)
 	}
 	joined := strings.Join(plan.Actions, "\n")
-	for _, want := range []string{"stm doctor --fix", "stm doctor --fix 620", "stm add 620 --install"} {
+	for _, want := range []string{"stm game repair", "stm game repair 620", "stm game add 620 --install"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected action %q in %q", want, joined)
 		}

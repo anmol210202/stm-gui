@@ -197,7 +197,7 @@ func runUpdatesCommand(args []string) {
 			ui.Info("No new Hubcap manifests.")
 		}
 	}
-	ui.Info("Run 'stm updates --all' to include unchanged and missing apps.")
+	ui.Info("Run 'stm metadata updates --all' to include unchanged and missing apps.")
 	ui.Footer()
 	fmt.Println()
 }
@@ -292,7 +292,7 @@ func runMetadataRequestCommand(args []string, kind string) {
 
 func runManifestCommand(args []string) {
 	if len(args) < 2 || args[0] != "repair" {
-		fmt.Println("Usage: stm manifest repair <appid> --depot <depotID> [--manifest <gid>]")
+		fmt.Println("Usage: stm metadata manifest repair <appid> --depot <depotID> [--manifest <gid>]")
 		return
 	}
 	appID, err := strconv.Atoi(args[1])

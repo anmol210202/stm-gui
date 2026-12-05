@@ -5,7 +5,7 @@ binary.
 
 Trade-off:
 
-- Keeping it makes `stm install` work offline and keeps the installed hook
+- Keeping it makes `stm system install` work offline and keeps the installed hook
   byte-identical to the reviewed build.
 - Removing it would shrink the repository and binary, but installation would
   need a network download and a second verification path.

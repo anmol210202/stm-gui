@@ -127,7 +127,7 @@ func CheckAndNotifyVersion(currentVersion string, customManifest ...*config.Mani
 			6)
 	case hasUpdate && latestTag != "":
 		SendNotification("Steam Tool Manager",
-			fmt.Sprintf("Update available! %s is out.\nRun 'stm update' in terminal to apply.", updater.DisplayVersion(latestTag)),
+			fmt.Sprintf("Update available! %s is out.\nRun 'stm system update' in terminal to apply.", updater.DisplayVersion(latestTag)),
 			8)
 	default:
 		SendNotification("Steam Tool Manager",
@@ -137,7 +137,7 @@ func CheckAndNotifyVersion(currentVersion string, customManifest ...*config.Mani
 
 	if config.GetSteamAPIKey() == "" && !assurance.SLSsteamSchemaFetchEnabled() {
 		SendNotification("Steam Tool Manager",
-			"Automatic achievements are inactive.\nEnable MaxSchemaTries or run 'stm cheevo set-key <KEY>'.",
+			"Automatic achievements are inactive.\nEnable MaxSchemaTries or run 'stm game achievements set-key <KEY>'.",
 			6)
 	}
 }

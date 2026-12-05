@@ -5,7 +5,7 @@ set -eu
 # Hosted at https://gitlab.com/stmproject/stm/-/raw/master/install.sh
 # Repository: https://gitlab.com/stmproject/stm
 #
-# This script downloads stm from stmproject/stm and then runs `stm install`,
+# This script downloads stm from stmproject/stm and then runs `stm system install`,
 # which deploys the official AceSLS SLSsteam build from
 # https://github.com/AceSLS/SLSsteam. No root privileges are required.
 
@@ -154,5 +154,5 @@ fi
 # Export for the remainder of this session
 export PATH="$BIN_DIR:$PATH"
 
-printf "Running 'stm install' to deploy official AceSLS SLSsteam components...\n"
-"$DEST" install "$@"
+printf "Running 'stm system install' to deploy official AceSLS SLSsteam components...\n"
+"$DEST" system install "$@"

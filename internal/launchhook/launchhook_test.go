@@ -217,7 +217,7 @@ func TestCheckAndNotifyVersion(t *testing.T) {
 	if recorder.contains("vv") {
 		t.Fatalf("double-v version prefix in notification: %v", recorder.calls)
 	}
-	if !recorder.contains("stm cheevo set-key") {
+	if !recorder.contains("stm game achievements set-key") {
 		t.Fatalf("expected Steam API key reminder, got %v", recorder.calls)
 	}
 }

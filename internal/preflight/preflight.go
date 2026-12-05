@@ -291,8 +291,8 @@ func slsConfigChecks(opts Options) []Check {
 			Title:    "SLSsteam configuration was not found",
 			Detail:   "stm can create a minimal config, but hooks and the API pipe may not be installed.",
 			Actions: []Action{
-				{Label: "Install and repair", Command: "stm install"},
-				{Label: "Run diagnostics", Command: "stm doctor"},
+				{Label: "Install and repair", Command: "stm system install"},
+				{Label: "Run diagnostics", Command: "stm system doctor"},
 			},
 		}}
 	}
@@ -303,7 +303,7 @@ func slsConfigChecks(opts Options) []Check {
 			Severity: Warning,
 			Title:    "SLSsteam API is disabled",
 			Detail:   "Native install commands use /tmp/SLSsteam.API. stm will enable API: yes during handoff.",
-			Actions:  []Action{{Label: "Repair config", Command: "stm doctor --fix"}},
+			Actions:  []Action{{Label: "Repair config", Command: "stm system doctor --fix"}},
 		}}
 	}
 	if !state.plugins && opts.AutoInstall {
@@ -313,7 +313,7 @@ func slsConfigChecks(opts Options) []Check {
 			Severity: Warning,
 			Title:    "SLSsteam plugins are disabled",
 			Detail:   "Native download interception depends on the managed Lua plugins. stm will enable Plugins: yes during handoff.",
-			Actions:  []Action{{Label: "Repair config", Command: "stm doctor --fix"}},
+			Actions:  []Action{{Label: "Repair config", Command: "stm system doctor --fix"}},
 		}}
 	}
 	return nil
@@ -332,7 +332,7 @@ func steamChecks(opts Options) []Check {
 			Title:    "Steam directory was not found",
 			Detail:   "A native install requires a Steam installation. Set STEAM_DIR if Steam is in a custom location.",
 			Actions: []Action{
-				{Label: "Inspect diagnostics", Command: "stm doctor"},
+				{Label: "Inspect diagnostics", Command: "stm system doctor"},
 				{Label: "Set Steam directory", Command: "export STEAM_DIR=/path/to/Steam"},
 			},
 		}}
@@ -344,7 +344,7 @@ func steamChecks(opts Options) []Check {
 			Severity: Blocking,
 			Title:    "Steam is not running",
 			Detail:   "A native install command needs a running Steam client with the SLSsteam hook loaded.",
-			Actions:  []Action{{Label: "Launch Steam with hooks", Command: "stm launch"}},
+			Actions:  []Action{{Label: "Launch Steam with hooks", Command: "stm system launch"}},
 		}}
 	}
 	if !steam.IsSLSsteamInjectedInRunningSteam() {
@@ -355,8 +355,8 @@ func steamChecks(opts Options) []Check {
 			Title:    "Steam is running without the SLSsteam hook",
 			Detail:   "Restart Steam through the managed wrapper so the hook and API pipe are active.",
 			Actions: []Action{
-				{Label: "Restart via stm", Command: "stm launch"},
-				{Label: "Repair first", Command: "stm doctor --fix"},
+				{Label: "Restart via stm", Command: "stm system launch"},
+				{Label: "Repair first", Command: "stm system doctor --fix"},
 			},
 		}}
 	}
@@ -393,7 +393,7 @@ func steamClientCompatibilityChecks() []Check {
 		Detail: fmt.Sprintf("Installed Steam client %s is on the %s channel; the pinned compatible build is %s. SLSsteam may break after a Steam client update. Keep Steam on the pinned build or wait for an SLSsteam update.",
 			client.Version, client.Channel, expected),
 		Actions: []Action{
-			{Label: "Check diagnostics", Command: "stm doctor"},
+			{Label: "Check diagnostics", Command: "stm system doctor"},
 		},
 	}}
 }
@@ -411,8 +411,8 @@ func saveChecks(opts Options) []Check {
 			Title:    "CloudRedirect is unavailable",
 			Detail:   status.Reason,
 			Actions: []Action{
-				{Label: "Install CloudRedirect", Command: "stm install"},
-				{Label: "Run diagnostics", Command: "stm doctor"},
+				{Label: "Install CloudRedirect", Command: "stm system install"},
+				{Label: "Run diagnostics", Command: "stm system doctor"},
 			},
 		}}
 	}
@@ -444,7 +444,7 @@ func saveChecks(opts Options) []Check {
 			Severity: Blocking,
 			Title:    "CloudRedirect CLI is missing",
 			Detail:   "Cloud save readiness cannot be verified without cloud_redirect_cli.",
-			Actions:  []Action{{Label: "Install CloudRedirect", Command: "stm install"}},
+			Actions:  []Action{{Label: "Install CloudRedirect", Command: "stm system install"}},
 		}}
 	}
 	if !cloudStatus.Authenticated {
@@ -485,7 +485,7 @@ func achievementChecks(opts Options) []Check {
 			Title:    "Achievement schemas need a source",
 			Detail:   "MaxSchemaTries is 0 and no Steam Web API key is configured. Enable SLSsteam schema fetching or set a Web API key.",
 			Actions: []Action{
-				{Label: "Enable SLSsteam schema fetch", Command: "stm doctor --fix"},
+				{Label: "Enable SLSsteam schema fetch", Command: "stm system doctor --fix"},
 				{Label: "Set Steam Web API key", Command: "stm config set steam_api_key <KEY>", URL: "https://steamcommunity.com/dev/apikey"},
 			},
 		}}
@@ -497,7 +497,7 @@ func achievementChecks(opts Options) []Check {
 		Title:    "Achievement schemas are offline-cache only",
 		Detail:   "MaxSchemaTries is 0 and no Steam Web API key is configured. Missing schemas will not be fetched automatically.",
 		Actions: []Action{
-			{Label: "Enable SLSsteam schema fetch", Command: "stm doctor --fix"},
+			{Label: "Enable SLSsteam schema fetch", Command: "stm system doctor --fix"},
 			{Label: "Set Steam Web API key", Command: "stm config set steam_api_key <KEY>", URL: "https://steamcommunity.com/dev/apikey"},
 		},
 	}}
@@ -528,9 +528,9 @@ func steamCMDChecks(opts Options) []Check {
 		Area:     "steamcmd",
 		Severity: Warning,
 		Title:    "SteamCMD metadata helper is missing",
-		Detail:   "Local appinfo did not provide a depot catalog and SteamCMD is not installed. Run stm install or set STEAMCMD_PATH.",
+		Detail:   "Local appinfo did not provide a depot catalog and SteamCMD is not installed. Run stm system install or set STEAMCMD_PATH.",
 		Actions: []Action{
-			{Label: "Install SteamCMD helper", Command: "stm install"},
+			{Label: "Install SteamCMD helper", Command: "stm system install"},
 			{Label: "Use an existing binary", Command: "export STEAMCMD_PATH=/path/to/steamcmd.sh"},
 		},
 	}}

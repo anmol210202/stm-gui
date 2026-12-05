@@ -144,7 +144,7 @@ func showStatus() {
 	}
 
 	ui.Footer()
-	fmt.Printf("  %sRun 'stm doctor' for detailed diagnostic health checks.%s\n\n", ui.Subtext, ui.Reset)
+	fmt.Printf("  %sRun 'stm system doctor' for detailed diagnostic health checks.%s\n\n", ui.Subtext, ui.Reset)
 }
 
 func runSystemRepair() {
@@ -155,7 +155,7 @@ func runSystemRepair() {
 		os.Exit(1)
 	}
 	ui.Footer()
-	ui.Pass("Environment repaired successfully! Run 'stm doctor' to verify.")
+	ui.Pass("Environment repaired successfully! Run 'stm system doctor' to verify.")
 	fmt.Println()
 }
 
@@ -172,17 +172,17 @@ func runDoctorCommand(args []string) {
 		showStatus()
 	case "--fix", "fix":
 		if len(args) > 1 {
-			runAppRepairCommand(args[1:])
-			return
+			ui.Fail("Per-app repair moved to 'stm game repair <appid>'")
+			os.Exit(1)
 		}
 		runSystemRepair()
 	case "--help", "-h", "help":
-		fmt.Println("Usage: stm doctor [--status | --fix [AppID]]")
-		fmt.Println("  --status      Show active architecture, snapshot and launcher state")
-		fmt.Println("  --fix [AppID] Repair system drift, or repair one registered app")
+		fmt.Println("Usage: stm system doctor [--status | --fix]")
+		fmt.Println("  --status  Show active architecture, snapshot and launcher state")
+		fmt.Println("  --fix     Repair system drift")
 	default:
 		ui.Fail(fmt.Sprintf("Unknown doctor flag: %s", args[0]))
-		fmt.Println("Run 'stm doctor --help' for usage.")
+		fmt.Println("Run 'stm system doctor --help' for usage.")
 		os.Exit(1)
 	}
 }
@@ -191,7 +191,7 @@ func runPurgeCommand(args []string) {
 	for _, arg := range args {
 		switch arg {
 		case "-h", "--help", "help":
-			fmt.Println("Usage: stm purge")
+			fmt.Println("Usage: stm system purge")
 			fmt.Println("  Removes stm-managed Steam hooks, configs, and state, restoring stock Steam.")
 			return
 		default:
@@ -309,7 +309,7 @@ func main() {
 func runCheevoCommand(args []string) {
 	if len(args) > 0 && (args[0] == "set-key" || args[0] == "key") {
 		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-			ui.Fail("Usage: stm cheevo set-key <API_KEY>")
+			ui.Fail("Usage: stm game achievements set-key <API_KEY>")
 			os.Exit(1)
 		}
 		key := strings.TrimSpace(args[1])
@@ -439,7 +439,7 @@ func runCheevoCommand(args []string) {
 		}
 		fmt.Println()
 		ui.Pass(fmt.Sprintf("Processed %d game(s): %d generated, %d up-to-date", len(results), generatedCount, skippedCount))
-		fmt.Printf("     %sRestart Steam ('stm launch') to reload achievement caches.%s\n\n", ui.Subtext, ui.Reset)
+		fmt.Printf("     %sRestart Steam ('stm system launch') to reload achievement caches.%s\n\n", ui.Subtext, ui.Reset)
 	}
 }
 
@@ -573,7 +573,7 @@ func runCompletionCommand(args []string) {
 
 func runSearchCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm search [--source steam|hubcap] <game title>")
+		ui.Fail("Usage: stm game search [--source steam|hubcap] <game title>")
 		os.Exit(1)
 	}
 	source := "steam"
@@ -610,8 +610,8 @@ func runSearchCommand(args []string) {
 		ui.Row(fmt.Sprintf("AppID %-8d", item.AppID), fmt.Sprintf("%-45s [%s]", item.Name, price))
 	}
 	ui.Footer()
-	fmt.Printf("  %sTo add a game: stm add <appid> [--install] [--provider hubcap|luatools|ryuu]%s\n\n", ui.Subtext, ui.Reset)
-	fmt.Printf("  %sLibrary-only:  stm add <appid> --library-only%s\n\n", ui.Subtext, ui.Reset)
+	fmt.Printf("  %sTo add a game: stm game add <appid> [--install] [--provider hubcap|luatools|ryuu]%s\n\n", ui.Subtext, ui.Reset)
+	fmt.Printf("  %sLibrary-only:  stm game add <appid> --library-only%s\n\n", ui.Subtext, ui.Reset)
 }
 
 func runHubcapSearch(query string) {
@@ -817,7 +817,7 @@ func recordFromChecks(appID int, name string, installState appstate.DownloadStat
 func runVerifyCommand(args []string) {
 	appID, ok := parseAppIDArg(args)
 	if !ok {
-		ui.Fail("Usage: stm verify <appid>")
+		ui.Fail("Usage: stm game verify <appid>")
 		os.Exit(1)
 	}
 
@@ -867,7 +867,7 @@ func runVerifyCommand(args []string) {
 func runAppRepairCommand(args []string) {
 	appID, ok := parseAppIDArg(args)
 	if !ok {
-		ui.Fail("Usage: stm doctor --fix <appid>")
+		ui.Fail("Usage: stm game repair <appid>")
 		os.Exit(1)
 	}
 
@@ -998,7 +998,7 @@ func planLanguageArg(args []string) string {
 func runPlanCommand(args []string) {
 	appID, ok := parseAppIDArg(args)
 	if !ok {
-		ui.Fail("Usage: stm plan <appid> [--language <lang>]")
+		ui.Fail("Usage: stm game plan <appid> [--language <lang>]")
 		os.Exit(1)
 	}
 
@@ -1078,7 +1078,7 @@ func runPlanCommand(args []string) {
 func runPostCommand(args []string) {
 	appID, ok := parseAppIDArg(args)
 	if !ok {
-		ui.Fail("Usage: stm post <appid> [--shortcuts]")
+		ui.Fail("Usage: stm game post <appid> [--shortcuts]")
 		os.Exit(1)
 	}
 
@@ -1121,7 +1121,7 @@ type preparedAdd struct {
 
 func runRemoveCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm remove <appid>")
+		ui.Fail("Usage: stm game remove <appid>")
 		os.Exit(1)
 	}
 	appID, err := strconv.Atoi(args[0])
@@ -1151,7 +1151,7 @@ func runListCommand() {
 	}
 	ui.Header(fmt.Sprintf("Games unlocked by STM/SLSsteam (%d total)", len(apps)))
 	if len(apps) == 0 {
-		fmt.Printf("  %sNo games registered yet. Run 'stm search <game>' or 'stm add <appid>'.%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("  %sNo games registered yet. Run 'stm game search <game>' or 'stm game add <appid>'.%s\n", ui.Subtext, ui.Reset)
 	} else {
 		for _, id := range apps {
 			ui.Row(fmt.Sprintf("AppID %-8d", id), "Unlocked in AceSLS/SLSsteam")

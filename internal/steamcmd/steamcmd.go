@@ -72,7 +72,7 @@ func Path() (string, error) {
 	if found, err := exec.LookPath("steamcmd"); err == nil {
 		return found, nil
 	}
-	return "", fmt.Errorf("steamcmd not found; run 'stm install' or set STEAMCMD_PATH")
+	return "", fmt.Errorf("steamcmd not found; run 'stm system install' or set STEAMCMD_PATH")
 }
 
 // EnsureInstalled downloads and extracts the managed portable SteamCMD archive.

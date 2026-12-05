@@ -127,7 +127,7 @@ func showCloudStatus(args ...string) {
 	ui.Row("Account ID", status.AccountID)
 	ui.Row("Last Checked", status.LastChecked)
 	if !status.CLIInstalled {
-		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
+		ui.Warn("CloudRedirect CLI is not installed; run 'stm system install' to deploy it.")
 	} else if !status.Authenticated {
 		ui.Warn("Cloud provider is not authenticated; cloud saves are unavailable.")
 	} else if status.ScanState == "scanning" {
@@ -161,7 +161,7 @@ func showCloudApps(args ...string) {
 		ui.Row("Last Scanned", status.ScannedAt)
 	}
 	if !status.CLIInstalled {
-		ui.Warn("CloudRedirect CLI is not installed; run 'stm install' to deploy it.")
+		ui.Warn("CloudRedirect CLI is not installed; run 'stm system install' to deploy it.")
 	} else if !status.Authenticated {
 		ui.Warn("Cloud provider is not authenticated; run 'stm cloud auth <gdrive|onedrive>'.")
 	} else if status.ScanState == "scanning" {

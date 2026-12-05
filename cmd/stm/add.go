@@ -174,7 +174,7 @@ func renderPreflightReport(report preflight.Report) {
 
 func runAddCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools|ryuu] [--no-provider-preflight] [--hubcap-lua|--hubcap-lua-base] [--branch <name>] [--library-only] [--allow-incomplete] [--strict]")
+		ui.Fail("Usage: stm game add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools|ryuu] [--no-provider-preflight] [--hubcap-lua|--hubcap-lua-base] [--branch <name>] [--library-only] [--allow-incomplete] [--strict]")
 		os.Exit(1)
 	}
 	appIDStr := args[0]
@@ -463,7 +463,7 @@ func runAddCommand(args []string) {
 			ui.Pass("✓ Game added and native download started in Steam!")
 		} else {
 			ui.Warn("Game added, but Steam has not started the download yet.")
-			ui.Info("Check 'stm verify <appid>' or Steam's downloads list before treating this as installed.")
+			ui.Info("Check 'stm game verify <appid>' or Steam's downloads list before treating this as installed.")
 			installFailed = true
 		}
 	default:
@@ -512,7 +512,7 @@ func runAddCommand(args []string) {
 		for _, issue := range res.AssuranceIssues {
 			ui.Warn(fmt.Sprintf("   - %s", issue))
 		}
-		fmt.Printf("     %sFix the issues above, then re-run 'stm add %d --install'.%s\n", ui.Subtext, appID, ui.Reset)
+		fmt.Printf("     %sFix the issues above, then re-run 'stm game add %d --install'.%s\n", ui.Subtext, appID, ui.Reset)
 		fmt.Println()
 		os.Exit(2)
 	}
@@ -522,7 +522,7 @@ func runAddCommand(args []string) {
 
 	postFailed := false
 	if postInstall && !autoInstall {
-		ui.Info("Post-install tasks skipped; use 'stm post <appid>' after installing.")
+		ui.Info("Post-install tasks skipped; use 'stm game post <appid>' after installing.")
 	} else if postInstall && installComplete {
 		result, err := postinstall.Run(postinstall.Options{
 			AppID:            appID,
@@ -536,7 +536,7 @@ func runAddCommand(args []string) {
 			postFailed = true
 		}
 	} else if postInstall && installStarted {
-		ui.Info("Download still running; run 'stm post <appid>' once Steam finishes.")
+		ui.Info("Download still running; run 'stm game post <appid>' once Steam finishes.")
 	}
 	if postFailed {
 		os.Exit(4)

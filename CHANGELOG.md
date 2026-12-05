@@ -1,6 +1,6 @@
 # Changelog
 
-Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch.
+Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch. Command names in historical entries reflect the surface at that release.
 
 ## Unreleased
 

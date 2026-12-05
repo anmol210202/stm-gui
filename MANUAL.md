@@ -671,7 +671,7 @@ Yes. `stm game add <appid>` fetches metadata from Steam Store and the preferred 
 Only depots with an active pin are frozen. Unpinned DLC depots are allowed to update. Import the newer build `.lua` with `--lock` to pin those too.
 
 **Why are unlocked DLCs missing from Steam?**
-AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm game add`, TUI installs, and `stm system doctor --fix <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm system doctor --fix <parent-appid>` for the game, then fully restart Steam.
+AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm game add`, TUI installs, and `stm game repair <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm game repair <parent-appid>` for the game, then fully restart Steam.
 
 **Why is `doctor` calmer about achievements than `verify`?**
 `doctor` reports the effective achievement mode. SLSsteam schema fetching is informational because SLSsteam resolves schemas at launch. `verify` checks one app and is strict only when there is no schema source at all: `MaxSchemaTries: 0` and no Web API key.

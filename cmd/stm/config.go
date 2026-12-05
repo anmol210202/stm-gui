@@ -68,7 +68,7 @@ func runConfigCommand(args []string) {
 		fmt.Printf("  %sTo configure keys:%s\n", ui.Bold, ui.Reset)
 		fmt.Printf("    stm config set hubcap_key <KEY>         %s# Set Hubcap manifest API key%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set ryuu_key <KEY>           %s# Set Ryuu Manifests auth key%s\n", ui.Subtext, ui.Reset)
-		fmt.Printf("    stm cheevo set-key <KEY>                %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm game achievements set-key <KEY>                %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap, luatools, or ryuu first%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set hubcap_budget_mode <m>   %s# local, hybrid, or server%s\n\n", ui.Subtext, ui.Reset)

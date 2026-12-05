@@ -230,23 +230,23 @@ func Build(input Input) Plan {
 		baseManifest = input.ConfigManifests[baseID]
 	}
 	if !plan.Registered || baseKey == "" {
-		plan.addAction(fmt.Sprintf("stage this app with 'stm add %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("stage this app with 'stm game add %d'", input.AppID))
 	}
 	if baseKey == "" {
-		plan.addAction(fmt.Sprintf("resolve depot keys with 'stm add %d' (Hubcap/LuaTools/MRC)", input.AppID))
+		plan.addAction(fmt.Sprintf("resolve depot keys with 'stm game add %d' (Hubcap/LuaTools/MRC)", input.AppID))
 	}
 	if baseManifest == "" {
-		plan.addAction(fmt.Sprintf("seed manifests with 'stm add %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("seed manifests with 'stm game add %d'", input.AppID))
 	}
 	if len(input.DLCIDs) > 0 {
 		plan.addAction(fmt.Sprintf("include %d DLC AppID(s) in the add/repair handoff", len(input.DLCIDs)))
 	}
 
 	if !plan.SavesReady {
-		plan.addAction("repair CloudRedirect with 'stm doctor --fix', then restart Steam via ~/.local/bin/steam")
+		plan.addAction("repair CloudRedirect with 'stm system doctor --fix', then restart Steam via ~/.local/bin/steam")
 	}
 	if !plan.AchievementsReady {
-		plan.addAction(fmt.Sprintf("enable MaxSchemaTries or set a Steam Web API key, then run 'stm doctor --fix %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("enable MaxSchemaTries or set a Steam Web API key, then run 'stm game repair %d'", input.AppID))
 	}
 
 	if input.Install != nil {
@@ -255,21 +255,21 @@ func Build(input Input) Plan {
 		switch {
 		case input.Install.Complete:
 			plan.InstallState = "installed"
-			plan.addAction(fmt.Sprintf("verify with 'stm verify %d', then run optional 'stm post %d'", input.AppID, input.AppID))
+			plan.addAction(fmt.Sprintf("verify with 'stm game verify %d', then run optional 'stm game post %d'", input.AppID, input.AppID))
 		case input.Install.Started:
 			plan.InstallState = "downloading"
-			plan.addAction(fmt.Sprintf("wait for Steam to finish, then run 'stm post %d'", input.AppID))
+			plan.addAction(fmt.Sprintf("wait for Steam to finish, then run 'stm game post %d'", input.AppID))
 		default:
-			plan.addAction(fmt.Sprintf("queue the native download with 'stm add %d --install'", input.AppID))
+			plan.addAction(fmt.Sprintf("queue the native download with 'stm game add %d --install'", input.AppID))
 		}
 	} else {
-		plan.addAction(fmt.Sprintf("inspect install state with 'stm verify %d'", input.AppID))
+		plan.addAction(fmt.Sprintf("inspect install state with 'stm game verify %d'", input.AppID))
 	}
 	if input.InstallErr != nil {
 		plan.InstallState = "failed"
 		plan.InstallDetail = input.InstallErr.Error()
 		plan.Warnings = append(plan.Warnings, input.InstallErr.Error())
-		plan.addAction(fmt.Sprintf("retry staging with 'stm doctor --fix %d' or 'stm add %d --install'", input.AppID, input.AppID))
+		plan.addAction(fmt.Sprintf("retry staging with 'stm game repair %d' or 'stm game add %d --install'", input.AppID, input.AppID))
 	}
 
 	plan.Warnings = append(plan.Warnings, input.Saves.Warnings...)

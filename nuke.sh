@@ -263,5 +263,5 @@ cat <<'EOF'
   To reinstall:
     chmod +x stm
     mv stm ~/.local/bin/stm
-    stm install
+    stm system install
 EOF
