@@ -2,7 +2,7 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch. Command names in historical entries reflect the surface at that release.
 
-## Unreleased
+## v4.0.1
 
 The TUI now rescans cloud saves at most once every five minutes. Switching to the Cloud tab shows the cached list immediately, and `r` still forces a fresh remote scan.
 
