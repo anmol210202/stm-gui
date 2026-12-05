@@ -100,7 +100,8 @@ Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `roll
 * **Self-healing.** `stm doctor` detects drift and `stm doctor --fix` repairs it.
 * **Fails closed.** `add --install`, `verify`, and `doctor --fix <appid>` refuse to call success on zero-depot installs, broken saves, or missing achievement schemas.
 * **Build locking.** Static `.lua` import reads active `setManifestid` pins without executing Lua. `--lock` imports pins; `--no-lock` ignores them.
-* **Still optional.** CloudRedirect, SLS-AH, Hubcap, and Store search are add-ons, not core hook requirements.
+* **Provider fallback.** Hubcap, lua.tools, and Ryuu are queried in order, only when needed. Choose the preferred provider with config, `--provider`, or `STM_METADATA_PRIORITY`.
+* **Still optional.** CloudRedirect, SLS-AH, Hubcap, lua.tools, Ryuu, and Store search are add-ons, not core hook requirements.
 
 Extraction of AceSLS archives needs a `7z`-compatible extractor on `PATH` (`7z`, `7za`, or `7zz`). `stm install` also downloads Valve’s portable SteamCMD into `~/.local/share/stm/steamcmd/` as an optional depot-metadata fallback; normal use does not require it.
 

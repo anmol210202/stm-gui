@@ -34,6 +34,8 @@ func setupTUITestEnv(t *testing.T) string {
 	t.Setenv("STEAM_API_KEY", "")
 	t.Setenv("HUBCAP_API_KEY", "")
 	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("RYUU_AUTH_KEY", "")
+	t.Setenv("STM_RYUU_AUTH_KEY", "")
 	return tmp
 }
 
@@ -1263,6 +1265,15 @@ func TestTUIMetadataPriorityToggle(t *testing.T) {
 
 	next, _ = updated.Update(runeKey('P'))
 	updated = next.(model)
+	if updated.metadataPriority != config.MetadataPriorityRyuu {
+		t.Fatalf("expected P to prefer Ryuu, got %q", updated.metadataPriority)
+	}
+	if got := config.GetMetadataPriority(); got != config.MetadataPriorityRyuu {
+		t.Fatalf("expected Ryuu priority to persist, got %q", got)
+	}
+
+	next, _ = updated.Update(runeKey('P'))
+	updated = next.(model)
 	if updated.metadataPriority != config.MetadataPriorityHubcap {
 		t.Fatalf("expected P to restore Hubcap priority, got %q", updated.metadataPriority)
 	}
@@ -1278,6 +1289,9 @@ func TestTUISettingsShowsProviderSetup(t *testing.T) {
 	}
 	if !strings.Contains(m.settingsContent(), "Metadata Budget:") {
 		t.Fatal("expected settings to show metadata budget usage")
+	}
+	if !strings.Contains(m.settingsContent(), "Ryuu") {
+		t.Fatal("expected settings to show Ryuu provider status")
 	}
 }
 

@@ -125,6 +125,7 @@ type model struct {
 
 	// Settings & Key Cache
 	hubcapKey                string
+	ryuuKey                  string
 	steamAPIKey              string
 	luaToolsToken            string
 	luaToolsLogin            *metadata.LuaToolsOAuthLogin
@@ -139,6 +140,7 @@ type model struct {
 	lastMetadataFallback     string
 	hubcapBudget             int
 	luaToolsBudget           int
+	ryuuBudget               int
 }
 
 // Msg types
@@ -178,6 +180,7 @@ type refreshDoneMsg struct {
 	states        map[int]appstate.Record
 	status        slsapi.SystemStatus
 	hubcapKey     string
+	ryuuKey       string
 	steamAPIKey   string
 	luaToolsToken string
 	cachedKeys    int
@@ -325,6 +328,7 @@ func initialModel() model {
 		selectedDepots:       make(map[int]bool),
 		systemStatus:         slsapi.GetSystemStatus(),
 		hubcapKey:            config.GetHubcapKey(),
+		ryuuKey:              config.GetRyuuKey(),
 		steamAPIKey:          config.GetSteamAPIKey(),
 		luaToolsToken:        luaToolsSessionValue(),
 		cachedKeys:           cachedKeys,
@@ -343,6 +347,7 @@ func initialModel() model {
 	budget := metadata.RefreshBudgetCounts()
 	m.hubcapBudget = budget["hubcap"]
 	m.luaToolsBudget = budget["luatools"]
+	m.ryuuBudget = budget["ryuu"]
 	m.syncViewports()
 	return m
 }
@@ -1205,6 +1210,7 @@ func refreshLibraryCmd() tea.Cmd {
 			states:        states,
 			status:        status,
 			hubcapKey:     config.GetHubcapKey(),
+			ryuuKey:       config.GetRyuuKey(),
 			steamAPIKey:   config.GetSteamAPIKey(),
 			luaToolsToken: luaToolsSessionValue(),
 			cachedKeys:    keys,
@@ -1521,6 +1527,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.full || msg.hubcapKey != "" {
 			m.hubcapKey = msg.hubcapKey
 		}
+		if msg.full || msg.ryuuKey != "" {
+			m.ryuuKey = msg.ryuuKey
+		}
 		if msg.full || msg.steamAPIKey != "" {
 			m.steamAPIKey = msg.steamAPIKey
 		}
@@ -1536,6 +1545,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		budget := metadata.RefreshBudgetCounts()
 		m.hubcapBudget = budget["hubcap"]
 		m.luaToolsBudget = budget["luatools"]
+		m.ryuuBudget = budget["ryuu"]
 		m.updateDepotReadiness()
 		if m.selectedLibIdx >= len(m.installedApps) {
 			m.selectedLibIdx = max(0, len(m.installedApps)-1)
@@ -1820,6 +1830,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		budget := metadata.RefreshBudgetCounts()
 		m.hubcapBudget = budget["hubcap"]
 		m.luaToolsBudget = budget["luatools"]
+		m.ryuuBudget = budget["ryuu"]
 		m.updateDepotReadiness()
 		if m.activeDetails != nil {
 			if m.installedNames == nil {
@@ -1905,6 +1916,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						_ = config.SetHubcapKey(val)
 						m.hubcapKey = val
 						m.statusMsg = "✓ Hubcap API Key saved successfully!"
+					}
+				case "ryuu":
+					if val != "" {
+						if err := config.SetRyuuKey(val); err != nil {
+							m.statusMsg = fmt.Sprintf("Failed to save Ryuu auth key: %v", err)
+							return m, nil
+						}
+						m.ryuuKey = val
+						m.statusMsg = "✓ Ryuu auth key saved successfully!"
 					}
 				case "steamapi":
 					if !validSteamAPIKey(val) {
@@ -2058,6 +2078,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+		case "y":
+			if m.activeTab == tabSettings && !m.searchInput.Focused() {
+				m.inputtingKey = "ryuu"
+				m.settingsInput.SetValue("")
+				m.settingsInput.EchoMode = textinput.EchoPassword
+				m.settingsInput.Placeholder = "Paste Ryuu auth key..."
+				m.settingsInput.Focus()
+				return m, nil
+			}
+
 		case "l":
 			if m.activeTab == tabSettings && !m.searchInput.Focused() {
 				return m, beginLuaToolsBrowserLogin(&m)
@@ -2097,10 +2127,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "P":
 			if m.activeTab == tabSettings && !m.loading && !m.searchInput.Focused() && !m.libSearchInput.Focused() && m.inputtingKey == "" {
-				next := config.MetadataPriorityLuaTools
-				if m.metadataPriority == config.MetadataPriorityLuaTools {
-					next = config.MetadataPriorityHubcap
-				}
+				next := config.NextMetadataPriority(m.metadataPriority)
 				if err := config.SetMetadataPriority(next); err != nil {
 					m.statusMsg = fmt.Sprintf("Metadata priority update failed: %v", err)
 				} else {
@@ -2741,8 +2768,8 @@ func (m model) detailsContent() string {
 	b.WriteString(title + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(appInfo) + "\n")
 	b.WriteString("  " + m.libraryBadges(info.AppID) + "\n")
-	if m.hubcapKey == "" && m.luaToolsToken == "" {
-		b.WriteString("  " + StyleBadgeWarning.Render("No metadata provider configured; press [4] then [h] Hubcap or [l] lua.tools login") + "\n")
+	if m.hubcapKey == "" && m.luaToolsToken == "" && m.ryuuKey == "" {
+		b.WriteString("  " + StyleBadgeWarning.Render("No metadata provider configured; press [4] then [h] Hubcap, [y] Ryuu, or [l] lua.tools login") + "\n")
 	}
 	b.WriteString("\n")
 
@@ -3068,6 +3095,12 @@ func (m model) settingsContent() string {
 	}
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Hubcap Manifest API:"), hubcapStatus))
 
+	ryuuStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
+	if m.ryuuKey != "" {
+		ryuuStatus = StyleBadgeSuccess.Render("ACTIVE (" + maskSecret(m.ryuuKey) + ")")
+	}
+	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Ryuu Manifests API:"), ryuuStatus))
+
 	luaToolsStatus := StyleBadgeDanger.Render("NOT CONFIGURED")
 	if m.luaToolsLogin != nil {
 		luaToolsStatus = StyleBadgeWarning.Render("AWAITING DISCORD")
@@ -3082,13 +3115,16 @@ func (m model) settingsContent() string {
 	}
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("lua.tools Session:"), luaToolsStatus))
 
-	if m.hubcapKey == "" && m.luaToolsToken == "" {
-		b.WriteString("  " + StyleBadgeWarning.Render("SETUP NEEDED: press [h] for Hubcap or [l] to log in to lua.tools") + "\n")
+	if m.hubcapKey == "" && m.luaToolsToken == "" && m.ryuuKey == "" {
+		b.WriteString("  " + StyleBadgeWarning.Render("SETUP NEEDED: press [h] for Hubcap, [y] for Ryuu, or [l] to log in to lua.tools") + "\n")
 	}
 	b.WriteString("\n")
 
 	b.WriteString(fmt.Sprintf("  %-25s %s\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Local KeyStore Cache:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("%d keys", m.cachedKeys))))
-	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Metadata Budget:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("Hubcap %d/%d, lua.tools %d/%d", m.hubcapBudget, metadata.DailyRefreshLimit, m.luaToolsBudget, metadata.DailyRefreshLimit))))
+	b.WriteString(fmt.Sprintf("  %-25s %s\n\n", lipgloss.NewStyle().Foreground(ColorSubtext).Render("Metadata Budget:"), lipgloss.NewStyle().Foreground(ColorText).Render(fmt.Sprintf("Hubcap %d/%d, lua.tools %d/%d, Ryuu %d/%d",
+		m.hubcapBudget, metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap),
+		m.luaToolsBudget, metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools),
+		m.ryuuBudget, metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu)))))
 
 	priority := m.metadataPriority
 	if priority == "" {
@@ -3100,7 +3136,7 @@ func (m model) settingsContent() string {
 	}
 	b.WriteString("\n")
 
-	budgetStatus := "off (20 revalidations/day per provider)"
+	budgetStatus := "off (per-provider daily limits)"
 	if m.ignoreMetadataBudget {
 		budgetStatus = "ON (add/repair ignores the local budget)"
 	}
@@ -3124,6 +3160,14 @@ func (m model) settingsContent() string {
 	if m.inputtingKey == "hubcap" {
 		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter Hubcap API Key:") + "\n")
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Get your key from https://hubcapmanifest.com/api-keys") + "\n\n")
+		b.WriteString("  " + m.settingsInput.View() + "\n\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Save key   [Esc] Cancel") + "\n")
+		return b.String()
+	}
+
+	if m.inputtingKey == "ryuu" {
+		b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonCyan).Render("Enter Ryuu Auth Key:") + "\n")
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render("Get your auth key from https://generator.ryuu.lol") + "\n\n")
 		b.WriteString("  " + m.settingsInput.View() + "\n\n")
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] Save key   [Esc] Cancel") + "\n")
 		return b.String()
@@ -3223,7 +3267,7 @@ func (m model) renderFooter() string {
 			if m.ignoreMetadataBudget {
 				budgetLabel = "[B] Budget: ON"
 			}
-			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [l] Discord Login   [c] Connect Code   [t] Access Token   [P] Priority   " + budgetLabel + "   [r] Refresh   [q] Quit"
+			keys = "[Tab] Switch Tabs   [w] Steam API   [h] Hubcap   [y] Ryuu   [l] Discord Login   [c] Connect Code   [t] Access Token   [P] Priority   " + budgetLabel + "   [r] Refresh   [q] Quit"
 		}
 	}
 	return StyleHelp.Render(wrapHelp(keys, m.contentWidth(defaultSeparatorWidth)))

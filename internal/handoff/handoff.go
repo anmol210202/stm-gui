@@ -39,6 +39,12 @@ var (
 		}
 		return metadata.FetchLuaToolsManifest(appID)
 	}
+	fetchRyuuManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		if ignoreBudget {
+			return metadata.FetchRyuuManifestIgnoringBudget(appID)
+		}
+		return metadata.FetchRyuuManifest(appID)
+	}
 	fetchMRC            = metadata.FetchMRC
 	deployNativePlugins = nativeplugins.EnsureDeployedWithChanges
 	checkSaves          = assurance.CheckSaves
@@ -125,6 +131,7 @@ type HandoffResult struct {
 	PluginsChanged    int            `json:"plugins_changed,omitempty"`
 	HubcapStatus      string         `json:"hubcap_status,omitempty"`
 	LuaToolsStatus    string         `json:"luatools_status,omitempty"`
+	RyuuStatus        string         `json:"ryuu_status,omitempty"`
 	MetadataPriority  string         `json:"metadata_priority,omitempty"`
 	MetadataFallback  string         `json:"metadata_fallback,omitempty"`
 	MetadataWarning   string         `json:"metadata_warning,omitempty"`
@@ -388,6 +395,7 @@ func PerformHandoff(opts HandoffOptions) (*HandoffResult, error) {
 		PluginsChanged:    len(changedPlugins),
 		HubcapStatus:      metaRes.hubcapStatus,
 		LuaToolsStatus:    metaRes.luaToolsStatus,
+		RyuuStatus:        metaRes.ryuuStatus,
 		MetadataPriority:  metaRes.priority,
 		MetadataFallback:  metaRes.fallback,
 		MetadataWarning:   metadataWarning,
@@ -561,12 +569,17 @@ func ListUnlockedApps(customPath ...string) ([]int, error) {
 }
 
 func resolveLuaToolsMetadata(opts *HandoffOptions) string {
-	if !metadata.LuaToolsSessionAvailable() {
-		return ""
-	}
-	manifest, err := fetchLuaToolsManifest(opts.AppID, opts.IgnoreMetadataBudget)
+	return resolveProviderLuaMetadata(opts, "lua.tools", fetchLuaToolsManifest)
+}
+
+func resolveRyuuMetadata(opts *HandoffOptions) string {
+	return resolveProviderLuaMetadata(opts, "Ryuu", fetchRyuuManifest)
+}
+
+func resolveProviderLuaMetadata(opts *HandoffOptions, label string, fetch func(int, bool) (*metadata.LuaToolsManifest, error)) string {
+	manifest, err := fetch(opts.AppID, opts.IgnoreMetadataBudget)
 	if err != nil {
-		return fmt.Sprintf("lua.tools metadata unavailable: %v", err)
+		return fmt.Sprintf("%s metadata unavailable: %v", label, err)
 	}
 	warning := manifest.Warning
 
@@ -699,6 +712,7 @@ type depotMetadataResult struct {
 	manifestsSeeded int
 	hubcapStatus    string
 	luaToolsStatus  string
+	ryuuStatus      string
 	priority        string
 	fallback        string
 	warning         string
@@ -707,10 +721,7 @@ type depotMetadataResult struct {
 
 func resolveDepotMetadata(opts *HandoffOptions) depotMetadataResult {
 	res := depotMetadataResult{priority: config.ResolveMetadataPriority(opts.MetadataPriority)}
-	order := []string{config.MetadataPriorityHubcap, config.MetadataPriorityLuaTools}
-	if res.priority == config.MetadataPriorityLuaTools {
-		order = []string{config.MetadataPriorityLuaTools, config.MetadataPriorityHubcap}
-	}
+	order := config.MetadataProviderOrder(res.priority)
 
 	var hubcapPkg *metadata.HubcapPackage
 	var skipped []string
@@ -724,8 +735,15 @@ func resolveDepotMetadata(opts *HandoffOptions) depotMetadataResult {
 			status, ready, reason, hubcapPkg = applyHubcapMetadata(opts)
 			res.hubcapStatus = status
 		case config.MetadataPriorityLuaTools:
-			status, ready, reason, res.luaDLCIDs = applyLuaToolsMetadata(opts)
+			var dlcIDs []int
+			status, ready, reason, dlcIDs = applyLuaToolsMetadata(opts)
 			res.luaToolsStatus = status
+			res.luaDLCIDs = append(res.luaDLCIDs, dlcIDs...)
+		case config.MetadataPriorityRyuu:
+			var dlcIDs []int
+			status, ready, reason, dlcIDs = applyRyuuMetadata(opts)
+			res.ryuuStatus = status
+			res.luaDLCIDs = append(res.luaDLCIDs, dlcIDs...)
 		}
 		if ready {
 			covered = true
@@ -763,10 +781,14 @@ func resolveDepotMetadata(opts *HandoffOptions) depotMetadataResult {
 }
 
 func providerLabel(provider string) string {
-	if provider == config.MetadataPriorityLuaTools {
+	switch provider {
+	case config.MetadataPriorityLuaTools:
 		return "lua.tools"
+	case config.MetadataPriorityRyuu:
+		return "Ryuu"
+	default:
+		return "Hubcap"
 	}
-	return "Hubcap"
 }
 
 func applyHubcapMetadata(opts *HandoffOptions) (string, bool, string, *metadata.HubcapPackage) {
@@ -805,9 +827,19 @@ func applyLuaToolsMetadata(opts *HandoffOptions) (string, bool, string, []int) {
 	if !metadata.LuaToolsSessionAvailable() {
 		return "skipped (no session)", false, "skipped (no session)", nil
 	}
+	return applyLuaLikeMetadata(opts, resolveLuaToolsMetadata)
+}
 
+func applyRyuuMetadata(opts *HandoffOptions) (string, bool, string, []int) {
+	if strings.TrimSpace(config.GetRyuuKey()) == "" {
+		return "skipped (no auth key)", false, "skipped (no auth key)", nil
+	}
+	return applyLuaLikeMetadata(opts, resolveRyuuMetadata)
+}
+
+func applyLuaLikeMetadata(opts *HandoffOptions, resolve func(*HandoffOptions) string) (string, bool, string, []int) {
 	luaOpts := cloneHandoffOptions(opts)
-	warning := resolveLuaToolsMetadata(luaOpts)
+	warning := resolve(luaOpts)
 	dlcIDs := append([]int(nil), luaOpts.DLCAppIDs...)
 	mergeHandoffOptions(opts, luaOpts)
 	if opts.SelectionAuthoritative {

@@ -350,9 +350,49 @@ func TestMetadataPriorityPrecedence(t *testing.T) {
 		t.Fatalf("expected one-shot override %q, got %q", MetadataPriorityLuaTools, got)
 	}
 
+	t.Setenv("STM_METADATA_PRIORITY", "")
+	if err := SetMetadataPriority("ryuu"); err != nil {
+		t.Fatalf("failed storing Ryuu priority: %v", err)
+	}
+	if got := GetMetadataPriority(); got != MetadataPriorityRyuu {
+		t.Fatalf("expected stored priority %q, got %q", MetadataPriorityRyuu, got)
+	}
+
 	if err := SetMetadataPriority("invalid"); err == nil {
 		t.Fatal("expected invalid priority to be rejected")
 	}
+}
+
+func TestMetadataProviderOrderAndCycle(t *testing.T) {
+	cases := []struct {
+		priority string
+		order    []string
+		next     string
+	}{
+		{MetadataPriorityHubcap, []string{MetadataPriorityHubcap, MetadataPriorityLuaTools, MetadataPriorityRyuu}, MetadataPriorityLuaTools},
+		{MetadataPriorityLuaTools, []string{MetadataPriorityLuaTools, MetadataPriorityHubcap, MetadataPriorityRyuu}, MetadataPriorityRyuu},
+		{MetadataPriorityRyuu, []string{MetadataPriorityRyuu, MetadataPriorityHubcap, MetadataPriorityLuaTools}, MetadataPriorityHubcap},
+	}
+	for _, tc := range cases {
+		if got := MetadataProviderOrder(tc.priority); !equalStrings(got, tc.order) {
+			t.Fatalf("MetadataProviderOrder(%q) = %v, want %v", tc.priority, got, tc.order)
+		}
+		if got := NextMetadataPriority(tc.priority); got != tc.next {
+			t.Fatalf("NextMetadataPriority(%q) = %q, want %q", tc.priority, got, tc.next)
+		}
+	}
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestRecordMetadataResolution(t *testing.T) {

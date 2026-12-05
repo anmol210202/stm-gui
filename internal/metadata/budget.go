@@ -4,17 +4,25 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	// DailyRefreshLimit leaves headroom below the providers' 25/day limit.
+	// DailyRefreshLimit is the default local budget for providers with a 25/day limit.
 	DailyRefreshLimit = 20
 
 	providerHubcap   = "hubcap"
 	providerLuaTools = "luatools"
+	providerRyuu     = "ryuu"
 )
+
+var dailyRefreshLimits = map[string]int{
+	providerHubcap:   20,
+	providerLuaTools: 20,
+	providerRyuu:     40,
+}
 
 type refreshBudget struct {
 	Date   string         `json:"date"`
@@ -58,8 +66,9 @@ func allowRefresh(provider string) bool {
 	refreshBudgetMu.Lock()
 	defer refreshBudgetMu.Unlock()
 
+	limit := DailyRefreshLimitFor(provider)
 	budget := loadRefreshBudget()
-	if budget.Counts[provider] >= DailyRefreshLimit {
+	if budget.Counts[provider] >= limit {
 		return false
 	}
 	budget.Counts[provider]++
@@ -76,5 +85,14 @@ func RefreshBudgetCounts() map[string]int {
 	return map[string]int{
 		providerHubcap:   budget.Counts[providerHubcap],
 		providerLuaTools: budget.Counts[providerLuaTools],
+		providerRyuu:     budget.Counts[providerRyuu],
 	}
+}
+
+// DailyRefreshLimitFor returns the local daily refresh budget for a provider.
+func DailyRefreshLimitFor(provider string) int {
+	if limit, ok := dailyRefreshLimits[strings.ToLower(strings.TrimSpace(provider))]; ok {
+		return limit
+	}
+	return DailyRefreshLimit
 }

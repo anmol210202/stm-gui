@@ -110,15 +110,24 @@ func (r Report) BySeverity(severity Severity) []Check {
 
 func metadataChecks(opts Options) []Check {
 	priority := config.ResolveMetadataPriority(opts.MetadataPriority)
-	hubcap := strings.TrimSpace(config.GetHubcapKey())
-	luaTools := metadata.LuaToolsSessionAvailable()
-	hasProvider := hubcap != "" || luaTools
+	order := config.MetadataProviderOrder(priority)
+	configured := make(map[string]bool, len(order))
+	for _, provider := range order {
+		configured[provider] = metadataProviderConfigured(provider)
+	}
+	hasProvider := false
+	for _, value := range configured {
+		if value {
+			hasProvider = true
+			break
+		}
+	}
 	covered := metadataCoversSelection(opts)
 
 	if !hasProvider {
 		severity := Warning
 		title := "No metadata provider is configured"
-		detail := "Hubcap and lua.tools are both unset. stm can still unlock the game, but it cannot fetch depot keys or manifests for a native download."
+		detail := "Hubcap, lua.tools, and Ryuu are all unset. stm can still unlock the game, but it cannot fetch depot keys or manifests for a native download."
 		if covered {
 			severity = Info
 			title = "Using imported or cached depot metadata"
@@ -135,45 +144,43 @@ func metadataChecks(opts Options) []Check {
 			Actions: []Action{
 				{Label: "Set Hubcap key", Command: "stm config set hubcap_key <KEY>", URL: "https://hubcapmanifest.com/api-keys"},
 				{Label: "Set lua.tools token", Command: "stm config set luatools_token <TOKEN>"},
+				{Label: "Set Ryuu auth key", Command: "stm config set ryuu_key <KEY>", URL: "https://generator.ryuu.lol"},
 				{Label: "Open TUI settings", Command: "stm tui", TUIKey: "4"},
 			},
 		}}
 	}
 
-	if priority == config.MetadataPriorityLuaTools && !luaTools && hubcap != "" {
-		return []Check{{
-			ID:       "metadata.priority",
-			Area:     "metadata",
-			Severity: Warning,
-			Title:    "Preferred provider is not configured",
-			Detail:   "Metadata priority is set to lua.tools, but no lua.tools session is available. stm will fall back to Hubcap for this run.",
-			Actions: []Action{
-				{Label: "Save lua.tools token", Command: "stm config set luatools_token <TOKEN>"},
-				{Label: "Prefer Hubcap", Command: "stm config set metadata_priority hubcap"},
-			},
-		}}
-	}
-	if priority == config.MetadataPriorityHubcap && hubcap == "" && luaTools {
-		return []Check{{
-			ID:       "metadata.priority",
-			Area:     "metadata",
-			Severity: Warning,
-			Title:    "Preferred provider is not configured",
-			Detail:   "Metadata priority is set to Hubcap, but no Hubcap key is available. stm will fall back to lua.tools for this run.",
-			Actions: []Action{
-				{Label: "Set Hubcap key", Command: "stm config set hubcap_key <KEY>", URL: "https://hubcapmanifest.com/api-keys"},
-				{Label: "Prefer lua.tools", Command: "stm config set metadata_priority luatools"},
-			},
-		}}
+	if !configured[priority] {
+		fallback := ""
+		for _, provider := range order {
+			if provider != priority && configured[provider] {
+				fallback = provider
+				break
+			}
+		}
+		if fallback != "" {
+			return []Check{{
+				ID:       "metadata.priority",
+				Area:     "metadata",
+				Severity: Warning,
+				Title:    "Preferred provider is not configured",
+				Detail: fmt.Sprintf("Metadata priority is set to %s, but it is not configured. stm will fall back to %s for this run.",
+					metadataProviderName(priority), metadataProviderName(fallback)),
+				Actions: []Action{
+					metadataProviderSetupAction(priority),
+					{Label: "Prefer " + metadataProviderName(fallback), Command: "stm config set metadata_priority " + fallback},
+				},
+			}}
+		}
 	}
 
 	budget := metadata.RefreshBudgetCounts()
 	var exhausted []string
-	if budget["hubcap"] >= metadata.DailyRefreshLimit {
-		exhausted = append(exhausted, fmt.Sprintf("Hubcap %d/%d", budget["hubcap"], metadata.DailyRefreshLimit))
-	}
-	if budget["luatools"] >= metadata.DailyRefreshLimit {
-		exhausted = append(exhausted, fmt.Sprintf("lua.tools %d/%d", budget["luatools"], metadata.DailyRefreshLimit))
+	for _, provider := range order {
+		limit := metadata.DailyRefreshLimitFor(provider)
+		if budget[provider] >= limit {
+			exhausted = append(exhausted, fmt.Sprintf("%s %d/%d", metadataProviderName(provider), budget[provider], limit))
+		}
 	}
 	if len(exhausted) > 0 {
 		return []Check{{
@@ -186,6 +193,41 @@ func metadataChecks(opts Options) []Check {
 	}
 
 	return nil
+}
+
+func metadataProviderConfigured(provider string) bool {
+	switch provider {
+	case config.MetadataPriorityHubcap:
+		return strings.TrimSpace(config.GetHubcapKey()) != ""
+	case config.MetadataPriorityLuaTools:
+		return metadata.LuaToolsSessionAvailable()
+	case config.MetadataPriorityRyuu:
+		return strings.TrimSpace(config.GetRyuuKey()) != ""
+	default:
+		return false
+	}
+}
+
+func metadataProviderName(provider string) string {
+	switch provider {
+	case config.MetadataPriorityLuaTools:
+		return "lua.tools"
+	case config.MetadataPriorityRyuu:
+		return "Ryuu"
+	default:
+		return "Hubcap"
+	}
+}
+
+func metadataProviderSetupAction(provider string) Action {
+	switch provider {
+	case config.MetadataPriorityLuaTools:
+		return Action{Label: "Save lua.tools token", Command: "stm config set luatools_token <TOKEN>"}
+	case config.MetadataPriorityRyuu:
+		return Action{Label: "Set Ryuu auth key", Command: "stm config set ryuu_key <KEY>", URL: "https://generator.ryuu.lol"}
+	default:
+		return Action{Label: "Set Hubcap key", Command: "stm config set hubcap_key <KEY>", URL: "https://hubcapmanifest.com/api-keys"}
+	}
 }
 
 func metadataCoversSelection(opts Options) bool {

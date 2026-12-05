@@ -15,6 +15,8 @@ func setupPreflightEnv(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local/state"))
 	t.Setenv("HUBCAP_API_KEY", "")
 	t.Setenv("LUATOOLS_TOKEN", "")
+	t.Setenv("RYUU_AUTH_KEY", "")
+	t.Setenv("STM_RYUU_AUTH_KEY", "")
 	t.Setenv("STM_METADATA_PRIORITY", "")
 }
 
@@ -71,6 +73,30 @@ func TestPreferredProviderWithoutCredentialsWarns(t *testing.T) {
 	t.Setenv("HUBCAP_API_KEY", "test-key")
 
 	report := Evaluate(Options{AppID: 620, MetadataPriority: "luatools"})
+	check := findCheck(report, "metadata.priority")
+	if check == nil || check.Severity != Warning {
+		t.Fatalf("expected priority warning, got %+v", check)
+	}
+}
+
+func TestRyuuProviderSkipsMetadataWarning(t *testing.T) {
+	setupPreflightEnv(t)
+	t.Setenv("RYUU_AUTH_KEY", "test-key")
+
+	report := Evaluate(Options{AppID: 620, MetadataPriority: "ryuu"})
+	if check := findCheck(report, "metadata.providers"); check != nil {
+		t.Fatalf("unexpected provider warning: %+v", check)
+	}
+	if check := findCheck(report, "metadata.priority"); check != nil {
+		t.Fatalf("unexpected priority warning: %+v", check)
+	}
+}
+
+func TestPreferredRyuuWithoutCredentialsWarns(t *testing.T) {
+	setupPreflightEnv(t)
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+
+	report := Evaluate(Options{AppID: 620, MetadataPriority: "ryuu"})
 	check := findCheck(report, "metadata.priority")
 	if check == nil || check.Severity != Warning {
 		t.Fatalf("expected priority warning, got %+v", check)

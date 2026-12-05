@@ -23,10 +23,13 @@ func stubNativeInstallDeps(t *testing.T) {
 	t.Helper()
 	oldDeploy := deployNativePlugins
 	oldLuaTools := fetchLuaToolsManifest
+	oldRyuu := fetchRyuuManifest
 	oldMRC := fetchMRC
+	t.Setenv("RYUU_AUTH_KEY", "")
 	t.Cleanup(func() {
 		deployNativePlugins = oldDeploy
 		fetchLuaToolsManifest = oldLuaTools
+		fetchRyuuManifest = oldRyuu
 		fetchMRC = oldMRC
 	})
 	deployNativePlugins = func() ([]string, []string, error) {
@@ -34,6 +37,9 @@ func stubNativeInstallDeps(t *testing.T) {
 	}
 	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
 		return nil, fmt.Errorf("lua.tools disabled in test")
+	}
+	fetchRyuuManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		return nil, fmt.Errorf("Ryuu disabled in test")
 	}
 	fetchMRC = func(manifestID string) (string, error) {
 		return "", fmt.Errorf("MRC lookup disabled in test")
@@ -1278,6 +1284,66 @@ func TestPerformHandoffFallsBackToLuaToolsWhenHubcapMissesSelectedDepot(t *testi
 	mgr := install.ParseSLSConfig(string(content))
 	if got, ok := mgr.GetMapEntry("ManifestIds", "622"); !ok || got != "222" {
 		t.Fatalf("missing fallback manifest for depot 622: %q (ok=%v)", got, ok)
+	}
+}
+
+func TestPerformHandoffFallsBackToRyuu(t *testing.T) {
+	stubNativeInstallDeps(t)
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpHome, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	t.Setenv("HUBCAP_API_KEY", "test-key")
+	t.Setenv("LUATOOLS_TOKEN", "test-token")
+	t.Setenv("RYUU_AUTH_KEY", "ryuu-key")
+
+	oldHubcap := fetchHubcapPackage
+	oldLuaTools := fetchLuaToolsManifest
+	oldRyuu := fetchRyuuManifest
+	t.Cleanup(func() {
+		fetchHubcapPackage = oldHubcap
+		fetchLuaToolsManifest = oldLuaTools
+		fetchRyuuManifest = oldRyuu
+	})
+
+	fetchHubcapPackage = func(appID int, apiKey string, ignoreBudget bool) (*metadata.HubcapPackage, error) {
+		return &metadata.HubcapPackage{AppID: appID}, nil
+	}
+	fetchLuaToolsManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		return &metadata.LuaToolsManifest{AppID: appID}, nil
+	}
+	key := strings.Repeat("c", 64)
+	fetchRyuuManifest = func(appID int, ignoreBudget bool) (*metadata.LuaToolsManifest, error) {
+		return &metadata.LuaToolsManifest{
+			AppID:       appID,
+			DepotKeys:   map[int]string{622: key},
+			ManifestIDs: map[int]string{622: "333"},
+		}, nil
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	res, err := PerformHandoff(HandoffOptions{
+		AppID:                  620,
+		AppName:                "Test",
+		SelectedDepots:         map[int]bool{622: true},
+		SelectionAuthoritative: true,
+		ConfigPath:             cfgPath,
+	})
+	if err != nil {
+		t.Fatalf("PerformHandoff failed: %v", err)
+	}
+	if !strings.Contains(res.RyuuStatus, "applied 1 depot key(s)") {
+		t.Fatalf("unexpected Ryuu status %q", res.RyuuStatus)
+	}
+
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := install.ParseSLSConfig(string(content))
+	if got, ok := mgr.GetMapEntry("ManifestIds", "622"); !ok || got != "333" {
+		t.Fatalf("missing Ryuu manifest for depot 622: %q (ok=%v)", got, ok)
 	}
 }
 

@@ -63,6 +63,7 @@ type State struct {
 	LastBackup           string         `json:"last_backup"`
 	SteamAPIKey          string         `json:"steam_api_key,omitempty"`
 	HubcapAPIKey         string         `json:"hubcap_api_key,omitempty"`
+	RyuuAuthKey          string         `json:"ryuu_auth_key,omitempty"`
 	LuaToolsToken        string         `json:"luatools_token,omitempty"`
 	LuaToolsRefreshToken string         `json:"luatools_refresh_token,omitempty"`
 	LuaToolsExpiresAt    int64          `json:"luatools_expires_at,omitempty"`
@@ -119,7 +120,7 @@ func GetHubcapKey() string {
 
 // RedactSecrets removes configured API keys from user-facing error text.
 func RedactSecrets(value string) string {
-	for _, secret := range []string{GetSteamAPIKey(), GetHubcapKey()} {
+	for _, secret := range []string{GetSteamAPIKey(), GetHubcapKey(), GetRyuuKey()} {
 		secret = strings.TrimSpace(secret)
 		if len(secret) < 8 {
 			continue
@@ -137,6 +138,32 @@ func SetHubcapKey(apiKey string) error {
 		state = &State{}
 	}
 	state.HubcapAPIKey = apiKey
+	return SaveState(state)
+}
+
+// GetRyuuKey resolves the Ryuu auth key from environment or state.json.
+func GetRyuuKey() string {
+	if k := os.Getenv("RYUU_AUTH_KEY"); k != "" {
+		return strings.TrimSpace(k)
+	}
+	if k := os.Getenv("STM_RYUU_AUTH_KEY"); k != "" {
+		return strings.TrimSpace(k)
+	}
+	state, err := LoadState()
+	if err == nil && state.RyuuAuthKey != "" {
+		return strings.TrimSpace(state.RyuuAuthKey)
+	}
+	return ""
+}
+
+// SetRyuuKey persists the Ryuu auth key to state.json.
+func SetRyuuKey(authKey string) error {
+	authKey = strings.TrimSpace(authKey)
+	state, err := LoadState()
+	if err != nil {
+		state = &State{}
+	}
+	state.RyuuAuthKey = authKey
 	return SaveState(state)
 }
 
@@ -166,6 +193,7 @@ func SetLuaToolsSession(token, refresh string, expiresAt int64) error {
 const (
 	MetadataPriorityHubcap   = "hubcap"
 	MetadataPriorityLuaTools = "luatools"
+	MetadataPriorityRyuu     = "ryuu"
 )
 
 // NormalizeMetadataPriority maps accepted provider names to the canonical value.
@@ -176,6 +204,8 @@ func NormalizeMetadataPriority(value string) string {
 		return MetadataPriorityHubcap
 	case MetadataPriorityLuaTools, "lua", "lua.tools", "lua_tools":
 		return MetadataPriorityLuaTools
+	case MetadataPriorityRyuu, "ryuu-manifests", "ryuu_manifests", "ryuu.lol", "ryuu manifest", "ryuu manifests", "ryuus":
+		return MetadataPriorityRyuu
 	default:
 		return ""
 	}
@@ -205,13 +235,46 @@ func ResolveMetadataPriority(override string) string {
 	return GetMetadataPriority()
 }
 
+// MetadataProviderOrder returns the preferred provider first, followed by the
+// remaining providers in the stable canonical order.
+func MetadataProviderOrder(priority string) []string {
+	canonical := []string{MetadataPriorityHubcap, MetadataPriorityLuaTools, MetadataPriorityRyuu}
+	preferred := NormalizeMetadataPriority(priority)
+	if preferred == "" {
+		preferred = MetadataPriorityHubcap
+	}
+	order := make([]string, 0, len(canonical))
+	order = append(order, preferred)
+	for _, provider := range canonical {
+		if provider != preferred {
+			order = append(order, provider)
+		}
+	}
+	return order
+}
+
+// NextMetadataPriority cycles through the supported providers for the TUI.
+func NextMetadataPriority(current string) string {
+	normalized := NormalizeMetadataPriority(current)
+	if normalized == "" {
+		normalized = MetadataPriorityHubcap
+	}
+	order := []string{MetadataPriorityHubcap, MetadataPriorityLuaTools, MetadataPriorityRyuu}
+	for i, provider := range order {
+		if provider == normalized {
+			return order[(i+1)%len(order)]
+		}
+	}
+	return MetadataPriorityHubcap
+}
+
 // SetMetadataPriority persists the default provider order to state.json.
 func SetMetadataPriority(value string) error {
 	normalized := ""
 	if strings.TrimSpace(value) != "" {
 		normalized = NormalizeMetadataPriority(value)
 		if normalized == "" {
-			return fmt.Errorf("invalid metadata priority %q (use %q or %q)", value, MetadataPriorityHubcap, MetadataPriorityLuaTools)
+			return fmt.Errorf("invalid metadata priority %q (use hubcap, luatools, or ryuu)", value)
 		}
 	}
 	state, err := LoadState()

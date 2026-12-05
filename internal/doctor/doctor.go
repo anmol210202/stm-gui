@@ -132,10 +132,13 @@ func RunDoctor() int {
 	}
 
 	metadataStatus := metadata.MetadataStatusSnapshot()
-	ui.Info(fmt.Sprintf("%sMetadata Cache:%s Hubcap %d fresh/%d stale, lua.tools %d fresh/%d stale", ui.Bold, ui.Reset,
-		metadataStatus.Hubcap.Fresh, metadataStatus.Hubcap.Stale, metadataStatus.LuaTools.Fresh, metadataStatus.LuaTools.Stale))
-	ui.Info(fmt.Sprintf("%sMetadata Budget:%s Hubcap %d/%d, lua.tools %d/%d revalidations today", ui.Bold, ui.Reset,
-		metadataStatus.HubcapRequests, metadata.DailyRefreshLimit, metadataStatus.LuaToolsRequests, metadata.DailyRefreshLimit))
+	ui.Info(fmt.Sprintf("%sMetadata Cache:%s Hubcap %d fresh/%d stale, lua.tools %d fresh/%d stale, Ryuu %d fresh/%d stale", ui.Bold, ui.Reset,
+		metadataStatus.Hubcap.Fresh, metadataStatus.Hubcap.Stale, metadataStatus.LuaTools.Fresh, metadataStatus.LuaTools.Stale,
+		metadataStatus.Ryuu.Fresh, metadataStatus.Ryuu.Stale))
+	ui.Info(fmt.Sprintf("%sMetadata Budget:%s Hubcap %d/%d, lua.tools %d/%d, Ryuu %d/%d revalidations today", ui.Bold, ui.Reset,
+		metadataStatus.HubcapRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap),
+		metadataStatus.LuaToolsRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools),
+		metadataStatus.RyuuRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu)))
 	ui.Info(fmt.Sprintf("%sMetadata Priority:%s %s", ui.Bold, ui.Reset, config.GetMetadataPriority()))
 	if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
 		ui.Info(fmt.Sprintf("%sLast Metadata Fallback:%s %s", ui.Bold, ui.Reset, state.LastMetadataFallback))

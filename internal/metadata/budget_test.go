@@ -65,3 +65,22 @@ func TestRefreshBudgetCapsAndResetsDaily(t *testing.T) {
 		t.Fatal("separate provider budgets should not share a cap")
 	}
 }
+
+func TestRyuuBudgetUsesProviderLimit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	limit := DailyRefreshLimitFor(providerRyuu)
+	if limit != 40 {
+		t.Fatalf("expected Ryuu limit 40, got %d", limit)
+	}
+	writeRefreshBudget(t, map[string]int{providerRyuu: limit - 1})
+
+	if !allowRefresh(providerRyuu) {
+		t.Fatal("expected final Ryuu refresh to be allowed")
+	}
+	if allowRefresh(providerRyuu) {
+		t.Fatal("expected Ryuu budget to be exhausted at its provider limit")
+	}
+	if counts := RefreshBudgetCounts(); counts[providerRyuu] != limit {
+		t.Fatalf("unexpected Ryuu budget counts: %+v", counts)
+	}
+}

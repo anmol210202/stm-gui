@@ -64,7 +64,7 @@ func LoadLocalProviderMetadata(appID int) LocalProviderMetadata {
 		}
 	}
 
-	providers := []string{config.GetMetadataPriority(), config.MetadataPriorityHubcap, config.MetadataPriorityLuaTools}
+	providers := config.MetadataProviderOrder(config.GetMetadataPriority())
 	seen := make(map[string]bool, len(providers))
 	for _, provider := range providers {
 		if provider == "" || seen[provider] {
@@ -90,6 +90,18 @@ func LoadLocalProviderMetadata(appID int) LocalProviderMetadata {
 			if stale {
 				out.Warnings = append(out.Warnings,
 					fmt.Sprintf("using stale lua.tools cache from %s", formatCacheAge(fetchedAt)))
+			}
+		case config.MetadataPriorityRyuu:
+			data, fetchedAt, ok := readRyuuManifestCache(appID)
+			if !ok {
+				continue
+			}
+			manifest := parseLuaToolsManifest(appID, string(data))
+			stale := time.Since(fetchedAt) >= ryuuCacheTTL
+			add(manifest.DepotKeys, manifest.ManifestIDs, "Ryuu cache", stale)
+			if stale {
+				out.Warnings = append(out.Warnings,
+					fmt.Sprintf("using stale Ryuu cache from %s", formatCacheAge(fetchedAt)))
 			}
 		}
 	}

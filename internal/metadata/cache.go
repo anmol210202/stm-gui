@@ -22,6 +22,10 @@ func luaToolsManifestCacheDir() string {
 	return filepath.Join(cacheRoot(), "luatools")
 }
 
+func ryuuManifestCacheDir() string {
+	return filepath.Join(cacheRoot(), "ryuu")
+}
+
 type CacheStatus struct {
 	Fresh int
 	Stale int
@@ -30,8 +34,10 @@ type CacheStatus struct {
 type MetadataStatus struct {
 	Hubcap           CacheStatus
 	LuaTools         CacheStatus
+	Ryuu             CacheStatus
 	HubcapRequests   int
 	LuaToolsRequests int
+	RyuuRequests     int
 }
 
 // MetadataStatusSnapshot reports cache freshness and today's revalidation counts without fetching anything.
@@ -40,8 +46,10 @@ func MetadataStatusSnapshot() MetadataStatus {
 	return MetadataStatus{
 		Hubcap:           cacheStatusForDir(hubcapManifestCacheDir(), true),
 		LuaTools:         cacheStatusForDir(luaToolsManifestCacheDir(), false),
+		Ryuu:             cacheStatusForDir(ryuuManifestCacheDir(), false),
 		HubcapRequests:   counts[providerHubcap],
 		LuaToolsRequests: counts[providerLuaTools],
+		RyuuRequests:     counts[providerRyuu],
 	}
 }
 

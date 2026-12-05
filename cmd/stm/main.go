@@ -1531,7 +1531,7 @@ func runSearchCommand(args []string) {
 		ui.Row(fmt.Sprintf("AppID %-8d", item.AppID), fmt.Sprintf("%-45s [%s]", item.Name, price))
 	}
 	ui.Footer()
-	fmt.Printf("  %sTo add a game: stm add <appid> [--install] [--provider hubcap|luatools]%s\n\n", ui.Subtext, ui.Reset)
+	fmt.Printf("  %sTo add a game: stm add <appid> [--install] [--provider hubcap|luatools|ryuu]%s\n\n", ui.Subtext, ui.Reset)
 	fmt.Printf("  %sLibrary-only:  stm add <appid> --library-only%s\n\n", ui.Subtext, ui.Reset)
 }
 
@@ -2127,15 +2127,17 @@ func prepareLuaImport(source string, autoInstall bool, overrideAppID int, overri
 	}, nil
 }
 
-func metadataStatusHint(hubcapStatus, luaStatus, warning string) string {
-	joined := strings.ToLower(hubcapStatus + " " + luaStatus + " " + warning)
+func metadataStatusHint(hubcapStatus, luaStatus, ryuuStatus, warning string) string {
+	joined := strings.ToLower(hubcapStatus + " " + luaStatus + " " + ryuuStatus + " " + warning)
 	switch {
 	case strings.Contains(joined, "401"), strings.Contains(joined, "403"), strings.Contains(joined, "unauthorized"):
-		return "A metadata key was rejected. Replace it with 'stm config set hubcap_key <KEY>' or refresh the lua.tools session from Settings."
+		return "A metadata key was rejected. Replace it with 'stm config set hubcap_key <KEY>', refresh the lua.tools session from Settings, or set a new Ryuu auth key with 'stm config set ryuu_key <KEY>'."
 	case strings.Contains(joined, "429"), strings.Contains(joined, "rate limit"):
-		return "A metadata provider is rate-limited. Cached data is used when available; retry later or use the other provider."
+		return "A metadata provider is rate-limited. Cached data is used when available; retry later or use another provider."
 	case strings.Contains(joined, "no session"), strings.Contains(joined, "session expired"):
 		return "The lua.tools session is missing or expired. Log in from Settings with [l] or save a token."
+	case strings.Contains(joined, "no auth key"), strings.Contains(joined, "auth key is not configured"):
+		return "The Ryuu auth key is missing. Set one with 'stm config set ryuu_key <KEY>'."
 	case strings.Contains(joined, "app token"):
 		return "This manifest may need an app token. Import a Lua or zip source that includes AppTokens, then retry."
 	}
@@ -2169,7 +2171,7 @@ func renderPreflightReport(report preflight.Report) {
 
 func runAddCommand(args []string) {
 	if len(args) == 0 {
-		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools] [--library-only] [--allow-incomplete] [--strict]")
+		ui.Fail("Usage: stm add <appid|file.lua|bundle.zip> [--install] [--post] [--lock] [--provider hubcap|luatools|ryuu] [--library-only] [--allow-incomplete] [--strict]")
 		os.Exit(1)
 	}
 	appIDStr := args[0]
@@ -2207,7 +2209,7 @@ func runAddCommand(args []string) {
 			i++
 			metadataPriority = config.NormalizeMetadataPriority(args[i])
 			if metadataPriority == "" {
-				ui.Fail(fmt.Sprintf("Invalid metadata provider: %s (use hubcap or luatools)", args[i]))
+				ui.Fail(fmt.Sprintf("Invalid metadata provider: %s (use hubcap, luatools, or ryuu)", args[i]))
 				os.Exit(1)
 			}
 		case "--appid":
@@ -2320,9 +2322,10 @@ func runAddCommand(args []string) {
 		ui.Row("Included DLCs", fmt.Sprintf("%d child packages", len(dlcs)))
 	}
 	if budget := metadata.RefreshBudgetCounts(); len(budget) > 0 {
-		fmt.Printf("     %sMetadata budget before:%s Hubcap %d/%d, lua.tools %d/%d\n",
-			ui.Subtext, ui.Reset, budget["hubcap"], metadata.DailyRefreshLimit,
-			budget["luatools"], metadata.DailyRefreshLimit)
+		fmt.Printf("     %sMetadata budget before:%s Hubcap %d/%d, lua.tools %d/%d, Ryuu %d/%d\n",
+			ui.Subtext, ui.Reset, budget["hubcap"], metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap),
+			budget["luatools"], metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools),
+			budget["ryuu"], metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu))
 	}
 
 	readiness := preflight.Evaluate(preflight.Options{
@@ -2387,10 +2390,13 @@ func runAddCommand(args []string) {
 	if res.LuaToolsStatus != "" {
 		fmt.Printf("     %slua.tools: %s%s\n", ui.Subtext, res.LuaToolsStatus, ui.Reset)
 	}
+	if res.RyuuStatus != "" {
+		fmt.Printf("     %sRyuu: %s%s\n", ui.Subtext, res.RyuuStatus, ui.Reset)
+	}
 	if res.MetadataFallback != "" {
 		fmt.Printf("     %sFallback:%s %s\n", ui.Subtext, ui.Reset, res.MetadataFallback)
 	}
-	if hint := metadataStatusHint(res.HubcapStatus, res.LuaToolsStatus, res.MetadataWarning); hint != "" {
+	if hint := metadataStatusHint(res.HubcapStatus, res.LuaToolsStatus, res.RyuuStatus, res.MetadataWarning); hint != "" {
 		ui.Info(hint)
 	}
 	if res.MetadataWarning != "" {
@@ -2405,9 +2411,10 @@ func runAddCommand(args []string) {
 		ui.Subtext, ui.Reset, sources["store"], sources["lua"], sources["state"], sources["config"], sources["final"])
 	fmt.Printf("     %sStaged:%s config=%t install=%t\n", ui.Subtext, ui.Reset, res.ConfigSaved, res.PipeSent)
 	if budget := metadata.RefreshBudgetCounts(); len(budget) > 0 {
-		fmt.Printf("     %sMetadata budget:%s Hubcap %d/%d, lua.tools %d/%d\n",
-			ui.Subtext, ui.Reset, budget["hubcap"], metadata.DailyRefreshLimit,
-			budget["luatools"], metadata.DailyRefreshLimit)
+		fmt.Printf("     %sMetadata budget:%s Hubcap %d/%d, lua.tools %d/%d, Ryuu %d/%d\n",
+			ui.Subtext, ui.Reset, budget["hubcap"], metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap),
+			budget["luatools"], metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools),
+			budget["ryuu"], metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu))
 	}
 	installFailed := false
 	installComplete := false
@@ -2440,7 +2447,7 @@ func runAddCommand(args []string) {
 	default:
 		if metadataOnly {
 			ui.Warn("Game unlocked in Steam Library only; no depot metadata was staged.")
-			ui.Info("Configure Hubcap or lua.tools, then re-run this command to enable a native download.")
+			ui.Info("Configure Hubcap, lua.tools, or Ryuu, then re-run this command to enable a native download.")
 		} else {
 			ui.Pass("✓ Game added and unlocked in Steam Library!")
 			fmt.Printf("     %sOpen Steam to view and click 'Install'.%s\n", ui.Subtext, ui.Reset)
@@ -2571,18 +2578,22 @@ func runConfigCommand(args []string) {
 	if len(args) == 0 || args[0] == "get" || args[0] == "list" || args[0] == "show" {
 		ui.Header("STM Configuration & Integration Keys")
 		ui.Row("Hubcap API Key", maskSecret(config.GetHubcapKey()))
+		ui.Row("Ryuu Auth Key", maskSecret(config.GetRyuuKey()))
 		luatoolsToken, _, _ := config.GetLuaToolsSession()
 		if luatoolsToken == "" && metadata.LuaToolsSessionAvailable() {
 			luatoolsToken = "available via Lumen session"
 		}
 		ui.Row("lua.tools Session", maskSecret(luatoolsToken))
 		ui.Row("Metadata Priority", config.GetMetadataPriority())
-		providers := make([]string, 0, 2)
+		providers := make([]string, 0, 3)
 		if config.GetHubcapKey() != "" {
 			providers = append(providers, "Hubcap")
 		}
 		if metadata.LuaToolsSessionAvailable() {
 			providers = append(providers, "lua.tools")
+		}
+		if config.GetRyuuKey() != "" {
+			providers = append(providers, "Ryuu")
 		}
 		if len(providers) == 0 {
 			ui.Row("Metadata Providers", fmt.Sprintf("%snone configured%s", ui.Yellow, ui.Reset))
@@ -2600,9 +2611,10 @@ func runConfigCommand(args []string) {
 		ui.Footer()
 		fmt.Printf("  %sTo configure keys:%s\n", ui.Bold, ui.Reset)
 		fmt.Printf("    stm config set hubcap_key <KEY>         %s# Set Hubcap manifest API key%s\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set ryuu_key <KEY>           %s# Set Ryuu Manifests auth key%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm cheevo set-key <KEY>                %s# Optional offline achievement pre-seed%s\n", ui.Subtext, ui.Reset)
 		fmt.Printf("    stm config set luatools_token <TOKEN>   %s# Set lua.tools access token%s\n", ui.Subtext, ui.Reset)
-		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap or luatools first%s\n\n", ui.Subtext, ui.Reset)
+		fmt.Printf("    stm config set metadata_priority <p>    %s# Prefer hubcap, luatools, or ryuu first%s\n\n", ui.Subtext, ui.Reset)
 		return
 	}
 
@@ -2611,7 +2623,7 @@ func runConfigCommand(args []string) {
 	case "set":
 		if len(args) < 3 {
 			ui.Fail("Usage: stm config set <key_name> <value>")
-			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token, metadata_priority")
+			ui.Info("Supported keys: hubcap_key, ryuu_key, steam_api_key, luatools_token, metadata_priority")
 			os.Exit(1)
 		}
 		keyName := strings.ToLower(args[1])
@@ -2624,6 +2636,12 @@ func runConfigCommand(args []string) {
 				os.Exit(1)
 			}
 			ui.Pass("✓ Hubcap API Key saved successfully.")
+		case "ryuu", "ryuu_key", "ryuu_auth_key":
+			if err := config.SetRyuuKey(val); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to set Ryuu auth key: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ Ryuu Auth Key saved successfully.")
 		case "steam_api_key", "steam_key", "steam":
 			if err := config.SetSteamAPIKey(val); err != nil {
 				ui.Fail(fmt.Sprintf("Failed to set Steam API key: %v", err))
@@ -2644,7 +2662,7 @@ func runConfigCommand(args []string) {
 			ui.Pass(fmt.Sprintf("✓ Metadata priority set to %s.", config.GetMetadataPriority()))
 		default:
 			ui.Fail(fmt.Sprintf("Unknown configuration key: %s", keyName))
-			ui.Info("Supported keys: hubcap_key, steam_api_key, luatools_token, metadata_priority")
+			ui.Info("Supported keys: hubcap_key, ryuu_key, steam_api_key, luatools_token, metadata_priority")
 			os.Exit(1)
 		}
 
@@ -2661,6 +2679,12 @@ func runConfigCommand(args []string) {
 				os.Exit(1)
 			}
 			ui.Pass("✓ Hubcap API Key removed.")
+		case "ryuu", "ryuu_key", "ryuu_auth_key":
+			if err := config.SetRyuuKey(""); err != nil {
+				ui.Fail(fmt.Sprintf("Failed to remove Ryuu auth key: %v", err))
+				os.Exit(1)
+			}
+			ui.Pass("✓ Ryuu Auth Key removed.")
 		case "steam_api_key", "steam_key", "steam":
 			if err := config.SetSteamAPIKey(""); err != nil {
 				ui.Fail(fmt.Sprintf("Failed to remove Steam API key: %v", err))

@@ -55,7 +55,7 @@ _stm_completions() {
 
     case "${COMP_WORDS[1]}" in
         config|cfg)
-            COMPREPLY=($(compgen -W "get set unset list show hubcap_key steam_api_key luatools_token metadata_priority" -- "$cur"))
+            COMPREPLY=($(compgen -W "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority" -- "$cur"))
             return 0
             ;;
         cloud)
@@ -154,7 +154,7 @@ _stm() {
             case $line[1] in
                 config)
                     _values 'config action' 'get[Show configuration]' 'set[Set a key]' 'unset[Remove a key]' 'list[Show configuration]' 'show[Show configuration]'
-                    _values 'config key' 'hubcap_key[Hubcap API key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]'
+                    _values 'config key' 'hubcap_key[Hubcap API key]' 'ryuu_key[Ryuu auth key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]'
                     ;;
                 cloud)
                     _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'prune[Delete stale unmanaged remote app folders]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
@@ -197,7 +197,7 @@ _stm() {
                         '--post[Run post-install tasks]' \
                         '--lock[Honor imported setManifestid pins]' \
                         '--no-lock[Ignore imported setManifestid pins]' \
-                        '--provider[Preferred metadata provider]:provider:(hubcap luatools)' \
+                        '--provider[Preferred metadata provider]:provider:(hubcap luatools ryuu)' \
                         '--library-only[Unlock in Steam without staging a download]' \
                         '--allow-incomplete[Continue despite blocking setup issues]' \
                         '--strict[Fail on setup warnings or blockers]' \
@@ -255,7 +255,7 @@ complete -c stm -n "__fish_use_subcommand" -a version -d "Show CLI and manifest 
 complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
-complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key steam_api_key luatools_token metadata_priority"
+complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync stats ready help"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l all -d "Sync all managed cloud saves"
 complete -c stm -n "__fish_seen_subcommand_from cloud" -l account -r -d "Override CloudRedirect account ID"
@@ -277,7 +277,7 @@ complete -c stm -n "__fish_seen_subcommand_from add" -l lock -d "Honor imported 
 complete -c stm -n "__fish_seen_subcommand_from add" -l no-lock -d "Ignore imported setManifestid pins"
 complete -c stm -n "__fish_seen_subcommand_from add" -l appid -r -d "Override imported AppID"
 complete -c stm -n "__fish_seen_subcommand_from add" -l name -r -d "Override game name"
-complete -c stm -n "__fish_seen_subcommand_from add" -l provider -r -a "hubcap luatools" -d "Preferred metadata provider"
+complete -c stm -n "__fish_seen_subcommand_from add" -l provider -r -a "hubcap luatools ryuu" -d "Preferred metadata provider"
 complete -c stm -n "__fish_seen_subcommand_from add" -l library-only -d "Unlock in Steam without staging a download"
 complete -c stm -n "__fish_seen_subcommand_from add" -l allow-incomplete -d "Continue despite blocking setup issues"
 complete -c stm -n "__fish_seen_subcommand_from add" -l strict -d "Fail on setup warnings or blockers"

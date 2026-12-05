@@ -130,6 +130,7 @@ Before staging, `stm` checks the setup. If no Hubcap key or lua.tools session is
 | Release gate | A hard check. Saves and achievements are release gates for installs. |
 | Hubcap | Optional manifest/depot index with its own API key. |
 | lua.tools | Optional metadata source used for manifests, depot keys, and login-backed downloads. |
+| Ryuu | Optional manifest/depot-key source with a 50/day free limit; stm budgets it to 40/day. |
 | CloudRedirect | Third-party cloud save layer, driven by `stm cloud ...`. |
 
 ### The TUI, key by key
@@ -213,10 +214,11 @@ Use this when a Lua file lists multiple base or DLC depot variants. Deselecting 
 | :--- | :--- |
 | `w` | Optional Steam Web API key, exactly 32 hex characters; saving it also pre-generates schema files |
 | `h` | Hubcap key |
+| `y` | Ryuu Manifests auth key |
 | `l` | one-click Discord browser login for lua.tools |
 | `c` | six-character Discord `/login` code |
 | `t` | paste an existing lua.tools access token |
-| `P` | toggle whether Hubcap or lua.tools is queried first |
+| `P` | cycle the preferred provider: Hubcap → lua.tools → Ryuu |
 | `B` | toggle ignoring the local metadata budget for add/repair |
 | `r` | refresh the current view |
 
@@ -250,7 +252,7 @@ Flags:
 | `--no-lock` | Ignore imported pins |
 | `--appid ID` | Override or confirm the AppID parsed from a Lua filename |
 | `--name NAME` | Override the display name |
-| `--provider NAME` | One-shot metadata priority: `hubcap` (default) or `luatools` |
+| `--provider NAME` | One-shot metadata priority: `hubcap` (default), `luatools`, or `ryuu` |
 | `--library-only` | Unlock in Steam without sending a native install |
 | `--allow-incomplete` | Continue `--install` despite blocking setup issues (expert override) |
 | `--strict` | Fail on any setup warning or blocker before staging |
@@ -306,17 +308,18 @@ Locking rules:
 
 Adjacent or bundled files named `<depotID>_<manifestID>.manifest` seed the local depot cache for active pins. Manifests that do not match an active pin are ignored. SHA-256 is computed from the file content and shown in the import note.
 
-Hubcap is queried first by default. LuaTools is only queried when Hubcap cannot cover the selected depots, so both budgets are not spent on a normal install. If both know about the same depot key or manifest ID, Hubcap wins. LuaTools fills the gaps.
+Hubcap is queried first by default, then LuaTools, then Ryuu. A provider is only queried when the earlier provider is unavailable, fails, has no metadata, or cannot cover the selected depots, so budgets are not spent on a normal install. If two providers know the same depot key or manifest ID, the earlier provider wins.
 
-To prefer LuaTools instead, set `metadata_priority` or pass `--provider luatools` for one run:
+To prefer another provider, set `metadata_priority` or pass `--provider` for one run:
 
 ```
 stm config set metadata_priority luatools
-stm add 620 --provider luatools
+stm config set metadata_priority ryuu
+stm add 620 --provider ryuu
 stm config unset metadata_priority
 ```
 
-`STM_METADATA_PRIORITY=luatools` overrides the stored setting. Precedence is `--provider` > `STM_METADATA_PRIORITY` > stored setting > Hubcap. The second provider is only queried when the first is unavailable, fails, has no metadata, or cannot cover the selected depots with keys and manifest IDs. Imported Lua data still takes precedence over both providers.
+`STM_METADATA_PRIORITY=ryuu` overrides the stored setting. Precedence is `--provider` > `STM_METADATA_PRIORITY` > stored setting > Hubcap. The preferred provider is tried first; the remaining providers follow in the order Hubcap → LuaTools → Ryuu. Imported Lua data still takes precedence over all providers.
 
 ### Config, keys, and where things live
 
@@ -326,17 +329,20 @@ stm config unset metadata_priority
 stm config get
 stm config set steam_api_key <32-hex-key>
 stm config set hubcap_key <key>
+stm config set ryuu_key <key>
 stm config set luatools_token <token>
 stm config unset luatools_token
 stm config set metadata_priority luatools
+stm config set metadata_priority ryuu
 ```
 
 | Canonical key | Aliases | Notes |
 | :--- | :--- | :--- |
 | `hubcap_key` | `hubcap`, `hubcap_api_key` | Env override: `HUBCAP_API_KEY` |
+| `ryuu_key` | `ryuu`, `ryuu_auth_key` | Ryuu Manifests auth key; env overrides: `RYUU_AUTH_KEY`, `STM_RYUU_AUTH_KEY` |
 | `steam_api_key` | `steam_key`, `steam` | Optional offline achievement pre-seed; env override: `STEAM_API_KEY`; also read from `$XDG_CONFIG_HOME/SLSsteam/.env` |
 | `luatools_token` | `luatools`, `lua_tools_token` | Advanced raw-token fallback; no auto-refresh |
-| `metadata_priority` | `metadata`, `priority` | `hubcap` (default) or `luatools`; env override: `STM_METADATA_PRIORITY` |
+| `metadata_priority` | `metadata`, `priority` | `hubcap` (default), `luatools`, or `ryuu`; env override: `STM_METADATA_PRIORITY` |
 
 `unset` writes an empty value; it does not remove the JSON field. Unknown keys are rejected. Values are trimmed.
 
@@ -460,14 +466,15 @@ Cache root is `$XDG_STATE_HOME/stm/cache`, which defaults to `~/.local/state/stm
 | :--- | :--- | :--- | :--- |
 | Hubcap | `hubcap/<appid>-<keyhash>.json` | 24h | `STM_HUBCAP_NO_CACHE` |
 | LuaTools | `luatools/<appid>.lua` | 24h | `STM_LUATOOLS_NO_CACHE` |
+| Ryuu | `ryuu/<appid>.lua` | 24h | `STM_RYUU_NO_CACHE` |
 | SteamCMD | `steamcmd/<appid>.json` | 24h | delete the cache file |
 | Depot keys | `keys.json` | Persistent | none |
 
 Hubcap keys cache by AppID plus a hash of the API key, so changing keys does not reuse someone else's answer. Negative "no manifest" results are cached too.
 
-Nothing refetches on a timer, and there is no global "refresh cache" key. Expiry means the next add/repair for that AppID may revalidate it. Hubcap and LuaTools are limited to 20 revalidations per provider per day, tracked in `refresh_budget.json`; this leaves headroom under the providers' 25/day limit. If a refresh fails, or the local budget is exhausted, the last cached entry is reused with a warning. LuaTools also retries on rate limits and then tries a community mirror.
+Nothing refetches on a timer, and there is no global "refresh cache" key. Expiry means the next add/repair for that AppID may revalidate it. Hubcap and LuaTools are limited to 20 revalidations per provider per day, and Ryuu to 40, tracked in `refresh_budget.json`. This leaves headroom under the providers' limits (25/day for Hubcap and LuaTools, 50/day for Ryuu). If a refresh fails, or the local budget is exhausted, the last cached entry is reused with a warning. LuaTools also retries on rate limits and then tries a community mirror.
 
-`STM_HUBCAP_NO_CACHE` and `STM_LUATOOLS_NO_CACHE` bypass fresh reads and stale fallback for a single run. To ignore only the local budget while keeping stale fallback, set `STM_METADATA_IGNORE_BUDGET` for a CLI command or press `B` in TUI Settings; the TUI toggle applies to subsequent add/repair actions in that session. Run `stm doctor` to see cache freshness and today's revalidation counts without fetching anything.
+`STM_HUBCAP_NO_CACHE`, `STM_LUATOOLS_NO_CACHE`, and `STM_RYUU_NO_CACHE` bypass fresh reads and stale fallback for a single run. To ignore only the local budget while keeping stale fallback, set `STM_METADATA_IGNORE_BUDGET` for a CLI command or press `B` in TUI Settings; the TUI toggle applies to subsequent add/repair actions in that session. Run `stm doctor` to see cache freshness and today's revalidation counts without fetching anything.
 
 For a one-off timing trace of the add/handoff phases:
 
@@ -611,7 +618,7 @@ Run `stm doctor --fix`, restart Steam through `~/.local/bin/steam`, and check `s
 First check `MaxSchemaTries` in `$XDG_CONFIG_HOME/SLSsteam/config.yaml`. When it is greater than `0`, SLSsteam fetches schemas at game launch and no Web API key is needed. If it is `0`, either enable it or set a key with `stm config set steam_api_key <key>` and run `stm cheevo generate <appid>` / `g` in details. Apps with no achievements are skipped as warnings.
 
 **"No metadata provider is configured"**
-Set a Hubcap key with `stm config set hubcap_key <key>`, or log in to lua.tools from TUI Settings `[l]`. Without either, `stm add` can still unlock the game in the library, but it cannot stage depot keys or manifests for a native download. Importing a Lua or zip source with depot keys also works.
+Set a Hubcap key with `stm config set hubcap_key <key>`, set a Ryuu key with `stm config set ryuu_key <key>`, or log in to lua.tools from TUI Settings `[l]`. Without any of them, `stm add` can still unlock the game in the library, but it cannot stage depot keys or manifests for a native download. Importing a Lua or zip source with depot keys also works.
 
 **"Unable to inspect archive"**
 No `7z`-compatible extractor is available. Install `7z`, `7za`, or `7zz` and make sure it is on `PATH`.

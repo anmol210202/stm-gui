@@ -110,13 +110,13 @@ func TestRunVersionCommandCredits(t *testing.T) {
 }
 
 func TestMetadataStatusHint(t *testing.T) {
-	if got := metadataStatusHint("unavailable: unauthorized (HTTP 401)", "", ""); !strings.Contains(got, "Replace it") {
+	if got := metadataStatusHint("unavailable: unauthorized (HTTP 401)", "", "", ""); !strings.Contains(got, "Replace it") {
 		t.Fatalf("expected key replacement hint, got %q", got)
 	}
-	if got := metadataStatusHint("", "unavailable: status 429", ""); !strings.Contains(got, "rate-limited") {
+	if got := metadataStatusHint("", "unavailable: status 429", "", ""); !strings.Contains(got, "rate-limited") {
 		t.Fatalf("expected rate limit hint, got %q", got)
 	}
-	if got := metadataStatusHint("", "", "manifest access denied; an app token may be required"); !strings.Contains(got, "app token") {
+	if got := metadataStatusHint("", "", "", "manifest access denied; an app token may be required"); !strings.Contains(got, "app token") {
 		t.Fatalf("expected app token hint, got %q", got)
 	}
 }
