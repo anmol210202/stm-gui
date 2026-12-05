@@ -554,32 +554,25 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 * `--force` also removes unmanaged folders that still contain save data;
 * Google Drive folder deletion removes the folder entry, so later scans cannot rediscover it.
 
-`cheevo` details:
+`stm game achievements` details:
 
-* `cheevo [generate] [AppID] [--key=K] [--lang=L] [--all] [--force]`;
+* `stm game achievements [generate] [AppID] [--key=K] [--lang=L] [--all] [--force]`;
 * `--all` with an AppID is an error;
 * without a Steam Web API key it prints guidance and exits 1.
 
 `report` output is sanitized: 32-hex tokens, emails, and `[U:1:...]` Steam IDs are redacted. The default file is `stm-report.txt` in the current directory.
 
-### Hidden and folded commands
+### Removed flat commands
 
-These still work, but they are hidden from help and completions because they are maintenance verbs:
+The old flat command names were removed, not aliased. The canonical surface and
+mapping live in `COMMANDS.md`. `launch-hook` remains internal and hidden.
 
-| Hidden | Use this instead |
-| :--- | :--- |
-| `status` | `doctor --status` |
-| `fix`, `repair` | `doctor --fix [AppID]` |
-| `logs`, `log` | `report --logs [count]` |
-| `credits`, `credit`, `authors`, `thanks` | `version --credits` |
-| `snapshot`, `backup` | still callable; creates an install/config snapshot |
-| `rollback`, `restore` | still callable; restores the latest snapshot |
-| `purge`, `uninstall` | still callable; full local removal |
-| `launch-hook`, `on-launch` | still callable; internal launch watcher |
+Within a namespace, short aliases still work: `rm`/`ls` for `remove`/`list`,
+`check-app` for `verify`, `achievements`/`cheevo` for `achievements`, and
+`upgrade`, `backup`, `restore`, `uninstall` for the matching `system` actions.
 
-`stm system install` auto-snapshots before changing the install, which is why `snapshot`/`rollback` were kept rather than deleted.
-
-Short aliases: `gui`/`app` → `tui`, `rm` → `remove`, `ls` → `list`, `check-app` → `verify`, `cfg` → `config`, `doc`/`check` → `doctor`, `upgrade` → `update`, `achievements`/`achievement` → `cheevo`, `troubleshoot`/`support` → `report`, `autocomplete` → `completion`, `on-launch` → `launch-hook`, `-v`/`--version` → `version`, `-h`/`--help` → `help`.
+`stm system install` auto-snapshots before changing the install. Use
+`stm system snapshot` and `stm system rollback` to manage those snapshots.
 
 ### Environment variables
 
@@ -662,7 +655,7 @@ No. Import is a static text parser. It reads `addappid`, `setManifestid`, and `a
 No. It deploys official AceSLS releases unmodified and configures them through native files.
 
 **Do I need CloudRedirect?**
-Not for the core hook. The CloudRedirect local hook/cache is required for the save/release gate in `add --install` and `verify`; a remote provider and login are optional and only needed for queued uploads.
+Not for the core hook. The CloudRedirect local hook/cache is required for the save/release gate in `stm game add --install` and `stm game verify`; a remote provider and login are optional and only needed for queued uploads.
 
 **Can I still play games without importing a `.lua`?**
 Yes. `stm game add <appid>` fetches metadata from Steam Store and the preferred metadata provider, falling back to the other only when needed. `.lua` import is for build locking and for cases where you already have a known-good build file.
@@ -673,8 +666,8 @@ Only depots with an active pin are frozen. Unpinned DLC depots are allowed to up
 **Why are unlocked DLCs missing from Steam?**
 AceSLS reads the parent-to-child list under `DlcData:`. Unlocking the AppIDs is not enough. `stm game add`, TUI installs, and `stm game repair <appid>` now write that list from Steam Store and local appinfo metadata. Run `stm game repair <parent-appid>` for the game, then fully restart Steam.
 
-**Why is `doctor` calmer about achievements than `verify`?**
-`doctor` reports the effective achievement mode. SLSsteam schema fetching is informational because SLSsteam resolves schemas at launch. `verify` checks one app and is strict only when there is no schema source at all: `MaxSchemaTries: 0` and no Web API key.
+**Why is `stm system doctor` calmer about achievements than `stm game verify`?**
+`stm system doctor` reports the effective achievement mode. SLSsteam schema fetching is informational because SLSsteam resolves schemas at launch. `stm game verify` checks one app and is strict only when there is no schema source at all: `MaxSchemaTries: 0` and no Web API key.
 
 **Is there a release page?**
 Releases are published through the `binaries` and `components` branches plus tags. There is no GitLab release page to scrape.

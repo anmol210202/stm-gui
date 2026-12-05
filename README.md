@@ -96,7 +96,7 @@ If something looks off, do not guess. Start with `stm system doctor`, then read 
 | `stm version [--credits]` | Print the installed version or component credits |
 | `stm help` | Show command help |
 
-Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `rollback` still work, but they are hidden from help and completions. The same jobs are available through `doctor --status`, `doctor --fix`, `report --logs`, and `version --credits`.
+The old flat command names were removed, not aliased. See [`COMMANDS.md`](COMMANDS.md) for the canonical surface and the old-to-new mapping.
 
 ### Why stm?
 
@@ -104,7 +104,7 @@ Older maintenance verbs such as `status`, `fix`, `repair`, `snapshot`, and `roll
 * **Zero root.** No elevated privileges for the normal install.
 * **64-bit hook.** Loads the official `SLSsteam.so` through the Steam launch environment.
 * **Self-healing.** `stm system doctor` detects drift and `stm system doctor --fix` repairs it.
-* **Fails closed.** `add --install`, `verify`, and `doctor --fix <appid>` refuse to call success on zero-depot installs, broken saves, or missing achievement schemas.
+* **Fails closed.** `stm game add --install`, `stm game verify`, and `stm game repair` refuse to call success on zero-depot installs, broken saves, or missing achievement schemas.
 * **Build locking.** Static `.lua` import reads active `setManifestid` pins without executing Lua. `--lock` imports pins; `--no-lock` ignores them.
 * **Provider fallback.** Hubcap, lua.tools, and Ryuu are queried in order, only when needed. Choose the preferred provider with config, `--provider`, or `STM_METADATA_PRIORITY`.
 * **Still optional.** CloudRedirect, SLS-AH, Hubcap, lua.tools, Ryuu, and Store search are add-ons, not core hook requirements.
