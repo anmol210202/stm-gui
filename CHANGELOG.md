@@ -2,9 +2,9 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch. Command names in historical entries reflect the surface at that release.
 
-## Unreleased
+## v4.0.0
 
-The CLI command surface is now namespaced. Game operations live under `stm game`, metadata and Hubcap update operations under `stm metadata`, and installation/lifecycle operations under `stm system`. Old flat commands were removed rather than aliased. See `COMMANDS.md` for the complete mapping and policy. This is an intentional breaking change.
+**Breaking:** The CLI command surface is now namespaced. Game operations live under `stm game`, metadata and Hubcap update operations under `stm metadata`, and installation/lifecycle operations under `stm system`. Old flat commands were removed rather than aliased. See `COMMANDS.md` for the complete mapping and policy. This is an intentional breaking change.
 
 `stm metadata updates` and `stm metadata audit` now track Hubcap manifest changes. `stm metadata updates` reports changed manifests by default and records `new` entries as baselines; `--all` includes unchanged and missing apps. The TUI has an updater view on `[U]` with per-app `[Enter]` apply, `[A]` apply-all confirmation, `[f]` show-all, and `[r]` refresh. It shows changed entries by default and summarizes new baselines, unchanged, missing, and errors. Applying re-runs the handoff for changed apps without auto-installing. stm stores a per-AppID snapshot of Hubcap's `manifest_updated`, `last_modified`, and depot manifest IDs, then reports `new`, `same`, `changed`, or `missing` on later runs. Changed entries include added, removed, and changed depots. Snapshots live in `$XDG_STATE_HOME/stm/hubcap_snapshots.json`.
 
