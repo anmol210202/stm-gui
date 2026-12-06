@@ -494,14 +494,18 @@ func installAceSLSArchive(archivePath, slsDir string) error {
 
 func needsCloudRedirectExtraction(dir string) bool {
 	for _, name := range []string{"cloud_redirect.so", "cloud_redirect_cli"} {
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
-		if err != nil || info.Size() == 0 {
-			return true
-		}
-		class, err := steam.DetectElfClass(path)
-		if err != nil || class != 64 {
-			return true
+		for _, path := range []string{
+			filepath.Join(dir, name),
+			filepath.Join(dir, "x86_64", name),
+		} {
+			info, err := os.Stat(path)
+			if err != nil || info.Size() == 0 {
+				return true
+			}
+			class, err := steam.DetectElfClass(path)
+			if err != nil || class != 64 {
+				return true
+			}
 		}
 	}
 	return false
@@ -543,6 +547,17 @@ func installCloudRedirect(comp config.Component, targetArch string) error {
 	for _, path := range []string{soPath, cliPath} {
 		if err := os.Chmod(path, 0755); err != nil {
 			return err
+		}
+	}
+	if targetArch == "x86_64" {
+		archDir := filepath.Join(crDir, "x86_64")
+		if err := os.MkdirAll(archDir, 0755); err != nil {
+			return err
+		}
+		for _, name := range []string{"cloud_redirect.so", "cloud_redirect_cli"} {
+			if err := copyFile(filepath.Join(crDir, name), filepath.Join(archDir, name), 0755); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

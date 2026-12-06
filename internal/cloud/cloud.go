@@ -18,7 +18,7 @@ import (
 
 // Cloud provider listings can spend several seconds per curl retry, so the
 // one-minute ceiling made routine syncs fail on slower networks.
-const longCommandTimeout = 180 * time.Second
+const longCommandTimeout = 6 * time.Minute
 
 const (
 	defaultScanTimeout = 60 * time.Second
