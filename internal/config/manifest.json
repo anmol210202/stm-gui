@@ -17,12 +17,12 @@
       "sha256": "0523db087bdd6cdbc44584a0b02ac2ae4f82741c08449db55b084e6da3a5781b"
     },
     "cloudredirect_64": {
-      "version": "2.6.7-stm1",
+      "version": "2.6.7-stm2",
       "arch": "64",
       "upstream": "stmproject/cloudredirect (CloudRedirect 2.6.7 quota fix)",
-      "so_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/v2.6.7-stm1/x86_64/cloud_redirect.so",
-      "cli_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/v2.6.7-stm1/x86_64/cloud_redirect_cli",
-      "so_sha256": "806b4ff3197d82b48159941e823259e8514d310b9aa6a890b62e0b8fdf4ffd55",
+      "so_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/v2.6.7-stm2/x86_64/cloud_redirect.so",
+      "cli_url": "https://gitlab.com/stmproject/cloudredirect/-/raw/v2.6.7-stm2/x86_64/cloud_redirect_cli",
+      "so_sha256": "80ea89ea1c2d60899e0178c55def3a5a6057979784d2c798fb2d47828a51349c",
       "cli_sha256": "86ddce8f414d334773087857f381868bc653bfca948813b42872fef5ec3f86ac"
     }
   }
