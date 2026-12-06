@@ -88,7 +88,7 @@ If something looks off, do not guess. Start with `stm system doctor`, then read 
 | `stm metadata updates [--all]` | List changed Hubcap manifests |
 | `stm metadata manifest repair <appid> --depot <id>` | Generate one depot manifest |
 | `stm config get\|set\|unset <key> [value]` | Manage local settings such as API keys |
-| `stm cloud status\|list\|auth\|sync\|stats\|ready` | Inspect, authenticate, sync saves, toggle stats, and check hook readiness |
+| `stm cloud status\|list\|auth\|sync\|publish\|stats\|ready` | Inspect, authenticate, sync or publish saves, toggle stats, and check hook readiness |
 | `stm system status\|snapshot\|rollback\|purge` | Show state, create/restore snapshots, or uninstall |
 | `stm game achievements generate [AppID\|--all]` | Generate achievement schemas; `stm game achievements set-key <key>` configures the Steam Web API key |
 | `stm report [--copy\|--logs [count]]` | Generate a sanitized support report or print the log tail |

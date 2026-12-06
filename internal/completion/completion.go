@@ -63,7 +63,7 @@ _stm_completions() {
             return 0
             ;;
         cloud)
-            COMPREPLY=($(compgen -W "status list auth logout exclude exclude-owned prune sync stats ready help --all --account --token --dry-run --force" -- "$cur"))
+            COMPREPLY=($(compgen -W "status list auth logout exclude exclude-owned prune sync publish stats ready help --all --account --token --dry-run --force" -- "$cur"))
             return 0
             ;;
         completion)
@@ -153,7 +153,7 @@ _stm() {
                     _values 'config key' 'hubcap_key[Hubcap API key]' 'ryuu_key[Ryuu auth key]' 'steam_api_key[Steam Web API key]' 'luatools_token[lua.tools access token]' 'metadata_priority[Preferred metadata provider]' 'hubcap_budget_mode[Hubcap budget mode]'
                     ;;
                 cloud)
-                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'prune[Delete stale unmanaged remote app folders]' 'sync[Sync cloud saves]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
+                    _values 'cloud action' 'status[Provider and auth status]' 'list[List cloud save entries]' 'auth[Browser sign-in for gdrive or onedrive]' 'logout[Remove local cloud credentials]' 'exclude[Keep an owned or family-shared game on normal Steam Cloud]' 'exclude-owned[Remove all owned and family-shared AppIDs]' 'prune[Delete stale unmanaged remote app folders]' 'sync[Sync cloud saves]' 'publish[Push local saves to the remote provider]' 'stats[Toggle achievement and playtime sync]' 'ready[Print offline hook mode]' 'help[Show cloud usage]'
                     _arguments '--all[Sync all managed cloud saves]' '--account[Override CloudRedirect account ID]:account:' '--dry-run[Preview prune without deleting]' '--force[Allow unmanaged or non-managed operations]'
                     ;;
                 completion)
@@ -253,7 +253,7 @@ complete -c stm -n "__fish_use_subcommand" -a help -d "Show help"
 
 # Subcommands and flags
 complete -c stm -n "__fish_seen_subcommand_from config" -a "get set unset list show hubcap_key ryuu_key steam_api_key luatools_token metadata_priority hubcap_budget_mode"
-complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync stats ready help"
+complete -c stm -n "__fish_seen_subcommand_from cloud" -a "status list auth logout exclude exclude-owned prune sync publish stats ready help"
 complete -c stm -n "__fish_seen_subcommand_from game" -a "search add plan post verify remove list repair achievements help"
 complete -c stm -n "__fish_seen_subcommand_from metadata" -a "status contents audit explain updates manifest request request-update request-branch help"
 complete -c stm -n "__fish_seen_subcommand_from system" -a "install update doctor fix status snapshot rollback launch purge help"

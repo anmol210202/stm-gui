@@ -83,7 +83,7 @@ top-level `install`, `update`, `doctor`, `fix`, `status`, `snapshot`,
 ## `stm cloud`
 
 ```text
-stm cloud status|list|auth|logout|exclude|exclude-owned|prune|sync|stats|ready|scan
+stm cloud status|list|auth|logout|exclude|exclude-owned|prune|sync|publish|stats|ready|scan
 ```
 
 CloudRedirect save operations belong here.

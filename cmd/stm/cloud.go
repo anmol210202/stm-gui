@@ -696,6 +696,81 @@ func runCloudSyncCommand(args []string) {
 	}
 }
 
+const cloudPublishRetryDelay = 65 * time.Second
+
+func runCloudPublishCommand(args []string) {
+	accountID := ""
+	var appIDs []int
+	wantHelp := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--account":
+			if i+1 >= len(args) {
+				ui.Fail("--account requires a value")
+				os.Exit(1)
+			}
+			i++
+			accountID = strings.TrimSpace(args[i])
+			if accountID == "" {
+				ui.Fail("--account requires a non-empty value")
+				os.Exit(1)
+			}
+		case "-h", "--help", "help":
+			wantHelp = true
+		default:
+			id, err := strconv.Atoi(strings.TrimSpace(args[i]))
+			if err != nil || id <= 0 {
+				ui.Fail(fmt.Sprintf("Invalid AppID: %s", args[i]))
+				os.Exit(1)
+			}
+			appIDs = append(appIDs, id)
+		}
+	}
+	if wantHelp || len(appIDs) == 0 {
+		fmt.Println("Usage: stm cloud publish <AppID...> [--account ID]")
+		fmt.Println("  AppID            Publish local saves for the given AppID (repeatable)")
+		fmt.Println("  --account ID     Override the discovered CloudRedirect account ID")
+		return
+	}
+
+	ui.Header("Cloud Saves Publish")
+	failed := false
+	for _, appID := range appIDs {
+		var result *cloud.PublishResult
+		var err error
+		for attempt := 1; attempt <= 3; attempt++ {
+			result, err = cloud.PublishLocalApp(appID, accountID)
+			if err == nil && result != nil && result.Success && result.CNPublished && result.Drained {
+				break
+			}
+			if attempt < 3 {
+				ui.Warn(fmt.Sprintf("Publish attempt %d/3 failed for AppID %d; retrying in %s", attempt, appID, cloudPublishRetryDelay))
+				time.Sleep(cloudPublishRetryDelay)
+			}
+		}
+		if err != nil {
+			failed = true
+			ui.Fail(fmt.Sprintf("AppID %d: publish failed: %v", appID, err))
+			continue
+		}
+		if result == nil || !result.Success || !result.CNPublished || !result.Drained {
+			failed = true
+			message := "publish incomplete"
+			if result != nil && result.Message != "" {
+				message = result.Message
+			}
+			ui.Fail(fmt.Sprintf("AppID %d: %s", appID, message))
+			continue
+		}
+		ui.Pass(fmt.Sprintf("%s (%d): local saves published", result.AppName, appID))
+	}
+	ui.Footer()
+	fmt.Println()
+	if failed {
+		os.Exit(1)
+	}
+}
+
 func showCloudReady(args ...string) {
 	status := cloudready.ApplyOverride(cloudready.Check())
 	if len(args) > 0 && (args[0] == "--verbose" || args[0] == "-v") {
@@ -770,10 +845,12 @@ func runCloudCommand(args []string) {
 		showCloudReady(args[1:]...)
 	case "scan":
 		runCloudScanCommand(args[1:])
+	case "publish", "push":
+		runCloudPublishCommand(args[1:])
 	case "stats":
 		runCloudStatsCommand(args[1:])
 	case "help", "-h", "--help":
-		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|exclude-owned|prune|sync|stats|ready> [flags]")
+		fmt.Println("Usage: stm cloud <status|list|auth|logout|exclude|exclude-owned|prune|sync|publish|stats|ready> [flags]")
 		fmt.Println("  status [--wait|--no-scan]  Show provider, auth state, CLI path and app count")
 		fmt.Println("  list [--wait|--no-scan]    List discovered cloud save entries")
 		fmt.Println("  auth <provider>            Sign in to gdrive or onedrive through the browser")
@@ -782,6 +859,7 @@ func runCloudCommand(args []string) {
 		fmt.Println("  exclude-owned [--token T]  Remove all owned/family-shared AppIDs automatically")
 		fmt.Println("  prune [--dry-run]          Delete stale unmanaged remote app folders")
 		fmt.Println("  sync [AppID|--all] [--force]  Sync selected or all managed cloud saves")
+		fmt.Println("  publish <AppID...>          Push local saves to the remote provider")
 		fmt.Println("  stats <on|off>             Toggle optional achievement/playtime cloud sync")
 		fmt.Println("  ready [-v|--verbose]       Print offline hook mode with a reason")
 		fmt.Println("  --timeout <duration>       Bound the remote scan (default 60s)")

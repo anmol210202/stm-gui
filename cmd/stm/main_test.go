@@ -690,3 +690,10 @@ func TestWarnLargeBaseDepots(t *testing.T) {
 		t.Fatalf("native base depot should take precedence over Proton variant: %s", out)
 	}
 }
+
+func TestCloudPublishUsage(t *testing.T) {
+	out := captureOutput(func() { runCloudPublishCommand([]string{"help"}) })
+	if !strings.Contains(out, "Usage: stm cloud publish") {
+		t.Fatalf("missing publish usage: %s", out)
+	}
+}

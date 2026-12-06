@@ -523,7 +523,7 @@ Browser and code logins store access token, refresh token, and expiry, and refre
 | `stm metadata status\|contents\|audit\|explain ...` | Provider quotas, Hubcap coverage, and Ryuu requests |
 | `stm metadata updates [--all]` | List new or changed Hubcap manifests for managed apps |
 | `stm metadata manifest repair <appid> --depot <id> [--manifest <gid>]` | Generate one depot manifest through Hubcap |
-| `stm cloud status\|list\|auth\|logout\|exclude\|exclude-owned\|prune\|sync\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion and pruning, save sync, optional stats toggle, offline hook mode |
+| `stm cloud status\|list\|auth\|logout\|exclude\|exclude-owned\|prune\|sync\|publish\|stats\|ready` | Browser sign-in/out, CloudRedirect exclusion and pruning, save sync/publish, optional stats toggle, offline hook mode |
 | `stm system doctor [--status\|--fix]` | System check and system repair |
 | `stm game repair <appid>` | Repair one app |
 | `stm system install [--64]` | Deploy AceSLS/SLSsteam, CloudRedirect, and managed launchers |
