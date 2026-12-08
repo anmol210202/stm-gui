@@ -62,9 +62,11 @@ const (
 const fixedPanelHeight = 24
 
 const (
-	listAppIDWidth   = 10
-	listNameWidth    = 32
-	listNameMaxRunes = 30
+	listAppIDWidth     = 10
+	listNameWidth      = 32
+	listNameMaxRunes   = 30
+	searchNameWidth    = 42
+	searchNameMaxRunes = 40
 )
 
 type model struct {
@@ -561,10 +563,14 @@ func (m model) listSeparatorWidth() int {
 }
 
 func listTableHeader(withStatus bool, width int) string {
+	return listTableHeaderSized(withStatus, listNameWidth, width)
+}
+
+func listTableHeaderSized(withStatus bool, nameWidth, width int) string {
 	if width <= 0 {
 		width = 65
 	}
-	header := fmt.Sprintf("  %-*s %-*s", listAppIDWidth, "AppID", listNameWidth, "Name")
+	header := fmt.Sprintf("  %-*s %-*s", listAppIDWidth, "AppID", nameWidth, "Name")
 	if withStatus {
 		header += " Status"
 	}
@@ -2792,7 +2798,7 @@ func (m model) searchListContent() string {
 		return b.String()
 	}
 
-	b.WriteString(listTableHeader(false, m.listSeparatorWidth()))
+	b.WriteString(listTableHeaderSized(false, searchNameWidth, m.listSeparatorWidth()))
 
 	selIdx, scrollOffset := m.searchSelectionWindow()
 	end := scrollOffset + maxVisible
@@ -2817,8 +2823,8 @@ func (m model) searchListContent() string {
 		if item.Type == "sub" {
 			label += " [bundle]"
 		}
-		name := truncateRunes(label, listNameMaxRunes)
-		row := fmt.Sprintf("%s%-*d %-*s", prefix, listAppIDWidth, item.AppID, listNameWidth, name)
+		name := truncateRunes(label, searchNameMaxRunes)
+		row := fmt.Sprintf("%s%-*d %-*s", prefix, listAppIDWidth, item.AppID, searchNameWidth, name)
 		b.WriteString(style.Render(row) + "\n")
 	}
 
