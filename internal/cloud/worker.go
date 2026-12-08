@@ -7,12 +7,16 @@ import (
 
 const backgroundPublishInterval = 5 * time.Second
 
-var backgroundPublishTimeout = 45 * time.Second
+// Cloud quota windows are 60 seconds, and CloudRedirect may wait up to two
+// windows before retrying. The worker runs off Steam's launch path, so allow
+// enough time for the provider to clear a quota stall.
+var backgroundPublishTimeout = 6 * time.Minute
 
 type PublishWorkerReport func(*PublishResult, error)
 
 // RunPublishWorker drains queued saves in the background. Provider calls never
-// run on Steam's launch path and each attempt has a short bounded deadline.
+// run on Steam's launch path, but each attempt has a bounded deadline that
+// covers a provider quota window.
 func RunPublishWorker(stopCh <-chan struct{}, enabled func() bool, report PublishWorkerReport) {
 	publish := func() bool {
 		if enabled != nil && !enabled() {
