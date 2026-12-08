@@ -1,4 +1,6 @@
 # Binaries & build outputs
+/stm
+/stm-gui
 bin/
 dist/
 *.exe

@@ -187,12 +187,26 @@ Name=Friends
 Exec=%s steam://open/friends
 `
 
+const GUIDesktopEntry = `[Desktop Entry]
+Name=Steam Tool Manager
+Comment=Manage AceSLS SLSsteam games, depots, metadata, and CloudRedirect saves (stm managed)
+Exec=env -u LD_PRELOAD -u LD_AUDIT %s
+Icon=steam
+Terminal=false
+Type=Application
+Categories=Utility;Game;
+`
+
 func GetLocalBinDir() string {
 	return filepath.Join(paths.Home(), ".local/bin")
 }
 
 func GetWrapperPath() string {
 	return filepath.Join(GetLocalBinDir(), "steam")
+}
+
+func GetGUIPath() string {
+	return filepath.Join(GetLocalBinDir(), "stm-gui")
 }
 
 // EnsureShellPathProfiles ensures ~/.local/bin is present in shell startup profiles (~/.bashrc, ~/.profile, ~/.zshrc)
@@ -382,8 +396,36 @@ func DeployDesktopEntry(wrapperPath string) error {
 		_ = os.WriteFile(autostartFile, []byte(autostartContent), 0644)
 	}
 
+	guiPath := GetGUIPath()
+	if fi, err := os.Stat(guiPath); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+		_ = deployGUIDesktopEntry(desktopDir, guiPath)
+	}
+
 	_ = exec.Command("update-desktop-database", desktopDir).Run()
 	return nil
+}
+
+// DeployGUIDesktopEntry installs ~/.local/share/applications/stm-gui.desktop
+// pointing at guiPath with LD_PRELOAD/LD_AUDIT stripped.
+func DeployGUIDesktopEntry(guiPath string) error {
+	desktopDir := filepath.Join(paths.DataHome(), "applications")
+	if err := os.MkdirAll(desktopDir, 0755); err != nil {
+		return err
+	}
+	if err := deployGUIDesktopEntry(desktopDir, guiPath); err != nil {
+		return err
+	}
+	_ = exec.Command("update-desktop-database", desktopDir).Run()
+	return nil
+}
+
+func deployGUIDesktopEntry(desktopDir, guiPath string) error {
+	execTarget := guiPath
+	if strings.ContainsAny(execTarget, " \t") {
+		execTarget = `"` + execTarget + `"`
+	}
+	content := fmt.Sprintf(GUIDesktopEntry, execTarget)
+	return os.WriteFile(filepath.Join(desktopDir, "stm-gui.desktop"), []byte(content), 0644)
 }
 
 func IsLocalBinInPath() bool {

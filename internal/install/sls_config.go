@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"stm/internal/filelock"
 )
 
 type yamlElementType int
@@ -568,13 +570,15 @@ func (m *SLSConfigManager) Serialize() string {
 
 // SaveWithBackup saves the YAML to disk, creating an automatic .stm.bak copy first if file exists.
 func (m *SLSConfigManager) SaveWithBackup(filePath string) error {
-	if data, err := os.ReadFile(filePath); err == nil && len(data) > 0 {
-		bakPath := filePath + ".stm.bak"
-		_ = writeFileAtomic(bakPath, data, 0644)
-	}
+	return filelock.WithLock(filePath, func() error {
+		if data, err := os.ReadFile(filePath); err == nil && len(data) > 0 {
+			bakPath := filePath + ".stm.bak"
+			_ = writeFileAtomic(bakPath, data, 0644)
+		}
 
-	content := m.Serialize()
-	return writeFileAtomic(filePath, []byte(content), 0644)
+		content := m.Serialize()
+		return writeFileAtomic(filePath, []byte(content), 0644)
+	})
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"stm/internal/progress"
 )
 
 // Catppuccin Mocha / Tokyo Night inspired ANSI color palette
@@ -106,4 +108,22 @@ func Info(msg string) {
 
 func Step(num, total int, msg string) {
 	fmt.Printf("  %s[%d/%d]%s %s%s%s\n", Mauve, num, total, Reset, Bold, msg, Reset)
+}
+
+// NewProgressSink adapts progress events to terminal UI output.
+func NewProgressSink() progress.Sink {
+	return progress.SinkFunc(func(event progress.Event) {
+		switch event.Level {
+		case progress.LevelPass:
+			Pass(event.Message)
+		case progress.LevelWarn:
+			Warn(event.Message)
+		case progress.LevelFail:
+			Fail(event.Message)
+		case progress.LevelStep:
+			Step(event.Step, event.Total, event.Message)
+		default:
+			Info(event.Message)
+		}
+	})
 }

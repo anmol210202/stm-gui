@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 
+	"stm/internal/filelock"
 	"stm/internal/paths"
 )
 
@@ -72,6 +73,12 @@ func LoadKeyStore(customPath ...string) (*KeyStore, error) {
 
 // Save persists the keystore to disk.
 func (ks *KeyStore) Save() error {
+	return filelock.WithLock(ks.filePath, func() error {
+		return ks.saveUnlocked()
+	})
+}
+
+func (ks *KeyStore) saveUnlocked() error {
 	ks.mu.Lock()
 	defer ks.mu.Unlock()
 
@@ -111,6 +118,24 @@ func (ks *KeyStore) Save() error {
 		return fmt.Errorf("failed replacing keystore: %w", err)
 	}
 	return nil
+}
+
+// UpdateKeyStore loads, mutates, and persists the keystore under an exclusive file lock.
+func UpdateKeyStore(customPath string, mutate func(*KeyStore) bool) error {
+	p := DefaultKeyStorePath()
+	if customPath != "" {
+		p = customPath
+	}
+	return filelock.WithLock(p, func() error {
+		ks, err := LoadKeyStore(p)
+		if err != nil {
+			return err
+		}
+		if mutate == nil || !mutate(ks) {
+			return nil
+		}
+		return ks.saveUnlocked()
+	})
 }
 
 // SetDepotKey stores a decryption key for a depot ID.
@@ -208,20 +233,20 @@ func ResolveAppName(appID int) string {
 			matches := acfNameRegex.FindStringSubmatch(string(data))
 			if len(matches) > 1 && matches[1] != "" {
 				name := matches[1]
-				if ks, err := LoadKeyStore(); err == nil {
+				_ = UpdateKeyStore("", func(ks *KeyStore) bool {
 					ks.SetAppName(appID, name)
-					_ = ks.Save()
-				}
+					return true
+				})
 				return name
 			}
 		}
 	}
 
 	if name := ResolveAppNameFromAppInfo(appID); name != "" {
-		if ks, err := LoadKeyStore(); err == nil {
+		_ = UpdateKeyStore("", func(ks *KeyStore) bool {
 			ks.SetAppName(appID, name)
-			_ = ks.Save()
-		}
+			return true
+		})
 		return name
 	}
 

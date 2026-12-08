@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"stm/internal/progress"
 	"stm/internal/wrapper"
 )
 
@@ -179,6 +180,8 @@ func TestDoPurgeUsesXDGPathsAndPreservesUnrelatedConfig(t *testing.T) {
 
 	managedEntry := filepath.Join(xdgData, "applications/steam.desktop")
 	writeTestFile(t, managedEntry, "[Desktop Entry]\nExec=/home/test/.local/bin/steam %U\n# stm managed\n")
+	managedGUIEntry := filepath.Join(xdgData, "applications/stm-gui.desktop")
+	writeTestFile(t, managedGUIEntry, "[Desktop Entry]\nExec=env -u LD_PRELOAD -u LD_AUDIT /home/test/.local/bin/stm-gui\nComment=stm managed\n")
 
 	target := filepath.Join(home, "Desktop/keep.txt")
 	writeTestFile(t, target, "do not touch")
@@ -203,6 +206,9 @@ func TestDoPurgeUsesXDGPathsAndPreservesUnrelatedConfig(t *testing.T) {
 	}
 	if _, err := os.Lstat(managedEntry); !os.IsNotExist(err) {
 		t.Error("managed desktop entry was not removed")
+	}
+	if _, err := os.Lstat(managedGUIEntry); !os.IsNotExist(err) {
+		t.Error("managed GUI desktop entry was not removed")
 	}
 
 	cfgData, err := os.ReadFile(steamCfg)
@@ -264,4 +270,24 @@ func TestResolvePurgePathsIgnoresRelativeXDG(t *testing.T) {
 
 func configStateDir(home string) string {
 	return filepath.Join(home, ".local/share/stm")
+}
+
+func TestDoPurgeWithProgressEmitsEventsWithoutStdout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local/share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local/state"))
+	disablePurgeProcesses(t)
+
+	var events []progress.Event
+	err := DoPurgeWithProgress(progress.SinkFunc(func(ev progress.Event) {
+		events = append(events, ev)
+	}))
+	if err != nil {
+		t.Fatalf("DoPurgeWithProgress failed: %v", err)
+	}
+	if len(events) == 0 {
+		t.Fatal("expected progress events from DoPurgeWithProgress")
+	}
 }

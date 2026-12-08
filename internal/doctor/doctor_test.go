@@ -338,3 +338,33 @@ func TestDoctorUnhookedSteamDetection(t *testing.T) {
 		t.Error("expected doctor to flag unhooked running Steam")
 	}
 }
+
+func TestDiagnoseMatchesRunDoctorCounts(t *testing.T) {
+	setupHealthyAceSLSEnv(t)
+	withSteamNotRunning(t)
+
+	rep := Diagnose()
+	if !rep.Healthy || rep.IssueCount != 0 {
+		t.Fatalf("expected healthy report in configured env, got issue_count=%d healthy=%t", rep.IssueCount, rep.Healthy)
+	}
+	if len(rep.Checks) == 0 {
+		t.Fatal("expected structured checks in Diagnose report")
+	}
+
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("STEAM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	slsapi.SetCustomPipePath(filepath.Join(tempHome, "missing-pipe"))
+	t.Cleanup(func() { slsapi.SetCustomPipePath("") })
+
+	badRep := Diagnose()
+	_, cliIssues := captureDoctorOutput(t, RunDoctor)
+	if badRep.Healthy || badRep.IssueCount == 0 {
+		t.Fatalf("expected non-healthy report in empty env, got %+v", badRep)
+	}
+	if badRep.IssueCount != cliIssues {
+		t.Fatalf("Diagnose issue count (%d) != RunDoctor issue count (%d)", badRep.IssueCount, cliIssues)
+	}
+}

@@ -47,3 +47,16 @@ func TestXDGHomesIgnoreRelativeValues(t *testing.T) {
 		t.Errorf("CacheHome() = %q, want %q", got, want)
 	}
 }
+
+func TestSanitizedChildEnvStripsPreloadAndAudit(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"LD_PRELOAD=/tmp/cloud_redirect.so",
+		"LD_AUDIT=/tmp/SLSsteam.so",
+		"HOME=/home/test",
+	}
+	got := SanitizedChildEnv(in)
+	if len(got) != 2 || got[0] != "PATH=/usr/bin" || got[1] != "HOME=/home/test" {
+		t.Fatalf("unexpected sanitized env: %v", got)
+	}
+}

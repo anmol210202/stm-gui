@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"stm/internal/filelock"
 	"stm/internal/paths"
 )
 
@@ -99,12 +100,9 @@ func GetSteamAPIKey() string {
 // SetSteamAPIKey persists the Steam Web API key to state.json.
 func SetSteamAPIKey(apiKey string) error {
 	apiKey = strings.TrimSpace(apiKey)
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.SteamAPIKey = apiKey
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.SteamAPIKey = apiKey
+	})
 }
 
 // GetHubcapKey resolves the Hubcap API key from environment or state.json.
@@ -134,12 +132,9 @@ func RedactSecrets(value string) string {
 // SetHubcapKey persists the Hubcap API key to state.json.
 func SetHubcapKey(apiKey string) error {
 	apiKey = strings.TrimSpace(apiKey)
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.HubcapAPIKey = apiKey
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.HubcapAPIKey = apiKey
+	})
 }
 
 // GetRyuuKey resolves the Ryuu auth key from environment or state.json.
@@ -160,12 +155,9 @@ func GetRyuuKey() string {
 // SetRyuuKey persists the Ryuu auth key to state.json.
 func SetRyuuKey(authKey string) error {
 	authKey = strings.TrimSpace(authKey)
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.RyuuAuthKey = authKey
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.RyuuAuthKey = authKey
+	})
 }
 
 // GetLuaToolsSession returns the stored lua.tools access token and refresh session.
@@ -181,14 +173,11 @@ func GetLuaToolsSession() (string, string, int64) {
 
 // SetLuaToolsSession persists a refreshed lua.tools session to state.json.
 func SetLuaToolsSession(token, refresh string, expiresAt int64) error {
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.LuaToolsToken = strings.TrimSpace(token)
-	state.LuaToolsRefreshToken = strings.TrimSpace(refresh)
-	state.LuaToolsExpiresAt = expiresAt
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.LuaToolsToken = strings.TrimSpace(token)
+		state.LuaToolsRefreshToken = strings.TrimSpace(refresh)
+		state.LuaToolsExpiresAt = expiresAt
+	})
 }
 
 const (
@@ -240,12 +229,9 @@ func SetHubcapBudgetMode(value string) error {
 	if strings.TrimSpace(value) == "" {
 		mode = ""
 	}
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.HubcapBudgetMode = mode
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.HubcapBudgetMode = mode
+	})
 }
 
 // NormalizeMetadataPriority maps accepted provider names to the canonical value.
@@ -329,24 +315,18 @@ func SetMetadataPriority(value string) error {
 			return fmt.Errorf("invalid metadata priority %q (use hubcap, luatools, or ryuu)", value)
 		}
 	}
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.MetadataPriority = normalized
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.MetadataPriority = normalized
+	})
 }
 
 // RecordMetadataResolution persists the last used priority and fallback reason
 // so doctor, plan, and the TUI can report it in later runs.
 func RecordMetadataResolution(priority, fallback string) {
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.LastMetadataPriority = NormalizeMetadataPriority(priority)
-	state.LastMetadataFallback = strings.TrimSpace(fallback)
-	_ = SaveState(state)
+	_ = UpdateState(func(state *State) {
+		state.LastMetadataPriority = NormalizeMetadataPriority(priority)
+		state.LastMetadataFallback = strings.TrimSpace(fallback)
+	})
 }
 
 // FamilyOwnedAppIDs returns the cached AppIDs owned by the account or its Steam
@@ -362,12 +342,9 @@ func FamilyOwnedAppIDs() map[int]string {
 // SetFamilyOwnedAppIDs persists the ownership cache used to keep owned and
 // family-shared games out of SLSsteam's AdditionalApps list.
 func SetFamilyOwnedAppIDs(apps map[int]string) error {
-	state, err := LoadState()
-	if err != nil {
-		state = &State{}
-	}
-	state.FamilyOwnedApps = apps
-	return SaveState(state)
+	return UpdateState(func(state *State) {
+		state.FamilyOwnedApps = apps
+	})
 }
 
 func LoadEmbeddedManifest() (*Manifest, error) {
@@ -564,12 +541,58 @@ func LoadState() (*State, error) {
 	return &s, nil
 }
 
+// UpdateState atomically reads, mutates, and persists state.json under an exclusive lock.
+func UpdateState(mutate func(*State)) error {
+	statePath := GetStateFilePath()
+	return filelock.WithLock(statePath, func() error {
+		state, err := LoadState()
+		if err != nil || state == nil {
+			state = &State{ActiveArch: "unmanaged"}
+		}
+		if mutate != nil {
+			mutate(state)
+		}
+		return saveStateUnlocked(statePath, state)
+	})
+}
+
 func SaveState(s *State) error {
-	dir := GetSTMDir()
-	_ = os.MkdirAll(dir, 0755)
+	statePath := GetStateFilePath()
+	return filelock.WithLock(statePath, func() error {
+		return saveStateUnlocked(statePath, s)
+	})
+}
+
+func saveStateUnlocked(statePath string, s *State) error {
+	dir := filepath.Dir(statePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(GetStateFilePath(), data, 0644)
+	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, statePath)
 }

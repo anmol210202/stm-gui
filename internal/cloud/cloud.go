@@ -113,7 +113,13 @@ func runCLI(timeout time.Duration, cli string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	out, err := execCommand(ctx, cli, args...).CombinedOutput()
+	cmd := execCommand(ctx, cli, args...)
+	baseEnv := cmd.Env
+	if baseEnv == nil {
+		baseEnv = os.Environ()
+	}
+	cmd.Env = paths.SanitizedChildEnv(baseEnv)
+	out, err := cmd.CombinedOutput()
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return out, fmt.Errorf("timed out after %s: %w", timeout, err)
 	}

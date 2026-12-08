@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"stm/internal/config"
+	"stm/internal/filelock"
 )
 
 type DownloadState struct {
@@ -83,6 +84,12 @@ func Load() (*Store, error) {
 }
 
 func (s *Store) Save() error {
+	return filelock.WithLock(FilePath(), func() error {
+		return s.saveUnlocked()
+	})
+}
+
+func (s *Store) saveUnlocked() error {
 	if s.Apps == nil {
 		s.Apps = make(map[string]Record)
 	}
@@ -145,12 +152,14 @@ func (s *Store) Delete(appID int) {
 }
 
 func Upsert(record Record) error {
-	store, err := Load()
-	if err != nil {
-		return err
-	}
-	store.Upsert(record)
-	return store.Save()
+	return filelock.WithLock(FilePath(), func() error {
+		store, err := Load()
+		if err != nil {
+			return err
+		}
+		store.Upsert(record)
+		return store.saveUnlocked()
+	})
 }
 
 func Get(appID int) (Record, bool, error) {
@@ -207,6 +216,12 @@ func (s *UnlockedStore) normalize() {
 }
 
 func (s *UnlockedStore) Save() error {
+	return filelock.WithLock(UnlockedFilePath(), func() error {
+		return s.saveUnlocked()
+	})
+}
+
+func (s *UnlockedStore) saveUnlocked() error {
 	s.normalize()
 	if s.UpdatedAt == "" {
 		s.UpdatedAt = time.Now().Format(time.RFC3339)
@@ -255,31 +270,35 @@ func UnlockedApps() ([]int, error) {
 }
 
 func MarkUnlocked(appIDs ...int) error {
-	store, err := LoadUnlocked()
-	if err != nil {
-		return err
-	}
-	store.AppIDs = append(store.AppIDs, appIDs...)
-	store.UpdatedAt = time.Now().Format(time.RFC3339)
-	return store.Save()
+	return filelock.WithLock(UnlockedFilePath(), func() error {
+		store, err := LoadUnlocked()
+		if err != nil {
+			return err
+		}
+		store.AppIDs = append(store.AppIDs, appIDs...)
+		store.UpdatedAt = time.Now().Format(time.RFC3339)
+		return store.saveUnlocked()
+	})
 }
 
 func ForgetUnlocked(appIDs ...int) error {
-	store, err := LoadUnlocked()
-	if err != nil {
-		return err
-	}
-	forget := make(map[int]bool, len(appIDs))
-	for _, appID := range appIDs {
-		forget[appID] = true
-	}
-	kept := make([]int, 0, len(store.AppIDs))
-	for _, appID := range store.AppIDs {
-		if !forget[appID] {
-			kept = append(kept, appID)
+	return filelock.WithLock(UnlockedFilePath(), func() error {
+		store, err := LoadUnlocked()
+		if err != nil {
+			return err
 		}
-	}
-	store.AppIDs = kept
-	store.UpdatedAt = time.Now().Format(time.RFC3339)
-	return store.Save()
+		forget := make(map[int]bool, len(appIDs))
+		for _, appID := range appIDs {
+			forget[appID] = true
+		}
+		kept := make([]int, 0, len(store.AppIDs))
+		for _, appID := range store.AppIDs {
+			if !forget[appID] {
+				kept = append(kept, appID)
+			}
+		}
+		store.AppIDs = kept
+		store.UpdatedAt = time.Now().Format(time.RFC3339)
+		return store.saveUnlocked()
+	})
 }

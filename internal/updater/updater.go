@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"stm/internal/config"
+	"stm/internal/progress"
 	"stm/internal/ui"
 )
 
@@ -392,7 +393,7 @@ func checkForUpdate(ctx context.Context, currentVersion string, manifest *config
 	return false, "", nil
 }
 
-func fetchManifestWithContext(ctx context.Context) *config.Manifest {
+func fetchManifestWithContext(ctx context.Context, sink progress.Sink) *config.Manifest {
 	type result struct {
 		manifest *config.Manifest
 	}
@@ -405,9 +406,34 @@ func fetchManifestWithContext(ctx context.Context) *config.Manifest {
 	case r := <-results:
 		return r.manifest
 	case <-ctx.Done():
-		ui.Warn(fmt.Sprintf("Manifest fetch did not finish: %v", ctx.Err()))
+		progress.Warn(sink, fmt.Sprintf("Manifest fetch did not finish: %v", ctx.Err()))
 		return nil
 	}
+}
+
+// UpdateCheckResult describes the outcome of a version check against remote manifest/release metadata.
+type UpdateCheckResult struct {
+	CurrentVersion  string           `json:"current_version"`
+	LatestVersion   string           `json:"latest_version,omitempty"`
+	UpdateAvailable bool             `json:"update_available"`
+	Manifest        *config.Manifest `json:"manifest,omitempty"`
+}
+
+// CheckUpdate checks whether a newer version of stm is available without writing to stdout.
+func CheckUpdate(ctx context.Context, currentVersion string) (UpdateCheckResult, error) {
+	manifestCtx, cancelManifest := context.WithTimeout(ctx, manifestFetchTimeout)
+	manifest := fetchManifestWithContext(manifestCtx, progress.NopSink)
+	cancelManifest()
+
+	checkCtx, cancelCheck := context.WithTimeout(ctx, releaseCheckTimeout)
+	defer cancelCheck()
+	hasUpdate, newVer, err := checkForUpdate(checkCtx, currentVersion, manifest)
+	return UpdateCheckResult{
+		CurrentVersion:  currentVersion,
+		LatestVersion:   newVer,
+		UpdateAvailable: hasUpdate,
+		Manifest:        manifest,
+	}, err
 }
 
 // CheckForUpdateDetailed determines whether a newer version of stm is available and returns check errors.
@@ -663,6 +689,11 @@ func resolveCurrentExecutable() (string, error) {
 
 // AutoUpdateIfAvailable checks for updates and re-execs the new binary if an update occurs.
 func AutoUpdateIfAvailable(currentVersion string, manifest *config.Manifest) (bool, error) {
+	return AutoUpdateWithProgress(currentVersion, manifest, ui.NewProgressSink())
+}
+
+// AutoUpdateWithProgress checks for updates, reports progress to sink, and re-execs on upgrade.
+func AutoUpdateWithProgress(currentVersion string, manifest *config.Manifest, sink progress.Sink) (bool, error) {
 	if os.Getenv("STM_NO_SELF_UPDATE") == "1" || os.Getenv("STM_ALREADY_UPDATED") == "1" {
 		return false, nil
 	}
@@ -672,36 +703,36 @@ func AutoUpdateIfAvailable(currentVersion string, manifest *config.Manifest) (bo
 
 	hasUpdate, newVer, err := checkForUpdate(ctx, currentVersion, manifest)
 	if err != nil {
-		ui.Warn(fmt.Sprintf("Update check failed: %v", err))
+		progress.Warn(sink, fmt.Sprintf("Update check failed: %v", err))
 		return false, err
 	}
 	if !hasUpdate {
 		return false, nil
 	}
 
-	ui.Info(fmt.Sprintf("New stm release detected (%s → %s). Auto-upgrading...", displayVersion(currentVersion), displayVersion(newVer)))
+	progress.Info(sink, fmt.Sprintf("New stm release detected (%s → %s). Auto-upgrading...", displayVersion(currentVersion), displayVersion(newVer)))
 
 	downloadURL, err := updateURLForArch(runtime.GOARCH)
 	if err != nil {
-		ui.Warn(fmt.Sprintf("Auto-update skipped: %v", err))
+		progress.Warn(sink, fmt.Sprintf("Auto-update skipped: %v", err))
 		return false, err
 	}
 	exePath, err := resolveCurrentExecutable()
 	if err != nil {
-		ui.Warn(fmt.Sprintf("Auto-update skipped: %v", err))
+		progress.Warn(sink, fmt.Sprintf("Auto-update skipped: %v", err))
 		return false, err
 	}
 
 	if err := downloadAndApplyUpdate(downloadURL, exePath); err != nil {
-		ui.Warn(fmt.Sprintf("Auto-update skipped: %v. Continuing with current version.", err))
+		progress.Warn(sink, fmt.Sprintf("Auto-update skipped: %v. Continuing with current version.", err))
 		return false, err
 	}
 
-	ui.Pass(fmt.Sprintf("Updated stm binary to %s!", displayVersion(newVer)))
+	progress.Pass(sink, fmt.Sprintf("Updated stm binary to %s!", displayVersion(newVer)))
 
 	env := withEnvValue(os.Environ(), "STM_ALREADY_UPDATED", "1")
 	if err := execBinary(exePath, os.Args, env); err != nil {
-		ui.Warn(fmt.Sprintf("Update installed, but re-exec failed: %v", err))
+		progress.Warn(sink, fmt.Sprintf("Update installed, but re-exec failed: %v", err))
 		return true, err
 	}
 
@@ -711,47 +742,51 @@ func AutoUpdateIfAvailable(currentVersion string, manifest *config.Manifest) (bo
 // RunUpdateCommand manually checks for and applies stm updates.
 func RunUpdateCommand(currentVersion string) error {
 	ui.Header("Steam Tool Manager Updater")
+	return RunUpdateWithProgress(currentVersion, ui.NewProgressSink())
+}
 
+// RunUpdateWithProgress checks for and applies stm updates while reporting events to sink.
+func RunUpdateWithProgress(currentVersion string, sink progress.Sink) error {
 	if os.Getenv("STM_NO_SELF_UPDATE") == "1" {
-		ui.Info("Self-update disabled by STM_NO_SELF_UPDATE=1")
+		progress.Info(sink, "Self-update disabled by STM_NO_SELF_UPDATE=1")
 		return nil
 	}
 
 	manifestCtx, cancelManifest := context.WithTimeout(context.Background(), manifestFetchTimeout)
-	manifest := fetchManifestWithContext(manifestCtx)
+	manifest := fetchManifestWithContext(manifestCtx, sink)
 	cancelManifest()
 
 	checkCtx, cancelCheck := context.WithTimeout(context.Background(), releaseCheckTimeout)
 	defer cancelCheck()
 	hasUpdate, newVer, err := checkForUpdate(checkCtx, currentVersion, manifest)
 	if err != nil {
-		ui.Fail(fmt.Sprintf("Update check failed: %v", err))
+		progress.Fail(sink, fmt.Sprintf("Update check failed: %v", err))
 		return err
 	}
 	if !hasUpdate {
-		ui.Pass(fmt.Sprintf("stm is already up to date (%s)", displayVersion(currentVersion)))
+		progress.Pass(sink, fmt.Sprintf("stm is already up to date (%s)", displayVersion(currentVersion)))
 		return nil
 	}
 
-	ui.Info(fmt.Sprintf("New version available: %s (installed: %s)", displayVersion(newVer), displayVersion(currentVersion)))
-	ui.Step(1, 1, fmt.Sprintf("Downloading %s...", displayVersion(newVer)))
+	progress.Info(sink, fmt.Sprintf("New version available: %s (installed: %s)", displayVersion(newVer), displayVersion(currentVersion)))
+	progress.Step(sink, 1, 1, fmt.Sprintf("Downloading %s...", displayVersion(newVer)))
 
 	downloadURL, err := updateURLForArch(runtime.GOARCH)
 	if err != nil {
-		ui.Fail(err.Error())
+		progress.Fail(sink, err.Error())
 		return err
 	}
 	exePath, err := resolveCurrentExecutable()
 	if err != nil {
-		ui.Fail(err.Error())
+		progress.Fail(sink, err.Error())
 		return err
 	}
 
 	if err := downloadAndApplyUpdate(downloadURL, exePath); err != nil {
-		ui.Fail(fmt.Sprintf("Failed to update stm: %v", err))
+		progress.Fail(sink, fmt.Sprintf("Failed to update stm: %v", err))
 		return err
 	}
 
-	ui.Pass(fmt.Sprintf("Successfully upgraded stm to %s!", displayVersion(newVer)))
+	progress.Pass(sink, fmt.Sprintf("Successfully upgraded stm to %s!", displayVersion(newVer)))
 	return nil
 }

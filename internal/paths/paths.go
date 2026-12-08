@@ -50,3 +50,17 @@ func CloudRedirectInstallDir() string {
 func CloudRedirectConfigDir() string {
 	return filepath.Join(ConfigHome(), "CloudRedirect")
 }
+
+// SanitizedChildEnv returns a copy of environ with LD_PRELOAD and LD_AUDIT
+// removed so child tools (cloud_redirect_cli, steamcmd, GUI, launch-hook)
+// do not inherit Steam hook preloads.
+func SanitizedChildEnv(environ []string) []string {
+	cleaned := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, "LD_PRELOAD=") || strings.HasPrefix(entry, "LD_AUDIT=") {
+			continue
+		}
+		cleaned = append(cleaned, entry)
+	}
+	return cleaned
+}

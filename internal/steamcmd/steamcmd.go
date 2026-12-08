@@ -240,6 +240,7 @@ func Info(appID int) ([]byte, error) {
 		"+app_info_print", fmt.Sprint(appID),
 		"+quit",
 	)
+	cmd.Env = paths.SanitizedChildEnv(os.Environ())
 	if filepath.Base(path) == "steamcmd.sh" {
 		cmd.Dir = filepath.Dir(path)
 	} else {

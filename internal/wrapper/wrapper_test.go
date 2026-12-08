@@ -364,3 +364,32 @@ func TestEnsureShellPathProfilesSkipsAbsentZshProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployGUIDesktopEntry(t *testing.T) {
+	home := t.TempDir()
+	dataHome := filepath.Join(home, "xdg-data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	guiBin := GetGUIPath()
+	if err := os.MkdirAll(filepath.Dir(guiBin), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(guiBin, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := DeployDesktopEntry(GetWrapperPath()); err != nil {
+		t.Fatalf("DeployDesktopEntry failed: %v", err)
+	}
+
+	guiDesktop := filepath.Join(dataHome, "applications/stm-gui.desktop")
+	data, err := os.ReadFile(guiDesktop)
+	if err != nil {
+		t.Fatalf("expected stm-gui.desktop at %s: %v", guiDesktop, err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "Exec=env -u LD_PRELOAD -u LD_AUDIT "+guiBin) {
+		t.Errorf("expected LD_PRELOAD/LD_AUDIT-stripped Exec line, got:\n%s", content)
+	}
+}

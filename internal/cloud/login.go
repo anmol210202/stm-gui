@@ -74,6 +74,7 @@ type LoginResult struct {
 
 // LoginDeps injects the browser, HTTP transport, listener, and clock used by LoginWithDeps.
 type LoginDeps struct {
+	Context    context.Context
 	OpenURL    func(string) error
 	OnAuthURL  func(string)
 	HTTPClient *http.Client
@@ -95,6 +96,10 @@ func LoginWithDeps(provider string, deps LoginDeps) (*LoginResult, error) {
 	}
 	p := oauthProviders[name]
 
+	ctx := deps.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if deps.Timeout <= 0 {
 		deps.Timeout = defaultLoginTimeout
 	}
@@ -151,7 +156,7 @@ func LoginWithDeps(provider string, deps LoginDeps) (*LoginResult, error) {
 	go func() { _ = server.Serve(listener) }()
 
 	openErr := deps.OpenURL(authURL)
-	callback, err := waitForCallback(callbacks, deps.Timeout)
+	callback, err := waitForCallback(ctx, callbacks, deps.Timeout)
 	_ = server.Close()
 	if err != nil {
 		return nil, err
@@ -160,7 +165,7 @@ func LoginWithDeps(provider string, deps LoginDeps) (*LoginResult, error) {
 		return nil, callback.err
 	}
 
-	token, err := exchangeCodeForToken(context.Background(), deps.HTTPClient, p, callback.code, redirectURI, verifier)
+	token, err := exchangeCodeForToken(ctx, deps.HTTPClient, p, callback.code, redirectURI, verifier)
 	if err != nil {
 		return nil, err
 	}
@@ -294,12 +299,14 @@ func callbackHandler(p oauthProvider, expectedState string, callbacks chan<- cal
 	}
 }
 
-func waitForCallback(callbacks <-chan callbackResult, timeout time.Duration) (callbackResult, error) {
+func waitForCallback(ctx context.Context, callbacks <-chan callbackResult, timeout time.Duration) (callbackResult, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case result := <-callbacks:
 		return result, nil
+	case <-ctx.Done():
+		return callbackResult{}, ctx.Err()
 	case <-timer.C:
 		return callbackResult{}, fmt.Errorf("timed out after %s waiting for browser authorization", timeout)
 	}

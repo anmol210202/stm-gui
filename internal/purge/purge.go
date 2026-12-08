@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"stm/internal/paths"
+	"stm/internal/progress"
 	"stm/internal/slsapi"
 	"stm/internal/steam"
 	"stm/internal/ui"
@@ -31,36 +32,44 @@ var purgeProcessesFn = purgeProcesses
 // restoring Steam to its stock configuration.
 func DoPurge() error {
 	ui.Header("Stock Steam Restoration (Purge)")
-
-	paths, err := resolvePurgePaths()
+	err := DoPurgeWithProgress(ui.NewProgressSink())
+	ui.Footer()
 	if err != nil {
-		ui.Fail(err.Error())
+		ui.Warn("Purge finished with errors; some artifacts may remain")
+		return err
+	}
+
+	fmt.Printf(" %s✔%s  %s%sStock Steam successfully restored!%s\n", ui.Green, ui.Reset, ui.Bold, ui.Green, ui.Reset)
+	fmt.Printf("    %sAll hooks, configs, sidecars, and environment modifications have been removed.%s\n\n", ui.Subtext, ui.Reset)
+	return nil
+}
+
+// DoPurgeWithProgress removes stm-managed artifacts while emitting progress events to sink.
+func DoPurgeWithProgress(sink progress.Sink) error {
+	p, err := resolvePurgePaths()
+	if err != nil {
+		progress.Fail(sink, err.Error())
 		return err
 	}
 
 	var errs []error
 
-	ui.Info("Terminating running Steam instances...")
+	progress.Info(sink, "Terminating running Steam instances...")
 	purgeProcessesFn()
 
-	removeLaunchers(paths, &errs)
-	removeDropins(paths, &errs)
-	removeDesktopEntries(paths, &errs)
-	removeManagedDirectories(paths, &errs)
-	cleanSteamConfigs(paths, &errs)
-	removeLeftovers(paths, &errs)
-	stripShellPathEntries(paths, &errs)
-	refreshDesktopDatabase(paths)
-	reloadSystemd()
+	removeLaunchers(p, sink, &errs)
+	removeDropins(p, sink, &errs)
+	removeDesktopEntries(p, sink, &errs)
+	removeManagedDirectories(p, sink, &errs)
+	cleanSteamConfigs(p, sink, &errs)
+	removeLeftovers(p, sink, &errs)
+	stripShellPathEntries(p, sink, &errs)
+	refreshDesktopDatabase(p, sink)
+	reloadSystemd(sink)
 
-	ui.Footer()
 	if len(errs) > 0 {
-		ui.Warn("Purge finished with errors; some artifacts may remain")
 		return errors.Join(errs...)
 	}
-
-	fmt.Printf(" %s✔%s  %s%sStock Steam successfully restored!%s\n", ui.Green, ui.Reset, ui.Bold, ui.Green, ui.Reset)
-	fmt.Printf("    %sAll hooks, configs, sidecars, and environment modifications have been removed.%s\n\n", ui.Subtext, ui.Reset)
 	return nil
 }
 
@@ -108,7 +117,7 @@ func recordError(errs *[]error, err error) {
 	}
 }
 
-func removeManagedFile(path, home string, errs *[]error) {
+func removeManagedFile(path, home string, sink progress.Sink, errs *[]error) {
 	if err := safePurgePath(path, home); err != nil {
 		recordError(errs, err)
 		return
@@ -119,13 +128,13 @@ func removeManagedFile(path, home string, errs *[]error) {
 		}
 		return
 	}
-	ui.Info(fmt.Sprintf("Removing %s", path))
+	progress.Info(sink, fmt.Sprintf("Removing %s", path))
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		recordError(errs, fmt.Errorf("remove %s: %w", path, err))
 	}
 }
 
-func removeManagedDir(path, home string, errs *[]error) {
+func removeManagedDir(path, home string, sink progress.Sink, errs *[]error) {
 	if err := safePurgePath(path, home); err != nil {
 		recordError(errs, err)
 		return
@@ -136,7 +145,7 @@ func removeManagedDir(path, home string, errs *[]error) {
 		}
 		return
 	}
-	ui.Info(fmt.Sprintf("Deleting %s", path))
+	progress.Info(sink, fmt.Sprintf("Deleting %s", path))
 	if err := os.RemoveAll(path); err != nil {
 		recordError(errs, fmt.Errorf("delete %s: %w", path, err))
 	}
@@ -155,22 +164,22 @@ func purgeProcesses() {
 	time.Sleep(time.Second)
 }
 
-func removeLaunchers(paths purgePaths, errs *[]error) {
-	ui.Info("Removing launcher wrapper and handheld aliases...")
+func removeLaunchers(paths purgePaths, sink progress.Sink, errs *[]error) {
+	progress.Info(sink, "Removing launcher wrapper and handheld aliases...")
 	for _, f := range []string{
 		wrapper.GetWrapperPath(),
 		filepath.Join(paths.binDir, "steam-jupiter"),
 		filepath.Join(paths.binDir, "bazzite-steam"),
 	} {
-		removeManagedFile(f, paths.home, errs)
+		removeManagedFile(f, paths.home, sink, errs)
 	}
 }
 
-func removeDropins(paths purgePaths, errs *[]error) {
-	removeManagedFile(filepath.Join(paths.configHome, "environment.d/60-stm.conf"), paths.home, errs)
+func removeDropins(paths purgePaths, sink progress.Sink, errs *[]error) {
+	removeManagedFile(filepath.Join(paths.configHome, "environment.d/60-stm.conf"), paths.home, sink, errs)
 
 	dropin := filepath.Join(paths.configHome, "systemd/user/steam-launcher.service.d/60-stm.conf")
-	removeManagedFile(dropin, paths.home, errs)
+	removeManagedFile(dropin, paths.home, sink, errs)
 
 	dropinDir := filepath.Dir(dropin)
 	entries, err := os.ReadDir(dropinDir)
@@ -181,9 +190,10 @@ func removeDropins(paths purgePaths, errs *[]error) {
 	}
 }
 
-func removeDesktopEntries(paths purgePaths, errs *[]error) {
+func removeDesktopEntries(paths purgePaths, sink progress.Sink, errs *[]error) {
 	for _, entry := range []string{
 		filepath.Join(paths.dataHome, "applications/steam.desktop"),
+		filepath.Join(paths.dataHome, "applications/stm-gui.desktop"),
 		filepath.Join(paths.dataHome, "applications/steam-native.desktop"),
 		filepath.Join(paths.dataHome, "applications/com.valvesoftware.Steam.desktop"),
 		filepath.Join(paths.configHome, "autostart/steam.desktop"),
@@ -196,7 +206,7 @@ func removeDesktopEntries(paths purgePaths, errs *[]error) {
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			removeManagedFile(entry, paths.home, errs)
+			removeManagedFile(entry, paths.home, sink, errs)
 			continue
 		}
 		data, err := os.ReadFile(entry)
@@ -205,12 +215,12 @@ func removeDesktopEntries(paths purgePaths, errs *[]error) {
 			continue
 		}
 		if isManagedDesktopEntry(string(data)) {
-			removeManagedFile(entry, paths.home, errs)
+			removeManagedFile(entry, paths.home, sink, errs)
 		}
 	}
 
-	restoreDesktopShortcut(paths, errs)
-	removeManagedFile(filepath.Join(paths.home, "Desktop/mimeinfo.cache"), paths.home, errs)
+	restoreDesktopShortcut(paths, sink, errs)
+	removeManagedFile(filepath.Join(paths.home, "Desktop/mimeinfo.cache"), paths.home, sink, errs)
 }
 
 func isManagedDesktopEntry(content string) bool {
@@ -219,7 +229,7 @@ func isManagedDesktopEntry(content string) bool {
 		strings.Contains(content, "SLSsteam")
 }
 
-func restoreDesktopShortcut(paths purgePaths, errs *[]error) {
+func restoreDesktopShortcut(paths purgePaths, sink progress.Sink, errs *[]error) {
 	shortcut := filepath.Join(paths.home, "Desktop/steam.desktop")
 	info, err := os.Lstat(shortcut)
 	if err != nil {
@@ -242,7 +252,7 @@ func restoreDesktopShortcut(paths purgePaths, errs *[]error) {
 		return
 	}
 
-	ui.Info("Restoring Desktop shortcut to stock Steam...")
+	progress.Info(sink, "Restoring Desktop shortcut to stock Steam...")
 	content, ok := systemDesktopEntry()
 	if !ok {
 		content = stockDesktopEntry()
@@ -276,7 +286,7 @@ func stockDesktopEntry() string {
 	return fmt.Sprintf("[Desktop Entry]\nName=Steam\nComment=Application for managing and playing games on Steam\nExec=%s %%U\nIcon=steam\nTerminal=false\nType=Application\nCategories=Network;FileTransfer;Game;\n", steamBin)
 }
 
-func removeManagedDirectories(paths purgePaths, errs *[]error) {
+func removeManagedDirectories(paths purgePaths, sink progress.Sink, errs *[]error) {
 	dirs := []string{
 		filepath.Join(paths.dataHome, "SLSsteam"),
 		slsapi.ResolveSLSConfigDir(),
@@ -295,11 +305,11 @@ func removeManagedDirectories(paths purgePaths, errs *[]error) {
 			continue
 		}
 		seen[dir] = true
-		removeManagedDir(dir, paths.home, errs)
+		removeManagedDir(dir, paths.home, sink, errs)
 	}
 }
 
-func cleanSteamConfigs(paths purgePaths, errs *[]error) {
+func cleanSteamConfigs(paths purgePaths, sink progress.Sink, errs *[]error) {
 	roots := []string{}
 	if steamDir, err := steam.FindSteamDir(); err == nil && steamDir != "" {
 		roots = append(roots, steamDir)
@@ -323,12 +333,12 @@ func cleanSteamConfigs(paths purgePaths, errs *[]error) {
 			continue
 		}
 		if cleaned {
-			ui.Info(fmt.Sprintf("Removed update blockers from %s", root))
+			progress.Info(sink, fmt.Sprintf("Removed update blockers from %s", root))
 		}
 	}
 }
 
-func removeLeftovers(paths purgePaths, errs *[]error) {
+func removeLeftovers(paths purgePaths, sink progress.Sink, errs *[]error) {
 	for _, file := range []string{
 		filepath.Join(os.TempDir(), "SLSsteam.API"),
 		filepath.Join(paths.dataHome, "bash-completion/completions/stm"),
@@ -336,11 +346,11 @@ func removeLeftovers(paths purgePaths, errs *[]error) {
 		filepath.Join(paths.home, ".zfunc/_stm"),
 		filepath.Join(paths.home, ".zsh/completions/_stm"),
 	} {
-		removeManagedFile(file, paths.home, errs)
+		removeManagedFile(file, paths.home, sink, errs)
 	}
 }
 
-func stripShellPathEntries(paths purgePaths, errs *[]error) {
+func stripShellPathEntries(paths purgePaths, sink progress.Sink, errs *[]error) {
 	managedLines := map[string]bool{
 		`export PATH="$HOME/.local/bin:$PATH"`: true,
 		`fpath=("$HOME/.zfunc" $fpath)`:        true,
@@ -397,7 +407,7 @@ func stripShellPathEntries(paths purgePaths, errs *[]error) {
 			recordError(errs, fmt.Errorf("clean %s: %w", profile, err))
 			continue
 		}
-		ui.Info(fmt.Sprintf("Removed stm PATH entry from %s", profile))
+		progress.Info(sink, fmt.Sprintf("Removed stm PATH entry from %s", profile))
 	}
 }
 
@@ -426,7 +436,7 @@ func writeAtomicFile(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmpPath, path)
 }
 
-func refreshDesktopDatabase(paths purgePaths) {
+func refreshDesktopDatabase(paths purgePaths, sink progress.Sink) {
 	appDir := filepath.Join(paths.dataHome, "applications")
 	if _, err := os.Stat(appDir); err != nil {
 		return
@@ -435,15 +445,15 @@ func refreshDesktopDatabase(paths purgePaths) {
 		return
 	}
 	if err := exec.Command("update-desktop-database", appDir).Run(); err != nil {
-		ui.Warn("Could not refresh the desktop entry database")
+		progress.Warn(sink, "Could not refresh the desktop entry database")
 	}
 }
 
-func reloadSystemd() {
+func reloadSystemd(sink progress.Sink) {
 	if !wrapper.IsSystemdRunning() {
 		return
 	}
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
-		ui.Warn("Could not reload the systemd user manager")
+		progress.Warn(sink, "Could not reload the systemd user manager")
 	}
 }

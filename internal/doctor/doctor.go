@@ -21,16 +21,72 @@ import (
 	"stm/internal/wrapper"
 )
 
-func RunDoctor() int {
-	ui.Header("System Diagnostics & Health Check")
-	issues := 0
+// Severity represents the diagnostic outcome of a single health check.
+type Severity string
+
+const (
+	SeverityPass Severity = "pass"
+	SeverityInfo Severity = "info"
+	SeverityWarn Severity = "warn"
+	SeverityFail Severity = "fail"
+)
+
+// Action describes a remediation step or hint for a diagnostic check.
+type Action struct {
+	Label   string `json:"label,omitempty"`
+	Command string `json:"command,omitempty"`
+	Text    string `json:"text,omitempty"`
+}
+
+// Check captures one structured diagnostic item from Diagnose.
+type Check struct {
+	ID           string   `json:"id"`
+	Category     string   `json:"category"`
+	Title        string   `json:"title,omitempty"`
+	Detail       string   `json:"detail"`
+	Severity     Severity `json:"severity"`
+	CountedIssue bool     `json:"counted_issue"`
+	Actions      []Action `json:"actions,omitempty"`
+
+	highlightDetail bool
+}
+
+// Report contains all diagnostic checks and the total counted issue tally.
+type Report struct {
+	Checks     []Check `json:"checks"`
+	IssueCount int     `json:"issue_count"`
+	Healthy    bool    `json:"healthy"`
+}
+
+func (r *Report) add(check Check) {
+	if check.CountedIssue {
+		r.IssueCount++
+	}
+	r.Checks = append(r.Checks, check)
+}
+
+// Diagnose runs all read-only environment health checks and returns structured results.
+func Diagnose() Report {
+	var rep Report
 
 	sdir, err := steam.FindSteamDir()
 	if err == nil && sdir != "" {
-		ui.Pass(fmt.Sprintf("%sSteam Root Directory:%s %s%s%s", ui.Bold, ui.Reset, ui.Sky, sdir, ui.Reset))
+		rep.add(Check{
+			ID:              "steam.dir",
+			Category:        "steam",
+			Title:           "Steam Root Directory",
+			Detail:          sdir,
+			Severity:        SeverityPass,
+			highlightDetail: true,
+		})
 	} else {
-		ui.Fail("Steam root directory could not be located!")
-		issues++
+		rep.add(Check{
+			ID:           "steam.dir",
+			Category:     "steam",
+			Detail:       "Steam root directory could not be located!",
+			Severity:     SeverityFail,
+			CountedIssue: true,
+		})
 	}
 
 	if sdir != "" {
@@ -38,62 +94,142 @@ func RunDoctor() int {
 		testFile := filepath.Join(pkgDir, ".stm_test_write")
 		if err := os.WriteFile(testFile, []byte(""), 0644); err == nil {
 			_ = os.Remove(testFile)
-			ui.Pass(fmt.Sprintf("%sPackage Directory:%s Writable (updates permitted)", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "steam.package_dir",
+				Category: "steam",
+				Title:    "Package Directory",
+				Detail:   "Writable (updates permitted)",
+				Severity: SeverityPass,
+			})
 		} else {
-			ui.Warn(fmt.Sprintf("%sPackage Directory:%s Read-only (locked by Steam.cfg/rollback)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Run 'stm system doctor --fix' to unlock package folder.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "steam.package_dir",
+				Category:     "steam",
+				Title:        "Package Directory",
+				Detail:       "Read-only (locked by Steam.cfg/rollback)",
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "Run 'stm system doctor --fix' to unlock package folder.", Command: "stm system doctor --fix"}},
+			})
 		}
 
 		if steam.HasBlockingSteamCfg(sdir) {
-			ui.Warn(fmt.Sprintf("%sSteam Client Updates:%s Inhibited by steam.cfg (may cause SteamOS updater error 40)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Run 'stm system doctor --fix' to remove update inhibitors.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "steam.cfg",
+				Category:     "steam",
+				Title:        "Steam Client Updates",
+				Detail:       "Inhibited by steam.cfg (may cause SteamOS updater error 40)",
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "Run 'stm system doctor --fix' to remove update inhibitors.", Command: "stm system doctor --fix"}},
+			})
 		} else {
-			ui.Pass(fmt.Sprintf("%sSteam.cfg:%s Clean (no update inhibitors)", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "steam.cfg",
+				Category: "steam",
+				Title:    "Steam.cfg",
+				Detail:   "Clean (no update inhibitors)",
+				Severity: SeverityPass,
+			})
 		}
 	}
 
 	if steam.IsSteamRunning() {
 		if steam.IsSLSsteamInjectedInRunningSteam() {
-			ui.Pass(fmt.Sprintf("%sRunning Steam Process:%s SLSsteam hook actively loaded in memory", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "steam.process",
+				Category: "hooks",
+				Title:    "Running Steam Process",
+				Detail:   "SLSsteam hook actively loaded in memory",
+				Severity: SeverityPass,
+			})
 			if steam.IsCloudRedirectInjectedInRunningSteam() {
-				ui.Pass(fmt.Sprintf("%sRunning Steam Cloud:%s CloudRedirect hook actively loaded in memory", ui.Bold, ui.Reset))
+				rep.add(Check{
+					ID:       "steam.cloud_process",
+					Category: "hooks",
+					Title:    "Running Steam Cloud",
+					Detail:   "CloudRedirect hook actively loaded in memory",
+					Severity: SeverityPass,
+				})
 			}
 		} else {
-			ui.Fail(fmt.Sprintf("%sRunning Steam Process:%s UNHOOKED! (SLSsteam.so missing from process memory)", ui.Bold, ui.Reset))
-			fmt.Printf("        %s→ Steam was launched directly (e.g. via /usr/games/steam) bypassing LD_AUDIT.%s\n", ui.Subtext, ui.Reset)
-			fmt.Printf("        %s→ Newly added games will NOT appear in your library until Steam is restarted via 'stm system launch'.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "steam.process",
+				Category:     "hooks",
+				Title:        "Running Steam Process",
+				Detail:       "UNHOOKED! (SLSsteam.so missing from process memory)",
+				Severity:     SeverityFail,
+				CountedIssue: true,
+				Actions: []Action{
+					{Text: "Steam was launched directly (e.g. via /usr/games/steam) bypassing LD_AUDIT."},
+					{Text: "Newly added games will NOT appear in your library until Steam is restarted via 'stm system launch'.", Command: "stm system launch"},
+				},
+			})
 		}
 	} else {
-		ui.Info(fmt.Sprintf("%sSteam Process:%s Not running (in-memory hook check skipped)", ui.Bold, ui.Reset))
+		rep.add(Check{
+			ID:       "steam.process",
+			Category: "hooks",
+			Title:    "Steam Process",
+			Detail:   "Not running (in-memory hook check skipped)",
+			Severity: SeverityInfo,
+		})
 	}
 
 	targetArch := steam.DetectSteamArch(sdir)
 
 	audit := filepath.Join(paths.SLSsteamInstallDir(), "SLSsteam.so")
 	if err := install.VerifyAceSLSHook(audit); err != nil {
-		ui.Fail(fmt.Sprintf("%sSLSsteam Hook:%s Invalid official hook at %s (%v)", ui.Bold, ui.Reset, audit, err))
-		fmt.Printf("        %s→ Run 'stm system doctor --fix' to restore the official %s hook.%s\n", ui.Subtext, targetArch, ui.Reset)
-		issues++
+		rep.add(Check{
+			ID:           "slssteam.hook",
+			Category:     "hooks",
+			Title:        "SLSsteam Hook",
+			Detail:       fmt.Sprintf("Invalid official hook at %s (%v)", audit, err),
+			Severity:     SeverityFail,
+			CountedIssue: true,
+			Actions:      []Action{{Text: fmt.Sprintf("Run 'stm system doctor --fix' to restore the official %s hook.", targetArch), Command: "stm system doctor --fix"}},
+		})
 	} else {
-		ui.Pass(fmt.Sprintf("%sSLSsteam Hook:%s Official AceSLS hook installed (ELF 64-bit)", ui.Bold, ui.Reset))
+		rep.add(Check{
+			ID:       "slssteam.hook",
+			Category: "hooks",
+			Title:    "SLSsteam Hook",
+			Detail:   "Official AceSLS hook installed (ELF 64-bit)",
+			Severity: SeverityPass,
+		})
 	}
 
 	officialShim := filepath.Join(paths.SLSsteamInstallDir(), "path/steam")
 	if fi, err := os.Stat(officialShim); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
 		if err := install.VerifyOfficialSLSWrapper(officialShim); err != nil {
-			ui.Fail(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Invalid wrapper at %s (%v)", ui.Bold, ui.Reset, officialShim, err))
-			fmt.Printf("        %s→ Run 'stm system doctor --fix' to restore the official SLSsteam launcher wrapper.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "slssteam.wrapper",
+				Category:     "hooks",
+				Title:        "Official Launcher Wrapper",
+				Detail:       fmt.Sprintf("Invalid wrapper at %s (%v)", officialShim, err),
+				Severity:     SeverityFail,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "Run 'stm system doctor --fix' to restore the official SLSsteam launcher wrapper.", Command: "stm system doctor --fix"}},
+			})
 		} else {
-			ui.Pass(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Wired at %s", ui.Bold, ui.Reset, officialShim))
+			rep.add(Check{
+				ID:       "slssteam.wrapper",
+				Category: "hooks",
+				Title:    "Official Launcher Wrapper",
+				Detail:   fmt.Sprintf("Wired at %s", officialShim),
+				Severity: SeverityPass,
+			})
 		}
 	} else {
-		ui.Warn(fmt.Sprintf("%sOfficial Launcher Wrapper:%s Missing or not executable at %s", ui.Bold, ui.Reset, officialShim))
-		fmt.Printf("        %s→ Run 'stm system doctor --fix' to restore the official SLSsteam launcher wrapper.%s\n", ui.Subtext, ui.Reset)
-		issues++
+		rep.add(Check{
+			ID:           "slssteam.wrapper",
+			Category:     "hooks",
+			Title:        "Official Launcher Wrapper",
+			Detail:       fmt.Sprintf("Missing or not executable at %s", officialShim),
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+			Actions:      []Action{{Text: "Run 'stm system doctor --fix' to restore the official SLSsteam launcher wrapper.", Command: "stm system doctor --fix"}},
+		})
 	}
 
 	apiEnabled, updatesDisabled, configFound := false, false, false
@@ -107,68 +243,159 @@ func RunDoctor() int {
 		updatesDisabled = updatesDisabled || configFlagEnabled(string(data), "DisableUpdates")
 	}
 	if !configFound {
-		ui.Warn(fmt.Sprintf("%sSLSsteam Config:%s Missing (%s)", ui.Bold, ui.Reset, filepath.Join(paths.ConfigHome(), "SLSsteam/config.yaml")))
-		issues++
+		rep.add(Check{
+			ID:           "slssteam.config",
+			Category:     "config",
+			Title:        "SLSsteam Config",
+			Detail:       fmt.Sprintf("Missing (%s)", filepath.Join(paths.ConfigHome(), "SLSsteam/config.yaml")),
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+		})
 	} else {
 		if apiEnabled {
-			ui.Pass(fmt.Sprintf("%sSLSsteam API:%s Enabled (API: yes)", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "slssteam.api_flag",
+				Category: "config",
+				Title:    "SLSsteam API",
+				Detail:   "Enabled (API: yes)",
+				Severity: SeverityPass,
+			})
 		} else {
-			ui.Warn(fmt.Sprintf("%sSLSsteam API:%s Not enabled (API: yes is required)", ui.Bold, ui.Reset))
-			issues++
+			rep.add(Check{
+				ID:           "slssteam.api_flag",
+				Category:     "config",
+				Title:        "SLSsteam API",
+				Detail:       "Not enabled (API: yes is required)",
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+			})
 		}
 		if updatesDisabled {
-			ui.Pass(fmt.Sprintf("%sSteam Client Updates:%s Disabled (DisableUpdates: yes)", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "slssteam.disable_updates",
+				Category: "config",
+				Title:    "Steam Client Updates",
+				Detail:   "Disabled (DisableUpdates: yes)",
+				Severity: SeverityPass,
+			})
 		} else {
-			ui.Warn(fmt.Sprintf("%sSteam Client Updates:%s Not disabled (DisableUpdates: yes is required)", ui.Bold, ui.Reset))
-			issues++
+			rep.add(Check{
+				ID:           "slssteam.disable_updates",
+				Category:     "config",
+				Title:        "Steam Client Updates",
+				Detail:       "Not disabled (DisableUpdates: yes is required)",
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+			})
 		}
 	}
 
 	if err := nativeplugins.Verify(); err != nil {
-		ui.Warn(fmt.Sprintf("%sNative Download Plugins:%s %v", ui.Bold, ui.Reset, err))
-		issues++
+		rep.add(Check{
+			ID:           "slssteam.plugins",
+			Category:     "plugins",
+			Title:        "Native Download Plugins",
+			Detail:       err.Error(),
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+		})
 	} else {
-		ui.Pass(fmt.Sprintf("%sNative Download Plugins:%s Pinned AceSLS plugin set deployed", ui.Bold, ui.Reset))
+		rep.add(Check{
+			ID:       "slssteam.plugins",
+			Category: "plugins",
+			Title:    "Native Download Plugins",
+			Detail:   "Pinned AceSLS plugin set deployed",
+			Severity: SeverityPass,
+		})
 	}
 
 	metadataStatus := metadata.MetadataStatusSnapshot()
-	ui.Info(fmt.Sprintf("%sMetadata Cache:%s Hubcap %d fresh/%d stale, lua.tools %d fresh/%d stale, Ryuu %d fresh/%d stale", ui.Bold, ui.Reset,
-		metadataStatus.Hubcap.Fresh, metadataStatus.Hubcap.Stale, metadataStatus.LuaTools.Fresh, metadataStatus.LuaTools.Stale,
-		metadataStatus.Ryuu.Fresh, metadataStatus.Ryuu.Stale))
-	ui.Info(fmt.Sprintf("%sMetadata Budget:%s Hubcap %d/%d, lua.tools %d/%d, Ryuu %d/%d revalidations today", ui.Bold, ui.Reset,
-		metadataStatus.HubcapRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap),
-		metadataStatus.LuaToolsRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools),
-		metadataStatus.RyuuRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu)))
-	ui.Info(fmt.Sprintf("%sMetadata Priority:%s %s", ui.Bold, ui.Reset, config.GetMetadataPriority()))
+	rep.add(Check{
+		ID:       "metadata.cache",
+		Category: "metadata",
+		Title:    "Metadata Cache",
+		Detail: fmt.Sprintf("Hubcap %d fresh/%d stale, lua.tools %d fresh/%d stale, Ryuu %d fresh/%d stale",
+			metadataStatus.Hubcap.Fresh, metadataStatus.Hubcap.Stale, metadataStatus.LuaTools.Fresh, metadataStatus.LuaTools.Stale,
+			metadataStatus.Ryuu.Fresh, metadataStatus.Ryuu.Stale),
+		Severity: SeverityInfo,
+	})
+	rep.add(Check{
+		ID:       "metadata.budget",
+		Category: "metadata",
+		Title:    "Metadata Budget",
+		Detail: fmt.Sprintf("Hubcap %d/%d, lua.tools %d/%d, Ryuu %d/%d revalidations today",
+			metadataStatus.HubcapRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityHubcap),
+			metadataStatus.LuaToolsRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityLuaTools),
+			metadataStatus.RyuuRequests, metadata.DailyRefreshLimitFor(config.MetadataPriorityRyuu)),
+		Severity: SeverityInfo,
+	})
+	rep.add(Check{
+		ID:       "metadata.priority",
+		Category: "metadata",
+		Title:    "Metadata Priority",
+		Detail:   config.GetMetadataPriority(),
+		Severity: SeverityInfo,
+	})
 	if state, err := config.LoadState(); err == nil && state.LastMetadataFallback != "" {
-		ui.Info(fmt.Sprintf("%sLast Metadata Fallback:%s %s", ui.Bold, ui.Reset, state.LastMetadataFallback))
+		rep.add(Check{
+			ID:       "metadata.fallback",
+			Category: "metadata",
+			Title:    "Last Metadata Fallback",
+			Detail:   state.LastMetadataFallback,
+			Severity: SeverityInfo,
+		})
 	}
 
-	report := preflight.Evaluate(preflight.Options{})
-	for _, check := range report.Checks {
-		line := fmt.Sprintf("%s%s:%s %s", ui.Bold, check.Title, ui.Reset, check.Detail)
+	preflightRep := preflight.Evaluate(preflight.Options{})
+	for _, check := range preflightRep.Checks {
+		severity := SeverityInfo
+		counted := false
 		switch check.Severity {
 		case preflight.Blocking:
-			ui.Warn(line)
-			issues++
+			severity = SeverityWarn
+			counted = true
 		case preflight.Warning:
-			ui.Warn(line)
-		default:
-			ui.Info(line)
+			severity = SeverityWarn
 		}
+		var actions []Action
 		for _, action := range check.Actions {
 			if action.Command != "" {
-				fmt.Printf("        %s→ %s: %s%s\n", ui.Subtext, action.Label, action.Command, ui.Reset)
+				actions = append(actions, Action{
+					Label:   action.Label,
+					Command: action.Command,
+					Text:    fmt.Sprintf("%s: %s", action.Label, action.Command),
+				})
 			}
 		}
+		rep.add(Check{
+			ID:           "preflight." + check.ID,
+			Category:     "preflight",
+			Title:        check.Title,
+			Detail:       check.Detail,
+			Severity:     severity,
+			CountedIssue: counted,
+			Actions:      actions,
+		})
 	}
 
 	if slsapi.IsPipeAvailable() {
-		ui.Pass(fmt.Sprintf("%sSLSsteam API File:%s Available at %s", ui.Bold, ui.Reset, slsapi.GetPipePath()))
+		rep.add(Check{
+			ID:       "slssteam.pipe",
+			Category: "hooks",
+			Title:    "SLSsteam API File",
+			Detail:   fmt.Sprintf("Available at %s", slsapi.GetPipePath()),
+			Severity: SeverityPass,
+		})
 	} else {
-		ui.Warn(fmt.Sprintf("%sSLSsteam API File:%s Not available at %s", ui.Bold, ui.Reset, slsapi.GetPipePath()))
-		fmt.Printf("        %s→ Launch Steam via 'stm system launch' with API: yes to activate the API file.%s\n", ui.Subtext, ui.Reset)
-		issues++
+		rep.add(Check{
+			ID:           "slssteam.pipe",
+			Category:     "hooks",
+			Title:        "SLSsteam API File",
+			Detail:       fmt.Sprintf("Not available at %s", slsapi.GetPipePath()),
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+			Actions:      []Action{{Text: "Launch Steam via 'stm system launch' with API: yes to activate the API file.", Command: "stm system launch"}},
+		})
 	}
 
 	crCandidates := []string{
@@ -186,17 +413,41 @@ func RunDoctor() int {
 		arch, err := steam.DetectElfClass(crSo)
 		if err == nil {
 			if (targetArch == "x86_64" && arch == 32) || (targetArch == "i686" && arch == 64) {
-				ui.Warn(fmt.Sprintf("%sCloudRedirect Hook:%s Architecture mismatch (ELF %d-bit on %s Steam - hook will be skipped)", ui.Bold, ui.Reset, arch, targetArch))
-				fmt.Printf("        %s→ Run 'stm system doctor --fix' to install the matching %s CloudRedirect hook.%s\n", ui.Subtext, targetArch, ui.Reset)
-				issues++
+				rep.add(Check{
+					ID:           "cloud.hook",
+					Category:     "cloud",
+					Title:        "CloudRedirect Hook",
+					Detail:       fmt.Sprintf("Architecture mismatch (ELF %d-bit on %s Steam - hook will be skipped)", arch, targetArch),
+					Severity:     SeverityWarn,
+					CountedIssue: true,
+					Actions:      []Action{{Text: fmt.Sprintf("Run 'stm system doctor --fix' to install the matching %s CloudRedirect hook.", targetArch), Command: "stm system doctor --fix"}},
+				})
 			} else {
-				ui.Pass(fmt.Sprintf("%sCloudRedirect Hook:%s Installed (ELF %d-bit cloud sync)", ui.Bold, ui.Reset, arch))
+				rep.add(Check{
+					ID:       "cloud.hook",
+					Category: "cloud",
+					Title:    "CloudRedirect Hook",
+					Detail:   fmt.Sprintf("Installed (ELF %d-bit cloud sync)", arch),
+					Severity: SeverityPass,
+				})
 			}
 		} else {
-			ui.Pass(fmt.Sprintf("%sCloudRedirect Hook:%s Installed", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "cloud.hook",
+				Category: "cloud",
+				Title:    "CloudRedirect Hook",
+				Detail:   "Installed",
+				Severity: SeverityPass,
+			})
 		}
 	} else {
-		ui.Info(fmt.Sprintf("%sCloudRedirect Hook:%s Not installed", ui.Bold, ui.Reset))
+		rep.add(Check{
+			ID:       "cloud.hook",
+			Category: "cloud",
+			Title:    "CloudRedirect Hook",
+			Detail:   "Not installed",
+			Severity: SeverityInfo,
+		})
 	}
 
 	saveStatus := assurance.CheckSaves()
@@ -205,32 +456,75 @@ func RunDoctor() int {
 		if account == "" {
 			account = "account not yet discovered"
 		}
-		ui.Pass(fmt.Sprintf("%sCloud Saves:%s CloudRedirect ready (%s)", ui.Bold, ui.Reset, account))
+		rep.add(Check{
+			ID:       "cloud.saves",
+			Category: "cloud",
+			Title:    "Cloud Saves",
+			Detail:   fmt.Sprintf("CloudRedirect ready (%s)", account),
+			Severity: SeverityPass,
+		})
 	} else {
-		for _, issue := range saveStatus.Issues {
-			ui.Warn(fmt.Sprintf("%sCloud Saves:%s %s", ui.Bold, ui.Reset, issue))
-			fmt.Printf("        %s→ Saves are a hard requirement; run 'stm system doctor --fix', then restart Steam via ~/.local/bin/steam.%s\n", ui.Subtext, ui.Reset)
-			issues++
+		for idx, issue := range saveStatus.Issues {
+			rep.add(Check{
+				ID:           fmt.Sprintf("cloud.saves.issue.%d", idx),
+				Category:     "cloud",
+				Title:        "Cloud Saves",
+				Detail:       issue,
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "Saves are a hard requirement; run 'stm system doctor --fix', then restart Steam via ~/.local/bin/steam.", Command: "stm system doctor --fix"}},
+			})
 		}
 	}
-	for _, warning := range saveStatus.Warnings {
-		ui.Info(fmt.Sprintf("%sCloud Saves:%s %s", ui.Bold, ui.Reset, warning))
+	for idx, warning := range saveStatus.Warnings {
+		rep.add(Check{
+			ID:       fmt.Sprintf("cloud.saves.warning.%d", idx),
+			Category: "cloud",
+			Title:    "Cloud Saves",
+			Detail:   warning,
+			Severity: SeverityInfo,
+		})
 	}
 
 	wrapperBin := wrapper.GetWrapperPath()
 	if fi, err := os.Stat(wrapperBin); err == nil && (fi.Mode()&0111 != 0) {
-		ui.Pass(fmt.Sprintf("%sUniversal Launcher:%s Installed at %s%s%s", ui.Bold, ui.Reset, ui.Sky, wrapperBin, ui.Reset))
+		rep.add(Check{
+			ID:              "launcher.wrapper",
+			Category:        "environment",
+			Title:           "Universal Launcher",
+			Detail:          fmt.Sprintf("Installed at %s", wrapperBin),
+			Severity:        SeverityPass,
+			highlightDetail: true,
+		})
 	} else {
-		ui.Warn(fmt.Sprintf("%sUniversal Launcher:%s Not deployed in ~/.local/bin/steam", ui.Bold, ui.Reset))
-		issues++
+		rep.add(Check{
+			ID:           "launcher.wrapper",
+			Category:     "environment",
+			Title:        "Universal Launcher",
+			Detail:       "Not deployed in ~/.local/bin/steam",
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+		})
 	}
 
 	if wrapper.IsLocalBinInPath() {
-		ui.Pass(fmt.Sprintf("%sPATH Precedence:%s %s is present in $PATH", ui.Bold, ui.Reset, wrapper.GetLocalBinDir()))
+		rep.add(Check{
+			ID:       "env.path_precedence",
+			Category: "environment",
+			Title:    "PATH Precedence",
+			Detail:   fmt.Sprintf("%s is present in $PATH", wrapper.GetLocalBinDir()),
+			Severity: SeverityPass,
+		})
 	} else {
-		ui.Warn(fmt.Sprintf("%sPATH Precedence:%s %s is NOT in your $PATH!", ui.Bold, ui.Reset, wrapper.GetLocalBinDir()))
-		fmt.Printf("        %s→ Add 'export PATH=\"$HOME/.local/bin:$PATH\"' to your ~/.bashrc or ~/.zshrc%s\n", ui.Subtext, ui.Reset)
-		issues++
+		rep.add(Check{
+			ID:           "env.path_precedence",
+			Category:     "environment",
+			Title:        "PATH Precedence",
+			Detail:       fmt.Sprintf("%s is NOT in your $PATH!", wrapper.GetLocalBinDir()),
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+			Actions:      []Action{{Text: `Add 'export PATH="$HOME/.local/bin:$PATH"' to your ~/.bashrc or ~/.zshrc`}},
+		})
 	}
 
 	steamLookPath, err := exec.LookPath("steam")
@@ -238,36 +532,78 @@ func RunDoctor() int {
 		realLookPath, _ := filepath.EvalSymlinks(steamLookPath)
 		realWrapperBin, _ := filepath.EvalSymlinks(wrapperBin)
 		if steamLookPath == wrapperBin || realLookPath == realWrapperBin || realLookPath == wrapperBin {
-			ui.Pass(fmt.Sprintf("%sPATH Resolution:%s 'steam' correctly resolves to %s", ui.Bold, ui.Reset, wrapperBin))
+			rep.add(Check{
+				ID:       "env.path_resolution",
+				Category: "environment",
+				Title:    "PATH Resolution",
+				Detail:   fmt.Sprintf("'steam' correctly resolves to %s", wrapperBin),
+				Severity: SeverityPass,
+			})
 		} else {
-			ui.Warn(fmt.Sprintf("%sPATH Shadowing:%s 'steam' resolves to %s instead of %s!", ui.Bold, ui.Reset, steamLookPath, wrapperBin))
-			fmt.Printf("        %s→ System/distro launcher is taking precedence. Run 'stm system doctor --fix' to update shell profiles.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "env.path_resolution",
+				Category:     "environment",
+				Title:        "PATH Shadowing",
+				Detail:       fmt.Sprintf("'steam' resolves to %s instead of %s!", steamLookPath, wrapperBin),
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "System/distro launcher is taking precedence. Run 'stm system doctor --fix' to update shell profiles.", Command: "stm system doctor --fix"}},
+			})
 		}
 	} else {
-		ui.Warn(fmt.Sprintf("%sPATH Resolution:%s 'steam' binary not found in $PATH", ui.Bold, ui.Reset))
-		issues++
+		rep.add(Check{
+			ID:           "env.path_resolution",
+			Category:     "environment",
+			Title:        "PATH Resolution",
+			Detail:       "'steam' binary not found in $PATH",
+			Severity:     SeverityWarn,
+			CountedIssue: true,
+		})
 	}
 
 	if wrapper.IsSystemdRunning() {
 		envDropin := filepath.Join(paths.ConfigHome(), "environment.d/60-stm.conf")
 		if _, err := os.Stat(envDropin); err == nil {
-			ui.Pass(fmt.Sprintf("%sSession Environment:%s %s present (Gamescope/systemd support)", ui.Bold, ui.Reset, envDropin))
+			rep.add(Check{
+				ID:       "env.systemd_dropin",
+				Category: "environment",
+				Title:    "Session Environment",
+				Detail:   fmt.Sprintf("%s present (Gamescope/systemd support)", envDropin),
+				Severity: SeverityPass,
+			})
 		} else {
-			ui.Warn(fmt.Sprintf("%sSession Environment:%s %s missing (Gaming Mode sessions may bypass ~/.local/bin)", ui.Bold, ui.Reset, envDropin))
-			fmt.Printf("        %s→ Run 'stm system doctor --fix' to deploy session environment dropin.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "env.systemd_dropin",
+				Category:     "environment",
+				Title:        "Session Environment",
+				Detail:       fmt.Sprintf("%s missing (Gaming Mode sessions may bypass ~/.local/bin)", envDropin),
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "Run 'stm system doctor --fix' to deploy session environment dropin.", Command: "stm system doctor --fix"}},
+			})
 		}
 	}
 
 	if _, err := os.Stat(wrapper.SteamOSLauncherPath); err == nil {
 		steamosDropin := filepath.Join(paths.ConfigHome(), "systemd/user/steam-launcher.service.d/60-stm.conf")
 		if _, err := os.Stat(steamosDropin); err == nil {
-			ui.Pass(fmt.Sprintf("%sSteamOS Launcher Override:%s Active (prevents Gaming Mode bypass)", ui.Bold, ui.Reset))
+			rep.add(Check{
+				ID:       "env.steamos_dropin",
+				Category: "environment",
+				Title:    "SteamOS Launcher Override",
+				Detail:   "Active (prevents Gaming Mode bypass)",
+				Severity: SeverityPass,
+			})
 		} else {
-			ui.Warn(fmt.Sprintf("%sSteamOS Launcher Override:%s Missing (%s)", ui.Bold, ui.Reset, steamosDropin))
-			fmt.Printf("        %s→ Run 'stm system doctor --fix' to ensure SteamOS Gaming Mode uses stm.%s\n", ui.Subtext, ui.Reset)
-			issues++
+			rep.add(Check{
+				ID:           "env.steamos_dropin",
+				Category:     "environment",
+				Title:        "SteamOS Launcher Override",
+				Detail:       fmt.Sprintf("Missing (%s)", steamosDropin),
+				Severity:     SeverityWarn,
+				CountedIssue: true,
+				Actions:      []Action{{Text: "Run 'stm system doctor --fix' to ensure SteamOS Gaming Mode uses stm.", Command: "stm system doctor --fix"}},
+			})
 		}
 	}
 
@@ -283,24 +619,88 @@ func RunDoctor() int {
 			}
 			if missingCount > 0 {
 				if assurance.SLSsteamSchemaFetchEnabled() {
-					ui.Info(fmt.Sprintf("%sAchievement Schemas:%s %d of %d installed game(s) rely on SLSsteam launch-time fetch", ui.Bold, ui.Reset, missingCount, len(appIDs)))
+					rep.add(Check{
+						ID:       "achievements.schemas",
+						Category: "achievements",
+						Title:    "Achievement Schemas",
+						Detail:   fmt.Sprintf("%d of %d installed game(s) rely on SLSsteam launch-time fetch", missingCount, len(appIDs)),
+						Severity: SeverityInfo,
+					})
 				} else {
-					ui.Warn(fmt.Sprintf("%sAchievement Schemas:%s %d of %d installed game(s) missing local schema (run 'stm game achievements' or enable MaxSchemaTries)", ui.Bold, ui.Reset, missingCount, len(appIDs)))
+					rep.add(Check{
+						ID:       "achievements.schemas",
+						Category: "achievements",
+						Title:    "Achievement Schemas",
+						Detail:   fmt.Sprintf("%d of %d installed game(s) missing local schema (run 'stm game achievements' or enable MaxSchemaTries)", missingCount, len(appIDs)),
+						Severity: SeverityWarn,
+					})
 				}
 			} else {
-				ui.Pass(fmt.Sprintf("%sAchievement Schemas:%s Up-to-date across installed library (%d games)", ui.Bold, ui.Reset, len(appIDs)))
+				rep.add(Check{
+					ID:       "achievements.schemas",
+					Category: "achievements",
+					Title:    "Achievement Schemas",
+					Detail:   fmt.Sprintf("Up-to-date across installed library (%d games)", len(appIDs)),
+					Severity: SeverityPass,
+				})
+			}
+		}
+	}
+
+	rep.Healthy = rep.IssueCount == 0
+	return rep
+}
+
+func formatCheckLine(c Check) string {
+	if c.Title == "" {
+		return c.Detail
+	}
+	detail := c.Detail
+	if c.highlightDetail {
+		if strings.HasPrefix(detail, "Installed at ") {
+			pathPart := strings.TrimPrefix(detail, "Installed at ")
+			detail = fmt.Sprintf("Installed at %s%s%s", ui.Sky, pathPart, ui.Reset)
+		} else {
+			detail = fmt.Sprintf("%s%s%s", ui.Sky, detail, ui.Reset)
+		}
+	}
+	return fmt.Sprintf("%s%s:%s %s", ui.Bold, c.Title, ui.Reset, detail)
+}
+
+// RunDoctor executes system diagnostics, prints the formatted report to stdout, and returns the issue count.
+func RunDoctor() int {
+	ui.Header("System Diagnostics & Health Check")
+	rep := Diagnose()
+
+	for _, check := range rep.Checks {
+		line := formatCheckLine(check)
+		switch check.Severity {
+		case SeverityPass:
+			ui.Pass(line)
+		case SeverityFail:
+			ui.Fail(line)
+		case SeverityWarn:
+			ui.Warn(line)
+		default:
+			ui.Info(line)
+		}
+		for _, action := range check.Actions {
+			if action.Text != "" {
+				fmt.Printf("        %s→ %s%s\n", ui.Subtext, action.Text, ui.Reset)
+			} else if action.Command != "" {
+				fmt.Printf("        %s→ %s: %s%s\n", ui.Subtext, action.Label, action.Command, ui.Reset)
 			}
 		}
 	}
 
 	ui.Footer()
 
-	if issues == 0 {
+	if rep.IssueCount == 0 {
 		fmt.Printf(" %s✔%s  %s%sAll diagnostic checks passed! Your Steam installation is healthy.%s\n\n", ui.Green, ui.Reset, ui.Bold, ui.Green, ui.Reset)
 	} else {
-		fmt.Printf(" %s!%s  %sDoctor detected %d potential issue(s). Run 'stm system doctor --fix' to auto-repair.%s\n\n", ui.Yellow, ui.Reset, ui.Yellow, issues, ui.Reset)
+		fmt.Printf(" %s!%s  %sDoctor detected %d potential issue(s). Run 'stm system doctor --fix' to auto-repair.%s\n\n", ui.Yellow, ui.Reset, ui.Yellow, rep.IssueCount, ui.Reset)
 	}
-	return issues
+	return rep.IssueCount
 }
 
 func slsConfigPaths() []string {

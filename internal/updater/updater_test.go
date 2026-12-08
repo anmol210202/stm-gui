@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"stm/internal/config"
+	"stm/internal/progress"
 )
 
 func testELF(extra string) []byte {
@@ -739,5 +740,19 @@ func TestRunUpdateCommandRespectsNoSelfUpdate(t *testing.T) {
 	}
 	if called {
 		t.Fatal("download was called despite STM_NO_SELF_UPDATE=1")
+	}
+}
+
+func TestRunUpdateWithProgressRespectsNoSelfUpdate(t *testing.T) {
+	t.Setenv("STM_NO_SELF_UPDATE", "1")
+	var events []progress.Event
+	err := RunUpdateWithProgress("v1.0.0", progress.SinkFunc(func(ev progress.Event) {
+		events = append(events, ev)
+	}))
+	if err != nil {
+		t.Fatalf("RunUpdateWithProgress failed: %v", err)
+	}
+	if len(events) == 0 || events[0].Level != progress.LevelInfo {
+		t.Fatalf("expected info progress event, got %+v", events)
 	}
 }

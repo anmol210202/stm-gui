@@ -18,6 +18,7 @@ import (
 	"stm/internal/config"
 	"stm/internal/nativeplugins"
 	"stm/internal/paths"
+	"stm/internal/progress"
 	"stm/internal/steam"
 	"stm/internal/steamcmd"
 	"stm/internal/ui"
@@ -569,6 +570,20 @@ func Install(targetArch string, currentVersion ...string) error {
 	if err != nil {
 		return err
 	}
+	ui.Header(fmt.Sprintf("Steam Auto-Configuration [%s]", normalizedArch))
+	if err := InstallWithProgress(targetArch, ui.NewProgressSink(), currentVersion...); err != nil {
+		return err
+	}
+	ui.Footer()
+	return nil
+}
+
+// InstallWithProgress deploys the official AceSLS SLSsteam release while streaming progress to sink.
+func InstallWithProgress(targetArch string, sink progress.Sink, currentVersion ...string) error {
+	normalizedArch, err := normalizeInstallArch(targetArch)
+	if err != nil {
+		return err
+	}
 
 	activeArch := steam.DetectActiveSteamArch()
 	if activeArch == "32" || activeArch == "i686" || activeArch == "i386" {
@@ -580,7 +595,7 @@ func Install(targetArch string, currentVersion ...string) error {
 		return fmt.Errorf("unable to resolve installation manifest")
 	}
 	if len(currentVersion) > 0 && currentVersion[0] != "" {
-		_, _ = updater.AutoUpdateIfAvailable(currentVersion[0], manifest)
+		_, _ = updater.AutoUpdateWithProgress(currentVersion[0], manifest, sink)
 	}
 
 	home := os.Getenv("HOME")
@@ -588,8 +603,7 @@ func Install(targetArch string, currentVersion ...string) error {
 		return fmt.Errorf("HOME is not set")
 	}
 
-	ui.Header(fmt.Sprintf("Steam Auto-Configuration [%s]", normalizedArch))
-	ui.Step(1, 5, "Creating safety snapshot...")
+	progress.Step(sink, 1, 5, "Creating safety snapshot...")
 	if _, err := CreateSnapshot(); err != nil {
 		return err
 	}
@@ -600,7 +614,7 @@ func Install(targetArch string, currentVersion ...string) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	ui.Step(2, 5, "Installing official SLSsteam release...")
+	progress.Step(sink, 2, 5, "Installing official SLSsteam release...")
 	slsComp, ok := manifest.Components["slsteam_64"]
 	if !ok || (slsComp.PrimaryURL == "" && slsComp.FallbackURL == "") {
 		return fmt.Errorf("manifest has no SLSsteam download")
@@ -616,17 +630,17 @@ func Install(targetArch string, currentVersion ...string) error {
 		return err
 	}
 
-	ui.Step(3, 5, "Configuring CloudRedirect saves sync...")
+	progress.Step(sink, 3, 5, "Configuring CloudRedirect saves sync...")
 	if err := installCloudRedirect(manifest.Components["cloudredirect_64"], normalizedArch); err != nil {
 		return err
 	}
 
-	ui.Step(4, 5, "Installing SteamCMD metadata helper...")
+	progress.Step(sink, 4, 5, "Installing SteamCMD metadata helper...")
 	if err := steamcmd.EnsureInstalled(); err != nil {
-		ui.Warn(fmt.Sprintf("SteamCMD metadata helper unavailable: %v", err))
+		progress.Warn(sink, fmt.Sprintf("SteamCMD metadata helper unavailable: %v", err))
 	}
 
-	ui.Step(5, 5, "Deploying universal launcher (~/.local/bin/steam)...")
+	progress.Step(sink, 5, 5, "Deploying universal launcher (~/.local/bin/steam)...")
 	if _, err := nativeplugins.EnsureDeployed(); err != nil {
 		return err
 	}
@@ -639,7 +653,6 @@ func Install(targetArch string, currentVersion ...string) error {
 	if err := wrapper.DeployUserLauncher(); err != nil {
 		return err
 	}
-	ui.Footer()
 
 	state, _ := config.LoadState()
 	state.ActiveArch = normalizedArch
@@ -649,12 +662,19 @@ func Install(targetArch string, currentVersion ...string) error {
 	return nil
 }
 
+// FixEnvironment repairs local SLSsteam, CloudRedirect, plugins, config, and launchers.
 func FixEnvironment() error {
+	return FixEnvironmentWithProgress(progress.NopSink)
+}
+
+// FixEnvironmentWithProgress repairs the local environment while reporting steps to sink.
+func FixEnvironmentWithProgress(sink progress.Sink) error {
 	home := os.Getenv("HOME")
 	if home == "" {
 		return fmt.Errorf("HOME is not set")
 	}
 
+	progress.Step(sink, 1, 5, "Repairing SLSsteam hook and wrapper...")
 	slsDir := slsInstallDir()
 	if err := repairSLSsteamPermissions(slsDir); err != nil {
 		return err
@@ -673,10 +693,13 @@ func FixEnvironment() error {
 			return err
 		}
 	}
+
+	progress.Step(sink, 2, 5, "Deploying native download plugins...")
 	if _, err := nativeplugins.EnsureDeployed(); err != nil {
 		return err
 	}
 
+	progress.Step(sink, 3, 5, "Checking CloudRedirect hook and CLI...")
 	crDir := paths.CloudRedirectInstallDir()
 	if needsCloudRedirectExtraction(crDir) {
 		if err := assets.ExtractCloudRedirect("x86_64", crDir); err != nil {
@@ -690,12 +713,15 @@ func FixEnvironment() error {
 		}
 	}
 
+	progress.Step(sink, 4, 5, "Reconciling CloudRedirect and SLSsteam configs...")
 	if err := EnsureCloudRedirectConfig(); err != nil {
 		return err
 	}
 	if err := ConfigureAllSLSsteamConfigs(); err != nil {
 		return err
 	}
+
+	progress.Step(sink, 5, 5, "Refreshing universal Steam launcher...")
 	return wrapper.DeployUserLauncher()
 }
 

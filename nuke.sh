@@ -175,6 +175,7 @@ for file in \
     "$BIN_DIR/steam-jupiter" \
     "$BIN_DIR/bazzite-steam" \
     "$DATA_HOME/applications/steam.desktop" \
+    "$DATA_HOME/applications/stm-gui.desktop" \
     "$DATA_HOME/applications/steam-native.desktop" \
     "$DATA_HOME/applications/com.valvesoftware.Steam.desktop" \
     "$CONFIG_HOME/autostart/steam.desktop"
@@ -237,6 +238,7 @@ remove_file "${TMPDIR:-/tmp}/SLSsteam.API"
 say "Removing stm binaries..."
 remove_file "$BIN_DIR/stm"
 remove_file "$BIN_DIR/stm.bak"
+remove_file "$BIN_DIR/stm-gui"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true
