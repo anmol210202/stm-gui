@@ -1,8 +1,8 @@
 {
   "schema_version": "2.0",
   "name": "stm-curated-manifest",
-  "updated_at": "2026-12-06",
-  "latest_stm_version": "v4.0.1",
+  "updated_at": "2026-12-08",
+  "latest_stm_version": "v4.0.2",
   "steam_client": {
     "compatible_version": "1794536281",
     "channel": "stable"

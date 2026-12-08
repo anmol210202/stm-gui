@@ -2,9 +2,9 @@
 
 Notable changes to `stm`, newest first. Patch tags before v3.6.24 were removed during history cleanup; their commits remain on the `archive/v3.6.x-pre-squash` branch. Command names in historical entries reflect the surface at that release.
 
-## Unreleased
+## v4.0.2
 
-CloudRedirect retries now wait for Google Drive's one-minute query-cost quota to reset, and background workers were reduced from eight to three. The new `stm cloud publish <AppID...>` command pushes local saves to the configured remote provider with retry. Together these fix incomplete cloud syncs caused by HTTP 403 `RATE_LIMIT_EXCEEDED` responses. Downloaded CloudRedirect binaries are now also mirrored into the `x86_64` runtime directory, so a full install replaces the hook that Steam actually loads.
+CloudRedirect retries now wait for Google Drive's one-minute query-cost quota to reset, and background workers were reduced from eight to three. The new `stm cloud publish <AppID...>` command pushes local saves to the configured remote provider with retry. Together these fix incomplete cloud syncs caused by HTTP 403 `RATE_LIMIT_EXCEEDED` responses. Downloaded CloudRedirect binaries are now also mirrored into the `x86_64` runtime directory, so a full install replaces the hook that Steam actually loads. The launchhook background publish deadline now spans the provider quota window instead of aborting after 45 seconds.
 
 ## v4.0.1
 

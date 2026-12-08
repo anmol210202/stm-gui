@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	Version = "4.0.1"
+	Version = "4.0.2"
 )
 
 var fetchAppDetails = metadata.FetchAppDetails
