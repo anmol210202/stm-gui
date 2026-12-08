@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"stm/internal/appservice"
@@ -16,8 +20,10 @@ import (
 	"stm/internal/config"
 	"stm/internal/doctor"
 	"stm/internal/metadata"
+	"stm/internal/paths"
 	"stm/internal/postinstall"
 	"stm/internal/progress"
+	"stm/internal/steam"
 	"stm/internal/updater"
 )
 
@@ -29,10 +35,24 @@ type ProgressPayload struct {
 	Event progress.Event `json:"event"`
 }
 
+// HostEnvironment describes the Linux desktop/distro runtime environment.
+type HostEnvironment struct {
+	OSName       string `json:"os_name"`
+	Desktop      string `json:"desktop"`
+	SessionType  string `json:"session_type"`
+	Has7z        bool   `json:"has_7z"`
+	FlatpakSteam bool   `json:"flatpak_steam"`
+	SnapSteam    bool   `json:"snap_steam"`
+	SteamDir     string `json:"steam_dir,omitempty"`
+	ConfigDir    string `json:"config_dir"`
+	DataDir      string `json:"data_dir"`
+}
+
 // App exposes stm backend operations to the Wails frontend.
 type App struct {
-	ctx context.Context
-	svc *appservice.Service
+	ctx         context.Context
+	svc         *appservice.Service
+	initialArgs []string
 
 	oauthMu        sync.Mutex
 	cloudOAuthStop context.CancelFunc
@@ -47,8 +67,42 @@ func NewApp() *App {
 	}
 }
 
+func (a *App) setInitialArgs(args []string) {
+	a.initialArgs = append([]string(nil), args...)
+}
+
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+}
+
+func (a *App) domReady(ctx context.Context) {
+	if target := firstExistingImportArg(a.initialArgs); target != "" {
+		runtime.EventsEmit(ctx, "app:open-file", target)
+	}
+}
+
+func (a *App) onSecondInstance(data options.SecondInstanceData) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+	if target := firstExistingImportArg(data.Args); target != "" {
+		runtime.EventsEmit(a.ctx, "app:open-file", target)
+	}
+}
+
+func firstExistingImportArg(args []string) string {
+	for _, arg := range args {
+		clean := strings.TrimSpace(arg)
+		if clean == "" || strings.HasPrefix(clean, "-") {
+			continue
+		}
+		if _, err := os.Stat(clean); err == nil {
+			return clean
+		}
+	}
+	return ""
 }
 
 func (a *App) shutdown(_ context.Context) {
@@ -459,4 +513,119 @@ func (a *App) CopyTextToClipboard(text string) error {
 
 func (a *App) GetCredits() appservice.CreditsInfo {
 	return a.svc.GetCredits()
+}
+
+// --- Window Management & Linux Host Info ---
+
+func (a *App) ToggleFullscreen() bool {
+	if a.ctx == nil {
+		return false
+	}
+	if runtime.WindowIsFullscreen(a.ctx) {
+		runtime.WindowUnfullscreen(a.ctx)
+		return false
+	}
+	runtime.WindowFullscreen(a.ctx)
+	return true
+}
+
+func (a *App) IsFullscreen() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return runtime.WindowIsFullscreen(a.ctx)
+}
+
+func (a *App) ToggleMaximise() bool {
+	if a.ctx == nil {
+		return false
+	}
+	runtime.WindowToggleMaximise(a.ctx)
+	return runtime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) IsMaximised() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return runtime.WindowIsMaximised(a.ctx)
+}
+
+func (a *App) GetHostEnvironment() HostEnvironment {
+	osName := readLinuxPrettyName()
+	desktop := strings.TrimSpace(os.Getenv("XDG_CURRENT_DESKTOP"))
+	if desktop == "" {
+		desktop = strings.TrimSpace(os.Getenv("DESKTOP_SESSION"))
+	}
+	sessionType := strings.TrimSpace(os.Getenv("XDG_SESSION_TYPE"))
+	if sessionType == "" {
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			sessionType = "wayland"
+		} else if os.Getenv("DISPLAY") != "" {
+			sessionType = "x11"
+		}
+	}
+
+	has7z := false
+	for _, bin := range []string{"7z", "7za", "7zz"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			has7z = true
+			break
+		}
+	}
+
+	home := paths.Home()
+	flatpakSteam := false
+	snapSteam := false
+	if home != "" {
+		if _, err := os.Stat(filepath.Join(home, ".var/app/com.valvesoftware.Steam")); err == nil {
+			flatpakSteam = true
+		}
+		if _, err := os.Stat(filepath.Join(home, "snap/steam")); err == nil {
+			snapSteam = true
+		}
+	}
+	sdir, _ := steam.FindSteamDir()
+
+	return HostEnvironment{
+		OSName:       osName,
+		Desktop:      desktop,
+		SessionType:  sessionType,
+		Has7z:        has7z,
+		FlatpakSteam: flatpakSteam,
+		SnapSteam:    snapSteam,
+		SteamDir:     sdir,
+		ConfigDir:    filepath.Join(paths.ConfigHome(), "stm"),
+		DataDir:      paths.SLSsteamInstallDir(),
+	}
+}
+
+func (a *App) OpenLocalFolder(target string) error {
+	clean := filepath.Clean(strings.TrimSpace(target))
+	if clean == "" || !filepath.IsAbs(clean) {
+		return fmt.Errorf("invalid folder path")
+	}
+	if err := os.MkdirAll(clean, 0755); err != nil {
+		return safeErr(err)
+	}
+	cmd := exec.Command("xdg-open", clean)
+	cmd.Env = paths.SanitizedChildEnv(os.Environ())
+	return safeErr(cmd.Start())
+}
+
+func readLinuxPrettyName() string {
+	raw, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return "Linux"
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "PRETTY_NAME=") {
+			val := strings.TrimPrefix(line, "PRETTY_NAME=")
+			val = strings.Trim(val, `"'`)
+			if val != "" {
+				return val
+			}
+		}
+	}
+	return "Linux"
 }

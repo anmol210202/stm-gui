@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  FolderOpen,
   KeyRound,
+  Monitor,
   RefreshCw,
   Save,
   ShieldAlert,
@@ -18,6 +20,7 @@ import type {
   ConfigSnapshot,
   CreditsInfo,
   DoctorReport,
+  HostEnvironment,
   SupportBundle,
   SystemOverview,
   UpdateCheckResult,
@@ -27,6 +30,7 @@ interface SystemViewProps {
   mode: "fixes" | "settings";
   system: SystemOverview | null;
   config: ConfigSnapshot | null;
+  host: HostEnvironment | null;
   onRefreshAll: () => void;
   onNotify: (kind: "ok" | "warn" | "err" | "info", msg: string) => void;
 }
@@ -35,6 +39,7 @@ export function SystemView({
   mode,
   system,
   config,
+  host,
   onRefreshAll,
   onNotify,
 }: SystemViewProps) {
@@ -484,6 +489,14 @@ export function SystemView({
                 <span className="mono">{system?.wrapper_path || "default"}</span>
               </div>
             </div>
+            {host?.config_dir ? (
+              <button
+                className="btn btn-xs"
+                onClick={() => void getApp().OpenLocalFolder(host.config_dir)}
+              >
+                <FolderOpen size={12} /> Config Folder
+              </button>
+            ) : null}
           </div>
           {credits?.upstream?.map((u, idx) => (
             <div key={u.Name}>
@@ -534,6 +547,44 @@ export function SystemView({
           </button>
         </div>
       </div>
+
+      {/* Host & Distro Environment */}
+      {host ? (
+        <div className="grouped-card" style={{ marginBottom: 12 }}>
+          <div className="grouped-row" style={{ flexWrap: "wrap" }}>
+            <div className="row-leading">
+              <Monitor size={17} className="accent-text" />
+              <div>
+                <div className="row-title">
+                  {host.os_name || "Linux"}
+                  {host.desktop ? ` · ${host.desktop}` : ""}
+                  {host.session_type ? ` (${host.session_type})` : ""}
+                </div>
+                <div className="row-sub mono" style={{ fontSize: 11.5 }}>
+                  Steam: {host.steam_dir || "not found"} · 7z:{" "}
+                  {host.has_7z ? "available" : "missing"}
+                  {host.flatpak_steam ? " · Flatpak Steam detected" : ""}
+                  {host.snap_steam ? " · Snap Steam detected" : ""}
+                </div>
+              </div>
+            </div>
+            <div className="row-wrap">
+              <button
+                className="btn btn-xs"
+                onClick={() => void getApp().OpenLocalFolder(host.config_dir)}
+              >
+                <FolderOpen size={12} /> Config
+              </button>
+              <button
+                className="btn btn-xs"
+                onClick={() => void getApp().OpenLocalFolder(host.data_dir)}
+              >
+                <FolderOpen size={12} /> SLSsteam
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* System Controls Card */}
       <div className="grouped-card">

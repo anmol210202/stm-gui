@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
   Cloud,
   Cpu,
   Download,
@@ -14,6 +16,7 @@ import {
 import { getApp } from "../api";
 import type {
   ConfigSnapshot,
+  HostEnvironment,
   LibraryGameSummary,
   LuaImportPreview,
   NavTab,
@@ -24,6 +27,7 @@ import { GameCover } from "./GameCover";
 interface HomeViewProps {
   system: SystemOverview | null;
   config: ConfigSnapshot | null;
+  host: HostEnvironment | null;
   games: LibraryGameSummary[];
   droppedPath: string | null;
   onClearDroppedPath: () => void;
@@ -36,6 +40,7 @@ interface HomeViewProps {
 export function HomeView({
   system,
   config,
+  host,
   games,
   droppedPath,
   onClearDroppedPath,
@@ -124,6 +129,7 @@ export function HomeView({
     try {
       const pid = await getApp().LaunchSteam(true);
       onNotify("ok", `Steam active (PID ${pid})`);
+      onLibraryChanged();
     } catch (e) {
       onNotify("err", String(e));
     } finally {
@@ -151,13 +157,22 @@ export function HomeView({
   const cloudMode = system?.cloud_ready?.mode ?? "unavailable";
   const recentGames = games.slice(0, 8);
 
+  const needsSetup =
+    !system?.wrapper_deployed ||
+    !system?.steam_dir ||
+    (host ? !host.has_7z : false) ||
+    !!host?.flatpak_steam ||
+    !!host?.snap_steam;
+
   return (
     <div className="page-centered">
       <div className="page-header">
         <div>
           <h1 className="page-title">Steam Tool Manager</h1>
           <p className="page-subtitle">
-            Manage AppIDs, depot manifests, Steam integration, and cloud saves on Linux.
+            {host?.os_name || "Linux"}
+            {host?.desktop ? ` · ${host.desktop}` : ""}
+            {host?.session_type ? ` (${host.session_type})` : ""}
           </p>
         </div>
         <button className="btn btn-primary btn-sm" onClick={() => onNavigate("add")}>
@@ -165,7 +180,7 @@ export function HomeView({
         </button>
       </div>
 
-      {/* Stat Tiles (LuaTools HomeView style) */}
+      {/* Stat Tiles */}
       <div className="stat-grid-2">
         <button className="stat-tile" onClick={() => onNavigate("manage")}>
           <div>
@@ -199,13 +214,81 @@ export function HomeView({
                 void handleInstallHook();
               }}
             >
-              Install
+              {busyAction ? "Installing…" : "Install"}
             </button>
           ) : (
             <ShieldCheck size={22} className={hookReady ? "ok-text" : "warn-text"} />
           )}
         </div>
       </div>
+
+      {/* Distro / First-run Readiness Checklist */}
+      {needsSetup ? (
+        <div className="grouped-card" style={{ marginBottom: 16 }}>
+          <div className="grouped-row">
+            <div className="row-leading">
+              <AlertTriangle size={16} className="warn-text" />
+              <div>
+                <div className="row-title">Environment Setup Checklist</div>
+                <div className="row-sub">
+                  Complete these checks for full Steam hook and archive support.
+                </div>
+              </div>
+            </div>
+            <button className="btn btn-xs" onClick={() => onNavigate("fixes")}>
+              Open Doctor
+            </button>
+          </div>
+          <div className="row-divider" />
+          <div className="grouped-row" style={{ padding: "10px 16px" }}>
+            <div className="row-leading">
+              {system?.steam_dir ? (
+                <CheckCircle2 size={15} className="ok-text" />
+              ) : (
+                <AlertTriangle size={15} className="warn-text" />
+              )}
+              <div className="row-sub" style={{ margin: 0 }}>
+                {system?.steam_dir
+                  ? `Native Steam detected (${system.steam_dir})`
+                  : host?.flatpak_steam || host?.snap_steam
+                    ? "Detected Flatpak/Snap Steam — AceSLS requires native Linux Steam (~/.local/share/Steam)."
+                    : "Steam not detected yet — install native 64-bit Steam from your distro repo."}
+              </div>
+            </div>
+          </div>
+          {host && !host.has_7z ? (
+            <>
+              <div className="row-divider" />
+              <div className="grouped-row" style={{ padding: "10px 16px" }}>
+                <div className="row-leading">
+                  <AlertTriangle size={15} className="warn-text" />
+                  <div className="row-sub" style={{ margin: 0 }}>
+                    Missing <code>7z</code> / <code>7za</code> / <code>7zz</code> extractor (install{" "}
+                    <code>7zip</code> or <code>p7zip-full</code> before installing AceSLS).
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : null}
+          {!system?.wrapper_deployed ? (
+            <>
+              <div className="row-divider" />
+              <div className="grouped-row" style={{ padding: "10px 16px" }}>
+                <div className="row-sub" style={{ margin: 0 }}>
+                  Deploy official AceSLS SLSsteam, CloudRedirect, and launcher wrapper
+                </div>
+                <button
+                  className="btn btn-primary btn-xs"
+                  disabled={busyAction}
+                  onClick={() => void handleInstallHook()}
+                >
+                  {busyAction ? "Installing…" : "Install Now"}
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Grouped Status Card */}
       <div className="grouped-card">
@@ -224,7 +307,7 @@ export function HomeView({
                 </span>
               </div>
               <div className="row-sub">
-                {system?.steam_dir || "Steam directory auto-detected"}
+                {system?.steam_dir || "Native Steam path not found yet"}
               </div>
             </div>
           </div>
@@ -254,11 +337,13 @@ export function HomeView({
               </div>
               <div className="row-sub">
                 lua.tools:{" "}
-                {config?.luatools_configured ? "Authenticated" : "Guest (sign in via Settings or sidebar)"}
+                {config?.luatools_configured
+                  ? "Authenticated"
+                  : "Guest (sign in via Settings or sidebar)"}
               </div>
             </div>
           </div>
-          <span className="dim" style={{ fontSize: "12px" }}>Configure ›</span>
+          <span className="dim" style={{ fontSize: 12 }}>Configure ›</span>
         </button>
 
         <div className="row-divider" />
@@ -290,7 +375,7 @@ export function HomeView({
               </div>
             </div>
           </div>
-          <span className="dim" style={{ fontSize: "12px" }}>Manage ›</span>
+          <span className="dim" style={{ fontSize: 12 }}>Manage ›</span>
         </button>
       </div>
 
@@ -359,7 +444,10 @@ export function HomeView({
       </div>
 
       {/* Recent / Library Preview Grid */}
-      <div className="row-wrap" style={{ justifyContent: "space-between", marginTop: 22, marginBottom: 8 }}>
+      <div
+        className="row-wrap"
+        style={{ justifyContent: "space-between", marginTop: 22, marginBottom: 8 }}
+      >
         <span className="section-label" style={{ margin: 0 }}>
           Library Games
         </span>

@@ -15,6 +15,7 @@ import { GameCover } from "./GameCover";
 import { GameDetailPanel } from "./GameDetailPanel";
 
 type LibraryFilter = "all" | "installed" | "issues" | "cloud-ready";
+type LibrarySort = "name" | "appid" | "size" | "installed";
 
 interface LibraryViewProps {
   games: LibraryGameSummary[];
@@ -38,11 +39,12 @@ export function LibraryView({
   const [search, setSearch] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [sortBy, setSortBy] = useState<LibrarySort>("name");
   const [busyAppId, setBusyAppId] = useState<number | null>(null);
 
   const filteredGames = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return games.filter((g) => {
+    const list = games.filter((g) => {
       if (q) {
         const matchName = (g.name || "").toLowerCase().includes(q);
         const matchId = String(g.app_id).includes(q);
@@ -55,7 +57,19 @@ export function LibraryView({
       }
       return true;
     });
-  }, [games, search, filter]);
+
+    list.sort((a, b) => {
+      if (sortBy === "appid") return a.app_id - b.app_id;
+      if (sortBy === "size") {
+        return (b.download?.size_on_disk || 0) - (a.download?.size_on_disk || 0);
+      }
+      if (sortBy === "installed") {
+        if (a.installed !== b.installed) return a.installed ? -1 : 1;
+      }
+      return (a.name || `App ${a.app_id}`).localeCompare(b.name || `App ${b.app_id}`);
+    });
+    return list;
+  }, [games, search, filter, sortBy]);
 
   const handleQuickVerify = async (appId: number) => {
     setBusyAppId(appId);
@@ -92,12 +106,14 @@ export function LibraryView({
         <div>
           <h1 className="page-title">Manage Games</h1>
           <p className="page-subtitle">
-            {games.length} {games.length === 1 ? "title" : "titles"} configured in SLSsteam
+            {filteredGames.length} of {games.length}{" "}
+            {games.length === 1 ? "title" : "titles"} in SLSsteam
           </p>
         </div>
         <div className="header-actions">
           <button className="btn btn-sm" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={13} /> {loading ? "Refreshing…" : "Refresh"}
+            <RefreshCw size={13} className={loading ? "spin" : ""} />{" "}
+            {loading ? "Refreshing…" : "Refresh"}
           </button>
           <button className="btn btn-primary btn-sm" onClick={() => onNavigate("add")}>
             <Plus size={14} /> Add Game
@@ -105,7 +121,7 @@ export function LibraryView({
         </div>
       </div>
 
-      {/* Search + Collapsible Filters (LuaTools ManageView pattern) */}
+      {/* Search + Sort + Collapsible Filters */}
       <div className="row-wrap" style={{ marginBottom: showFilters ? 10 : 16 }}>
         <div className="input-wrap" style={{ flex: 1, minWidth: 220 }}>
           <span className="input-icon">
@@ -118,6 +134,18 @@ export function LibraryView({
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        <select
+          className="select"
+          aria-label="Sort games"
+          style={{ height: 32, fontSize: 12.5 }}
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as LibrarySort)}
+        >
+          <option value="name">Sort: Name</option>
+          <option value="installed">Sort: Installed First</option>
+          <option value="size">Sort: Size</option>
+          <option value="appid">Sort: AppID</option>
+        </select>
         <button
           className={`btn btn-sm ${showFilters || filter !== "all" ? "btn-primary" : ""}`}
           onClick={() => setShowFilters((s) => !s)}

@@ -629,3 +629,15 @@ export interface CreditsInfo {
   }[];
   testers: string[];
 }
+
+export interface HostEnvironment {
+  os_name: string;
+  desktop: string;
+  session_type: string;
+  has_7z: boolean;
+  flatpak_steam: boolean;
+  snap_steam: boolean;
+  steam_dir?: string;
+  config_dir: string;
+  data_dir: string;
+}

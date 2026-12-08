@@ -12,6 +12,7 @@ import type {
   DoctorReport,
   ExcludeOwnedResult,
   GameDetails,
+  HostEnvironment,
   HubcapApplyResult,
   HubcapLibraryGame,
   HubcapManifestContents,
@@ -91,6 +92,12 @@ interface WailsAppBridge {
   SaveSupportReportDialog(): Promise<string>;
   CopyTextToClipboard(text: string): Promise<void>;
   GetCredits(): Promise<CreditsInfo>;
+  ToggleFullscreen(): Promise<boolean>;
+  IsFullscreen(): Promise<boolean>;
+  ToggleMaximise(): Promise<boolean>;
+  IsMaximised(): Promise<boolean>;
+  GetHostEnvironment(): Promise<HostEnvironment>;
+  OpenLocalFolder(target: string): Promise<void>;
 }
 
 interface WailsRuntime {

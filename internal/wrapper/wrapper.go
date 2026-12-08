@@ -191,10 +191,12 @@ const GUIDesktopEntry = `[Desktop Entry]
 Name=Steam Tool Manager
 Comment=Manage AceSLS SLSsteam games, depots, metadata, and CloudRedirect saves (stm managed)
 Exec=env -u LD_PRELOAD -u LD_AUDIT %s
-Icon=steam
+Icon=stm-gui
 Terminal=false
 Type=Application
 Categories=Utility;Game;
+StartupWMClass=stm-gui
+StartupNotify=true
 `
 
 func GetLocalBinDir() string {

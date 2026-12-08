@@ -129,3 +129,47 @@ func TestAppBindingsRoundTripContract(t *testing.T) {
 	app.CancelCloudOAuth()
 	app.CancelLuaToolsOAuth()
 }
+
+func TestWindowStateClampsOutOfBounds(t *testing.T) {
+	home := t.TempDir()
+	stateHome := filepath.Join(home, ".local/state")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	p := windowStatePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(`{"width":100,"height":99999,"maximised":true}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	st := loadWindowState()
+	if st.Width != defaultWindowWidth || st.Height != defaultWindowHeight || !st.Maximised {
+		t.Fatalf("expected out-of-bounds dimensions reset to defaults, got %+v", st)
+	}
+}
+
+func TestFirstExistingImportArgAndHostEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local/share"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+
+	luaFile := filepath.Join(home, "620.lua")
+	if err := os.WriteFile(luaFile, []byte("addappid(620)\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := firstExistingImportArg([]string{"--flag", "/nonexistent/file.lua", luaFile})
+	if got != luaFile {
+		t.Fatalf("firstExistingImportArg() = %q, want %q", got, luaFile)
+	}
+
+	app := NewApp()
+	if err := app.OpenLocalFolder("relative/path"); err == nil {
+		t.Fatal("expected relative path to be rejected by OpenLocalFolder")
+	}
+	env := app.GetHostEnvironment()
+	if env.ConfigDir == "" || env.DataDir == "" {
+		t.Fatalf("expected non-empty HostEnvironment dirs, got %+v", env)
+	}
+}

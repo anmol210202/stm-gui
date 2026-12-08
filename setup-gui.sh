@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-command installer & setup for Steam Tool Manager (stm + stm-gui)
-# Tested target: fresh Linux x86_64 systems (Arch, Ubuntu/Debian, Fedora, SteamOS)
+# Universal single-command installer & setup for Steam Tool Manager (stm + stm-gui)
+# Supported distros (Linux x86_64):
+#   - Arch / Manjaro / EndeavourOS / CachyOS / Garuda / SteamOS (pacman)
+#   - Debian / Ubuntu / Linux Mint / Pop!_OS / Zorin / Elementary (apt-get)
+#   - Fedora / Nobara / Ultramarine / RHEL-compatible (dnf / dnf5)
+#   - openSUSE Tumbleweed / Leap (zypper)
+#   - Void Linux (xbps-install)
+#   - Immutable systems (Bazzite / Silverblue / SteamOS): falls back gracefully if build deps live in container/host
 
 REPO_URL="${STM_REPO_URL:-https://github.com/anmol210202/stm-gui.git}"
 BRANCH="${STM_REPO_BRANCH:-master}"
@@ -11,6 +17,7 @@ DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$DATA_HOME/applications"
+ICON_DIR="$DATA_HOME/icons/hicolor"
 SRC_DIR="${STM_SRC_DIR:-$DATA_HOME/stm-src}"
 TOOLS_GO_DIR="$DATA_HOME/stm-go"
 TOOLS_NODE_DIR="$DATA_HOME/stm-node"
@@ -30,40 +37,79 @@ need_sudo() {
     "$@"
   elif command -v sudo >/dev/null 2>&1; then
     sudo "$@"
+  elif command -v doas >/dev/null 2>&1; then
+    doas "$@"
   else
     die "Need root/sudo privileges to run: $*"
   fi
 }
 
+have_gui_build_deps() {
+  command -v git >/dev/null 2>&1 &&
+    command -v curl >/dev/null 2>&1 &&
+    (command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1) &&
+    command -v pkg-config >/dev/null 2>&1 &&
+    (pkg-config --exists webkit2gtk-4.1 2>/dev/null || pkg-config --exists webkit2gtk-4.0 2>/dev/null) &&
+    (command -v 7z >/dev/null 2>&1 || command -v 7za >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1)
+}
+
 install_system_deps() {
-  log "Checking system libraries and build prerequisites..."
+  if have_gui_build_deps; then
+    log "System build libraries, WebKit2GTK, and 7z extractor already present."
+    return 0
+  fi
+
+  # Immutable SteamOS check
+  if command -v steamos-readonly >/dev/null 2>&1 && [ ! -w /usr ]; then
+    warn "SteamOS read-only root detected. Attempting pacman check; if blocked, build inside Distrobox or unlock briefly."
+  fi
+
+  log "Installing missing Linux build prerequisites (GTK3, WebKit2GTK, compiler, 7z)..."
   if command -v pacman >/dev/null 2>&1; then
-    local pkgs=(git curl base-devel pkgconf gtk3 webkit2gtk-4.1)
-    need_sudo pacman -Sy --needed --noconfirm "${pkgs[@]}"
+    local sevenzip="7zip"
+    pacman -Si 7zip >/dev/null 2>&1 || sevenzip="p7zip"
+    need_sudo pacman -Sy --needed --noconfirm \
+      git curl base-devel pkgconf gtk3 webkit2gtk-4.1 "$sevenzip"
   elif command -v apt-get >/dev/null 2>&1; then
     need_sudo apt-get update -y
     local webkit_pkg="libwebkit2gtk-4.1-dev"
     if ! apt-cache show "$webkit_pkg" >/dev/null 2>&1; then
       webkit_pkg="libwebkit2gtk-4.0-dev"
     fi
+    local sevenzip="p7zip-full"
+    apt-cache show "$sevenzip" >/dev/null 2>&1 || sevenzip="7zip"
     need_sudo apt-get install -y --no-install-recommends \
       ca-certificates git curl tar xz-utils build-essential pkg-config \
-      libgtk-3-dev "$webkit_pkg"
+      libgtk-3-dev "$webkit_pkg" "$sevenzip"
   elif command -v dnf >/dev/null 2>&1; then
     local webkit_pkg="webkit2gtk4.1-devel"
     if ! dnf info "$webkit_pkg" >/dev/null 2>&1; then
       webkit_pkg="webkit2gtk4.0-devel"
     fi
+    local sevenzip="p7zip-plugins"
+    dnf info "$sevenzip" >/dev/null 2>&1 || sevenzip="7zip"
     need_sudo dnf install -y \
       git curl tar xz gcc gcc-c++ make pkgconf-pkg-config \
-      gtk3-devel "$webkit_pkg"
+      gtk3-devel "$webkit_pkg" "$sevenzip"
+  elif command -v zypper >/dev/null 2>&1; then
+    local webkit_pkg="webkit2gtk3-soup2-devel"
+    if zypper search -x libwebkit2gtk-4_1-devel >/dev/null 2>&1; then
+      webkit_pkg="libwebkit2gtk-4_1-devel"
+    elif zypper search -x webkit2gtk3-devel >/dev/null 2>&1; then
+      webkit_pkg="webkit2gtk3-devel"
+    fi
+    need_sudo zypper --non-interactive install -y \
+      git curl tar xz gcc gcc-c++ make pkg-config \
+      gtk3-devel "$webkit_pkg" 7zip
+  elif command -v xbps-install >/dev/null 2>&1; then
+    need_sudo xbps-install -Sy \
+      git curl base-devel pkg-config gtk+3-devel webkit2gtk-devel 7zip
   else
-    warn "Unknown package manager; assuming git, curl, gcc, pkg-config, GTK3, and WebKit2GTK are installed."
+    warn "Unsupported package manager; verify git, curl, gcc, pkg-config, GTK3, WebKit2GTK-4.1/4.0, and 7z are installed."
   fi
 }
 
 version_ge() {
-  # Returns 0 if $1 >= $2 (numeric dot-separated)
   [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
 }
 
@@ -141,7 +187,7 @@ sync_repo() {
 }
 
 build_and_install() {
-  mkdir -p "$BIN_DIR" "$APP_DIR"
+  mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR/scalable/apps" "$ICON_DIR/256x256/apps"
 
   log "Building stm-gui frontend..."
   if command -v pnpm >/dev/null 2>&1; then
@@ -172,19 +218,31 @@ build_and_install() {
   )
   chmod 0755 "$BIN_DIR/stm" "$BIN_DIR/stm-gui"
 
+  if [ -f "$SRC_DIR/cmd/stm-gui/assets/icon.svg" ]; then
+    cp -f "$SRC_DIR/cmd/stm-gui/assets/icon.svg" "$ICON_DIR/scalable/apps/stm-gui.svg"
+  fi
+  if [ -f "$SRC_DIR/cmd/stm-gui/assets/icon.png" ]; then
+    cp -f "$SRC_DIR/cmd/stm-gui/assets/icon.png" "$ICON_DIR/256x256/apps/stm-gui.png"
+  fi
+
   log "Creating desktop launcher at $APP_DIR/stm-gui.desktop..."
   cat > "$APP_DIR/stm-gui.desktop" << EOF
 [Desktop Entry]
 Name=Steam Tool Manager
 Comment=Manage AceSLS SLSsteam games, depots, metadata, and CloudRedirect saves (stm managed)
 Exec=env -u LD_PRELOAD -u LD_AUDIT $BIN_DIR/stm-gui
-Icon=steam
+Icon=stm-gui
 Terminal=false
 Type=Application
 Categories=Utility;Game;
+StartupWMClass=stm-gui
+StartupNotify=true
 EOF
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$ICON_DIR" >/dev/null 2>&1 || true
   fi
 }
 
@@ -213,6 +271,16 @@ EOF
   export PATH="$BIN_DIR:$PATH"
 }
 
+check_steam_flavours() {
+  if [ -d "$HOME/.var/app/com.valvesoftware.Steam" ] && [ ! -d "$HOME/.local/share/Steam" ] && [ ! -d "$HOME/.steam/steam" ]; then
+    warn "Detected Flatpak Steam (~/.var/app/com.valvesoftware.Steam) without native Steam."
+    warn "AceSLS SLSsteam hooks require native Linux Steam (~/.local/share/Steam or distro steam package)."
+  fi
+  if [ -d "$HOME/snap/steam" ] && [ ! -d "$HOME/.local/share/Steam" ] && [ ! -d "$HOME/.steam/steam" ]; then
+    warn "Detected Snap Steam (~/snap/steam). Native .deb/.pkg/pacman Steam is strongly recommended for SLSsteam."
+  fi
+}
+
 main() {
   install_system_deps
   ensure_go
@@ -220,16 +288,18 @@ main() {
   sync_repo
   build_and_install
   configure_shell_path
+  check_steam_flavours
 
   log "Running 'stm system install'..."
   if ! "$BIN_DIR/stm" system install; then
-    warn "'stm system install' reported an issue (if Steam is not installed yet, install 64-bit Steam and run 'stm system install' or click Install inside stm-gui)."
+    warn "'stm system install' reported an issue (install 64-bit native Steam and run 'stm system install' or click Install inside stm-gui)."
   fi
 
   printf "\n\033[1;32mDone!\033[0m Installed:\n"
-  printf "  CLI: %s/stm\n" "$BIN_DIR"
-  printf "  GUI: %s/stm-gui\n\n" "$BIN_DIR"
-  printf "Launch GUI with:\n  %s/stm-gui\n" "$BIN_DIR"
+  printf "  CLI:     %s/stm\n" "$BIN_DIR"
+  printf "  GUI:     %s/stm-gui\n" "$BIN_DIR"
+  printf "  Desktop: %s/stm-gui.desktop\n\n" "$APP_DIR"
+  printf "Launch GUI from your application menu or run:\n  %s/stm-gui\n" "$BIN_DIR"
 }
 
 main "$@"

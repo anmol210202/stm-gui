@@ -7,10 +7,14 @@ import {
   Home,
   KeyRound,
   Layers,
+  Maximize2,
+  Minimize2,
   PlusSquare,
+  RefreshCw,
   RotateCw,
   Settings,
   Stethoscope,
+  Upload,
   X,
 } from "lucide-react";
 import { getApp, onFileDrop, onProgressEvent, onRuntimeEvent } from "./api";
@@ -23,6 +27,7 @@ import { MetadataView } from "./components/MetadataView";
 import { SystemView } from "./components/SystemView";
 import type {
   ConfigSnapshot,
+  HostEnvironment,
   LibraryGameSummary,
   NavTab,
   QueuedPublish,
@@ -33,6 +38,13 @@ interface ToastMessage {
   id: number;
   kind: "ok" | "warn" | "err" | "info";
   msg: string;
+}
+
+interface ActiveProgress {
+  task: string;
+  message: string;
+  step?: number;
+  total?: number;
 }
 
 const PRIMARY_NAV: { id: NavTab; label: string; icon: typeof Home }[] = [
@@ -51,16 +63,23 @@ export function App() {
   const [selectedGameId, setSelectedGameId] = useState<number | null>(null);
   const [system, setSystem] = useState<SystemOverview | null>(null);
   const [config, setConfig] = useState<ConfigSnapshot | null>(null);
+  const [host, setHost] = useState<HostEnvironment | null>(null);
   const [pendingQueue, setPendingQueue] = useState<QueuedPublish[]>([]);
   const [droppedPath, setDroppedPath] = useState<string | null>(null);
 
   const [activityOpen, setActivityOpen] = useState(false);
   const [entries, setEntries] = useState<ActivityEntry[]>([]);
-  const [taskRunning, setTaskRunning] = useState(false);
+  const [activeProgress, setActiveProgress] = useState<ActiveProgress | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [signingInLua, setSigningInLua] = useState(false);
 
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [globalDragOver, setGlobalDragOver] = useState(false);
+  const [confirmSteamRestart, setConfirmSteamRestart] = useState(false);
+  const [restartingSteam, setRestartingSteam] = useState(false);
+
   const nextId = useRef(1);
+  const dragDepth = useRef(0);
 
   const notify = useCallback((kind: ToastMessage["kind"], msg: string) => {
     const id = nextId.current++;
@@ -84,16 +103,18 @@ export function App() {
 
   const refreshSystem = useCallback(async () => {
     try {
-      const [sys, cfg, cld] = await Promise.allSettled([
+      const [sys, cfg, cld, hst, fs] = await Promise.allSettled([
         getApp().GetSystemOverview(),
         getApp().GetConfigSnapshot(),
         getApp().GetCloudOverview(false),
+        getApp().GetHostEnvironment(),
+        getApp().IsFullscreen(),
       ]);
       if (sys.status === "fulfilled") setSystem(sys.value);
       if (cfg.status === "fulfilled") setConfig(cfg.value);
-      if (cld.status === "fulfilled") {
-        setPendingQueue(cld.value.pending_queue || []);
-      }
+      if (cld.status === "fulfilled") setPendingQueue(cld.value.pending_queue || []);
+      if (hst.status === "fulfilled") setHost(hst.value);
+      if (fs.status === "fulfilled") setIsFullscreen(fs.value);
     } catch {
       // ignore initial startup race
     }
@@ -108,13 +129,21 @@ export function App() {
     refreshAll();
   }, [refreshAll]);
 
-  // Live Wails events
+  // Live Wails events + single-instance file handoff
   useEffect(() => {
     const offProgress = onProgressEvent((payload) => {
-      setTaskRunning(payload.event.level === "step" || payload.event.level === "info");
-      if (payload.event.level === "pass" || payload.event.level === "fail") {
-        window.setTimeout(() => setTaskRunning(false), 600);
+      const lvl = payload.event.level;
+      if (lvl === "step" || lvl === "info") {
+        setActiveProgress({
+          task: payload.task,
+          message: payload.event.message,
+          step: payload.event.step,
+          total: payload.event.total,
+        });
+      } else if (lvl === "pass" || lvl === "fail") {
+        window.setTimeout(() => setActiveProgress(null), 900);
       }
+
       const id = nextId.current++;
       const at = new Date().toLocaleTimeString([], {
         hour: "2-digit",
@@ -124,15 +153,19 @@ export function App() {
       setEntries((prev) => [{ ...payload, id, at }, ...prev].slice(0, 150));
     });
 
-    const offDrop = onFileDrop((paths) => {
-      const target = paths[0];
+    const handleIncomingPath = (target: string) => {
       if (!target) return;
       setDroppedPath(target);
-      if (tab !== "home" && tab !== "add") {
-        setTab("add");
-      }
+      setGlobalDragOver(false);
+      dragDepth.current = 0;
+      setTab((cur) => (cur === "home" || cur === "add" ? cur : "add"));
       notify("info", `Loaded ${target.split("/").pop()}`);
-    });
+    };
+
+    const offDrop = onFileDrop((paths) => handleIncomingPath(paths[0]));
+    const offOpenFile = onRuntimeEvent<string>("app:open-file", (path) =>
+      handleIncomingPath(path),
+    );
 
     const offOAuth = onRuntimeEvent<{ success?: boolean; error?: string }>(
       "luatools:oauth-done",
@@ -150,11 +183,51 @@ export function App() {
     return () => {
       offProgress();
       offDrop();
+      offOpenFile();
       offOAuth();
     };
-  }, [notify, refreshAll, tab]);
+  }, [notify, refreshAll]);
 
-  // Keyboard shortcuts (1-7 tabs, Esc closes drawer)
+  // Subtle global drag visual cue
+  useEffect(() => {
+    const onDragEnter = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes("Files")) return;
+      dragDepth.current += 1;
+      setGlobalDragOver(true);
+    };
+    const onDragLeave = () => {
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (dragDepth.current === 0) setGlobalDragOver(false);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+    };
+    const onDrop = () => {
+      dragDepth.current = 0;
+      setGlobalDragOver(false);
+    };
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      const next = await getApp().ToggleFullscreen();
+      setIsFullscreen(next);
+    } catch {
+      // ignore if outside Wails
+    }
+  }, []);
+
+  // Keyboard shortcuts (1-7 tabs, F11 fullscreen, Ctrl+R/F5 refresh, Esc dismiss)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -162,12 +235,29 @@ export function App() {
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.tagName === "SELECT";
-      if (e.key === "Escape") {
-        if (activityOpen) setActivityOpen(false);
-        else if (selectedGameId !== null) setSelectedGameId(null);
+
+      if (e.key === "F11") {
+        e.preventDefault();
+        void handleToggleFullscreen();
         return;
       }
-      if (inInput) return;
+
+      if ((e.ctrlKey && e.key.toLowerCase() === "r") || e.key === "F5") {
+        e.preventDefault();
+        refreshAll();
+        notify("info", "Refreshed status & library");
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (confirmSteamRestart) setConfirmSteamRestart(false);
+        else if (activityOpen) setActivityOpen(false);
+        else if (selectedGameId !== null) setSelectedGameId(null);
+        else if (isFullscreen) void handleToggleFullscreen();
+        return;
+      }
+
+      if (inInput || e.ctrlKey || e.metaKey || e.altKey) return;
 
       const order: NavTab[] = ["home", "add", "manage", "depots", "cloud", "fixes", "settings"];
       const idx = Number(e.key) - 1;
@@ -177,16 +267,37 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activityOpen, selectedGameId]);
+  }, [
+    activityOpen,
+    confirmSteamRestart,
+    handleToggleFullscreen,
+    isFullscreen,
+    notify,
+    refreshAll,
+    selectedGameId,
+  ]);
 
-  const handleRestartSteam = async () => {
+  const executeSteamLaunch = async (relaunchIfUnhooked: boolean) => {
+    setRestartingSteam(true);
     try {
-      const pid = await getApp().LaunchSteam(true);
-      notify("ok", `Steam active (PID ${pid})`);
+      const pid = await getApp().LaunchSteam(relaunchIfUnhooked);
+      notify("ok", `Steam launched (PID ${pid})`);
       void refreshSystem();
     } catch (e) {
       notify("err", String(e));
+    } finally {
+      setRestartingSteam(false);
+      setConfirmSteamRestart(false);
     }
+  };
+
+  const handleRestartSteamClick = () => {
+    const running = !!system?.steam_system?.SteamRunning;
+    if (running) {
+      setConfirmSteamRestart(true);
+      return;
+    }
+    void executeSteamLaunch(true);
   };
 
   const handleQuickLuaToolsLogin = async () => {
@@ -205,9 +316,14 @@ export function App() {
     setTab("manage");
   };
 
+  const progressPct =
+    activeProgress?.step && activeProgress?.total && activeProgress.total > 0
+      ? Math.min(100, Math.round((activeProgress.step / activeProgress.total) * 100))
+      : 35;
+
   return (
     <div className="app-frame">
-      {/* Left Navigation Rail (LuaTools MainWindow.xaml style) */}
+      {/* Left Navigation Rail */}
       <aside className="nav-rail">
         <div className="rail-brand">
           <div className="rail-logo">stm</div>
@@ -235,21 +351,43 @@ export function App() {
         </nav>
 
         <div className="rail-spacer" />
+
+        {activeProgress ? (
+          <button
+            className="rail-progress"
+            title={activeProgress.message}
+            onClick={() => setActivityOpen(true)}
+          >
+            <div className="rail-progress-text">{activeProgress.message}</div>
+            <div className="rail-progress-track">
+              <div className="rail-progress-fill" style={{ width: `${progressPct}%` }} />
+            </div>
+          </button>
+        ) : null}
+
         <div className="rail-divider" />
 
         <div className="rail-section">
-          <button className="nav-item" onClick={() => void handleRestartSteam()}>
-            <RotateCw size={16} strokeWidth={1.9} />
+          <button
+            className="nav-item"
+            disabled={restartingSteam}
+            onClick={handleRestartSteamClick}
+          >
+            <RotateCw size={16} strokeWidth={1.9} className={restartingSteam ? "spin" : ""} />
             <span className="nav-item-label">
               {system?.steam_system?.SteamRunning ? "Restart Steam" : "Launch Steam"}
             </span>
           </button>
 
           <button className="nav-item" onClick={() => setActivityOpen(true)}>
-            {taskRunning ? <Download size={16} strokeWidth={1.9} /> : <Activity size={16} strokeWidth={1.9} />}
+            {activeProgress ? (
+              <Download size={16} strokeWidth={1.9} />
+            ) : (
+              <Activity size={16} strokeWidth={1.9} />
+            )}
             <span className="nav-item-label">Activity</span>
-            {taskRunning || pendingQueue.length > 0 ? (
-              <span className={`nav-dot ${taskRunning ? "running" : ""}`} />
+            {activeProgress || pendingQueue.length > 0 ? (
+              <span className={`nav-dot ${activeProgress ? "running" : ""}`} />
             ) : null}
           </button>
 
@@ -273,8 +411,29 @@ export function App() {
               {signingInLua ? "Waiting for browser…" : "Sign in to lua.tools"}
             </button>
           ) : null}
-          <div className="pane-footer-status">
-            {system?.version || "v4.0.3"} · {system?.active_arch ? `${system.active_arch}-bit` : "linux"}
+          <div className="pane-footer-row">
+            <div className="pane-footer-status">
+              {system?.version || "v4.0.3"} · {host?.session_type || "linux"}
+            </div>
+            <div className="rail-util-actions">
+              <button
+                className="rail-icon-btn"
+                title="Refresh (Ctrl+R)"
+                onClick={() => {
+                  refreshAll();
+                  notify("info", "Refreshed status & library");
+                }}
+              >
+                <RefreshCw size={13} />
+              </button>
+              <button
+                className="rail-icon-btn"
+                title={isFullscreen ? "Exit Fullscreen (F11)" : "Fullscreen (F11)"}
+                onClick={() => void handleToggleFullscreen()}
+              >
+                {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -285,6 +444,7 @@ export function App() {
           <HomeView
             system={system}
             config={config}
+            host={host}
             games={games}
             droppedPath={droppedPath}
             onClearDroppedPath={() => setDroppedPath(null)}
@@ -338,6 +498,7 @@ export function App() {
             mode="fixes"
             system={system}
             config={config}
+            host={host}
             onRefreshAll={refreshAll}
             onNotify={notify}
           />
@@ -348,6 +509,7 @@ export function App() {
             mode="settings"
             system={system}
             config={config}
+            host={host}
             onRefreshAll={refreshAll}
             onNotify={notify}
           />
@@ -361,6 +523,50 @@ export function App() {
         onClose={() => setActivityOpen(false)}
         onClear={() => setEntries([])}
       />
+
+      {/* Global Drag Overlay */}
+      {globalDragOver ? (
+        <div className="global-drop-overlay">
+          <div className="global-drop-box">
+            <Upload size={28} className="accent-text" style={{ marginBottom: 8 }} />
+            <div style={{ fontSize: 16, fontWeight: 600 }}>Drop to Import</div>
+            <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+              Release a .lua script, .zip archive, or manifest folder
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Steam Restart Confirmation Modal */}
+      {confirmSteamRestart ? (
+        <div className="modal-backdrop" onClick={() => setConfirmSteamRestart(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>
+              {system?.steam_system?.SLSsteamInjected
+                ? "Restart Steam?"
+                : "Relaunch Steam with SLSsteam Hooks?"}
+            </h3>
+            <p className="muted" style={{ margin: "0 0 18px", fontSize: 13 }}>
+              Steam is currently running
+              {system?.steam_system?.SLSsteamInjected ? "" : " without SLSsteam injected"}. Restarting
+              closes active Steam downloads or running games before starting Steam cleanly via the
+              managed wrapper.
+            </p>
+            <div className="row-wrap" style={{ justifyContent: "flex-end" }}>
+              <button className="btn btn-sm" onClick={() => setConfirmSteamRestart(false)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={restartingSteam}
+                onClick={() => void executeSteamLaunch(true)}
+              >
+                {restartingSteam ? "Restarting…" : "Restart Steam"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Bottom-right Snackbar Toast Stack */}
       {toasts.length > 0 ? (
