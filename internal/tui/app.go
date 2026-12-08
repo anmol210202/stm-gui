@@ -515,6 +515,21 @@ func truncateRunes(value string, maxRunes int) string {
 	return string(runes[:maxRunes-3]) + "..."
 }
 
+func (m model) selectedDetailLine(label, value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	wrapWidth := max(20, m.contentWidth(80)-ansi.StringWidth(label)-2)
+	wrapped := ansi.Wrap(value, wrapWidth, " -/")
+	return "  " + lipgloss.NewStyle().Foreground(ColorSubtext).Render(label+": ") +
+		lipgloss.NewStyle().Foreground(ColorText).Render(wrapped) + "\n"
+}
+
+func (m model) selectedNameLine(name string, appID int) string {
+	return m.selectedDetailLine("Selected", displayAppName(name, appID))
+}
+
 func maskSecret(value string) string {
 	runes := []rune(value)
 	if len(runes) <= 8 {
@@ -2729,7 +2744,11 @@ func (m model) renderLibraryView() string {
 	b.WriteString("  " + lipgloss.NewStyle().Bold(true).Foreground(ColorNeonViolet).Render(title) + "\n\n")
 	b.WriteString("  " + m.libSearchInput.View() + "\n\n")
 
-	b.WriteString(listBoxStyle().Render(m.libraryViewport.View()) + "\n\n")
+	b.WriteString(listBoxStyle().Render(m.libraryViewport.View()) + "\n")
+	if selected, _ := m.librarySelectionWindow(); len(filtered) > 0 && selected >= 0 && selected < len(filtered) {
+		b.WriteString(m.selectedNameLine(m.installedNames[filtered[selected]], filtered[selected]))
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 
@@ -2823,7 +2842,12 @@ func (m model) renderSearchView() string {
 
 	var b strings.Builder
 	b.WriteString("  " + m.searchInput.View() + "\n\n")
-	b.WriteString(listBoxStyle().Render(m.searchViewport.View()) + "\n\n")
+	b.WriteString(listBoxStyle().Render(m.searchViewport.View()) + "\n")
+	if len(m.searchResults) > 0 && m.selectedSrcIdx >= 0 && m.selectedSrcIdx < len(m.searchResults) {
+		item := m.searchResults[m.selectedSrcIdx]
+		b.WriteString(m.selectedNameLine(item.Name, item.AppID))
+	}
+	b.WriteString("\n")
 	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Enter: search / open selected result   ↑/↓: select   Esc: edit query") + "\n")
 	return b.String()
 }
@@ -2936,6 +2960,14 @@ func (m model) detailsContent() string {
 		} else {
 			b.WriteString(" \n")
 		}
+		if cursor >= 0 && cursor < len(info.DLCAppIDs) {
+			dlcID := info.DLCAppIDs[cursor]
+			name := strings.TrimSpace(info.DLCNames[dlcID])
+			if name == "" || name == fmt.Sprintf("App %d", dlcID) {
+				name = fmt.Sprintf("AppID %d", dlcID)
+			}
+			b.WriteString(m.selectedDetailLine("Selected DLC", fmt.Sprintf("%s (%d)", name, dlcID)))
+		}
 		b.WriteString("\n")
 	}
 
@@ -3015,6 +3047,10 @@ func (m model) depotContent() string {
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorNeonViolet).Render(fmt.Sprintf("    ▼ %d more below", remaining)) + "\n")
 	} else {
 		b.WriteString(" \n")
+	}
+	if cursor >= 0 && cursor < len(rows) && rows[cursor].header == "" {
+		depot := rows[cursor].depot
+		b.WriteString(m.selectedDetailLine("Selected depot", fmt.Sprintf("%s (%d)", m.depotLabel(depot), depot.ID)))
 	}
 	b.WriteString("\n")
 	b.WriteString(StyleTabInactive.Render(" [D/Esc] Back to DLCs ") + "\n")
@@ -3123,7 +3159,12 @@ func (m model) renderCloudView() string {
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("Press [r] to load cloud save status.") + "\n")
 		return b.String()
 	}
-	b.WriteString(listBoxStyle().Render(m.cloudViewport.View()) + "\n\n")
+	b.WriteString(listBoxStyle().Render(m.cloudViewport.View()) + "\n")
+	if m.cloudStatus != nil && len(m.cloudStatus.Apps) > 0 && m.selectedCloudIdx >= 0 && m.selectedCloudIdx < len(m.cloudStatus.Apps) {
+		app := m.cloudStatus.Apps[m.selectedCloudIdx]
+		b.WriteString(m.selectedNameLine(app.Name, app.AppID))
+	}
+	b.WriteString("\n")
 	b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("↑/↓: navigate   [Enter/s] sync selected app   [r] refresh") + "\n")
 	return b.String()
 }

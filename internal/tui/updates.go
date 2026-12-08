@@ -193,6 +193,15 @@ func (m model) updatesContent() string {
 			b.WriteString(fmt.Sprintf("%s%d  %s  [Hubcap has no manifest]\n", cursor, update.AppID, truncateRunes(name, 48)))
 		}
 	}
+	if len(visible) > 0 {
+		cursor := clampIndex(m.updateCursor, len(visible))
+		selected := visible[cursor]
+		name := selected.Name
+		if name == "" {
+			name = fmt.Sprintf("AppID %d", selected.AppID)
+		}
+		b.WriteString(m.selectedDetailLine("Selected update", fmt.Sprintf("%s (%d) — %s", name, selected.AppID, metadata.HubcapUpdateSummary(selected))))
+	}
 	b.WriteString("\n  " + lipgloss.NewStyle().Foreground(ColorOverlay).Render("[Enter] update selected   [A] update all changed   [f] show all   [r] re-check   [Esc] back") + "\n")
 	return b.String()
 }

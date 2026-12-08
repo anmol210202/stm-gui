@@ -2085,3 +2085,31 @@ func TestTUIHubcapUpdatesOnlyFromStatusTab(t *testing.T) {
 		t.Fatal("U should open Hubcap updates from System Status")
 	}
 }
+
+func TestTUISelectedFullNameAcrossLists(t *testing.T) {
+	setupTUITestEnv(t)
+	longName := "If Letters Had Pants, Would They Wear Them Like This? What About Numbers? What If They Had Small Shovels And They Dug Stuff Up To Put In A Museum?"
+
+	m := initialModel()
+	m.width = 80
+	m.installedApps = []int{620}
+	m.installedNames[620] = longName
+	m.selectedLibIdx = 0
+	if view := m.View(); !strings.Contains(view, "Selected:") || !strings.Contains(view, "Small Shovels") {
+		t.Fatalf("library missing selected full name:\n%s", view)
+	}
+
+	m.activeTab = tabCloud
+	m.cloudStatus = &cloud.CloudStatus{Apps: []cloud.CloudApp{{AppID: 620, Name: longName}}}
+	m.selectedCloudIdx = 0
+	if view := m.View(); !strings.Contains(view, "Selected:") || !strings.Contains(view, "Small Shovels") {
+		t.Fatalf("cloud missing selected full name:\n%s", view)
+	}
+
+	m.activeTab = tabSearch
+	m.searchResults = []metadata.SearchItem{{AppID: 620, Name: longName, Type: "app"}}
+	m.selectedSrcIdx = 0
+	if view := m.View(); !strings.Contains(view, "Selected:") || !strings.Contains(view, "Small Shovels") {
+		t.Fatalf("search missing selected full name:\n%s", view)
+	}
+}
