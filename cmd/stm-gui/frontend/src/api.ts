@@ -78,6 +78,7 @@ interface WailsAppBridge {
   RepairSystem(): Promise<void>;
   CheckSystemUpdate(): Promise<UpdateCheckResult>;
   UpdateSystem(): Promise<void>;
+  RestartApp(): Promise<void>;
   CreateSnapshot(): Promise<string>;
   RollbackSnapshot(): Promise<void>;
   PurgeSystem(): Promise<void>;

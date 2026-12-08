@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -24,7 +25,7 @@ import (
 	"stm/internal/postinstall"
 	"stm/internal/progress"
 	"stm/internal/steam"
-	"stm/internal/updater"
+	"stm/internal/wrapper"
 )
 
 const Version = "4.0.3"
@@ -367,15 +368,51 @@ func (a *App) RepairSystem() error {
 	return safeErr(a.svc.RepairSystem(a.progressSink("system:repair")))
 }
 
-func (a *App) CheckSystemUpdate() (updater.UpdateCheckResult, error) {
+func (a *App) CheckSystemUpdate() (GUIUpdateCheckResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	res, err := a.svc.CheckSystemUpdate(ctx)
+	res, err := checkGUIUpdate(ctx)
 	return res, safeErr(err)
 }
 
 func (a *App) UpdateSystem() error {
-	return safeErr(a.svc.UpdateSystem(a.progressSink("system:update")))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return safeErr(runGUIUpdate(ctx, a.progressSink("system:update")))
+}
+
+func (a *App) RestartApp() error {
+	target := wrapper.GetGUIPath()
+	if _, err := os.Stat(target); err != nil {
+		exe, exeErr := os.Executable()
+		if exeErr != nil {
+			return safeErr(err)
+		}
+		target = exe
+	}
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return safeErr(err)
+	}
+	defer devNull.Close()
+
+	// Brief delay allows the current instance to exit and release SingleInstanceLock cleanly.
+	cmd := exec.Command("sh", "-c", `sleep 0.6 && exec "$1"`, "sh", target)
+	cmd.Env = paths.SanitizedChildEnv(os.Environ())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdin = devNull
+	cmd.Stdout = devNull
+	cmd.Stderr = devNull
+	if err := cmd.Start(); err != nil {
+		return safeErr(err)
+	}
+	if cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+	return nil
 }
 
 func (a *App) CreateSnapshot() (string, error) {

@@ -213,8 +213,13 @@ build_and_install() {
   log "Building stm CLI and stm-gui ($gui_tags)..."
   (
     cd "$SRC_DIR"
+    rev="$(git rev-parse --short HEAD 2>/dev/null || true)"
     go build -o "$BIN_DIR/stm" ./cmd/stm
-    go build -tags "$gui_tags" -o "$BIN_DIR/stm-gui" ./cmd/stm-gui
+    if [ -n "$rev" ]; then
+      go build -tags "$gui_tags" -ldflags "-X main.BuildCommit=$rev" -o "$BIN_DIR/stm-gui" ./cmd/stm-gui
+    else
+      go build -tags "$gui_tags" -o "$BIN_DIR/stm-gui" ./cmd/stm-gui
+    fi
   )
   chmod 0755 "$BIN_DIR/stm" "$BIN_DIR/stm-gui"
 

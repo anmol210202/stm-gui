@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,5 +174,39 @@ func TestFirstExistingImportArgAndHostEnv(t *testing.T) {
 	env := app.GetHostEnvironment()
 	if env.ConfigDir == "" || env.DataDir == "" {
 		t.Fatalf("expected non-empty HostEnvironment dirs, got %+v", env)
+	}
+}
+
+func TestCheckGUIUpdateUsesGitHubCommit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sha":"abcdef1234567890","commit":{"message":"Add new polish\nextra details"}}`))
+	}))
+	defer srv.Close()
+
+	oldURL := guiCommitAPIURL
+	oldCommit := BuildCommit
+	t.Cleanup(func() {
+		guiCommitAPIURL = oldURL
+		BuildCommit = oldCommit
+	})
+	guiCommitAPIURL = srv.URL
+
+	BuildCommit = "1111111"
+	res, err := checkGUIUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("checkGUIUpdate mismatch err: %v", err)
+	}
+	if !res.UpdateAvailable || res.LatestVersion != "abcdef1" || res.CommitMessage != "Add new polish" {
+		t.Fatalf("expected update available, got %+v", res)
+	}
+
+	BuildCommit = "abcdef1"
+	res2, err := checkGUIUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("checkGUIUpdate match err: %v", err)
+	}
+	if res2.UpdateAvailable {
+		t.Fatalf("expected no update when commit matches, got %+v", res2)
 	}
 }

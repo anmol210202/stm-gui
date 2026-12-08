@@ -77,6 +77,7 @@ export function App() {
   const [globalDragOver, setGlobalDragOver] = useState(false);
   const [confirmSteamRestart, setConfirmSteamRestart] = useState(false);
   const [restartingSteam, setRestartingSteam] = useState(false);
+  const [hasUpdate, setHasUpdate] = useState(false);
 
   const nextId = useRef(1);
   const dragDepth = useRef(0);
@@ -103,18 +104,20 @@ export function App() {
 
   const refreshSystem = useCallback(async () => {
     try {
-      const [sys, cfg, cld, hst, fs] = await Promise.allSettled([
+      const [sys, cfg, cld, hst, fs, upd] = await Promise.allSettled([
         getApp().GetSystemOverview(),
         getApp().GetConfigSnapshot(),
         getApp().GetCloudOverview(false),
         getApp().GetHostEnvironment(),
         getApp().IsFullscreen(),
+        getApp().CheckSystemUpdate(),
       ]);
       if (sys.status === "fulfilled") setSystem(sys.value);
       if (cfg.status === "fulfilled") setConfig(cfg.value);
       if (cld.status === "fulfilled") setPendingQueue(cld.value.pending_queue || []);
       if (hst.status === "fulfilled") setHost(hst.value);
       if (fs.status === "fulfilled") setIsFullscreen(fs.value);
+      if (upd.status === "fulfilled") setHasUpdate(!!upd.value.update_available);
     } catch {
       // ignore initial startup race
     }
@@ -344,6 +347,9 @@ export function App() {
                 <span className="nav-item-label">{item.label}</span>
                 {item.id === "manage" && games.length > 0 ? (
                   <span className="nav-badge">{games.length}</span>
+                ) : null}
+                {item.id === "fixes" && hasUpdate ? (
+                  <span className="nav-badge">Update</span>
                 ) : null}
               </button>
             );

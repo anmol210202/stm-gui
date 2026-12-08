@@ -597,6 +597,8 @@ export interface UpdateCheckResult {
   current_version: string;
   latest_version?: string;
   update_available: boolean;
+  commit_message?: string;
+  repo_url?: string;
 }
 
 export interface ConfigSnapshot {

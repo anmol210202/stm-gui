@@ -45,6 +45,7 @@ export function SystemView({
 }: SystemViewProps) {
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateApplied, setUpdateApplied] = useState(false);
   const [bundle, setBundle] = useState<SupportBundle | null>(null);
   const [credits, setCredits] = useState<CreditsInfo | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -166,12 +167,23 @@ export function SystemView({
     setBusy("update");
     try {
       await getApp().UpdateSystem();
-      onNotify("ok", "stm updated; restart stm-gui to load new binary");
+      setUpdateApplied(true);
+      onNotify("ok", "Updated stm-gui & stm. Click Relaunch to load the new build.");
+      const res = await getApp().CheckSystemUpdate().catch(() => null);
+      if (res) setUpdateInfo(res);
       onRefreshAll();
     } catch (e) {
       onNotify("err", String(e));
     } finally {
       setBusy(null);
+    }
+  };
+
+  const handleRestartApp = async () => {
+    try {
+      await getApp().RestartApp();
+    } catch (e) {
+      onNotify("err", String(e));
     }
   };
 
@@ -614,11 +626,14 @@ export function SystemView({
         </div>
         <div className="row-divider" />
         <div className="grouped-row" style={{ flexWrap: "wrap" }}>
-          <div>
-            <div className="row-title">Application Updates</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="row-title">Application Updates (GitHub)</div>
             <div className="row-sub">
-              Current version: {updateInfo?.current_version || system?.version || "v4.0.3"}
+              Current: {updateInfo?.current_version || system?.version || "v4.0.3"}
               {updateInfo?.latest_version ? ` · Latest: ${updateInfo.latest_version}` : ""}
+              {updateInfo?.update_available && updateInfo?.commit_message
+                ? ` — ${updateInfo.commit_message}`
+                : ""}
             </div>
           </div>
           <div className="row-wrap">
@@ -627,7 +642,7 @@ export function SystemView({
               disabled={busy !== null}
               onClick={() => void handleCheckUpdate()}
             >
-              <RefreshCw size={13} /> Check Update
+              <RefreshCw size={13} className={busy === "check-update" ? "spin" : ""} /> Check Update
             </button>
             {updateInfo?.update_available ? (
               <button
@@ -635,7 +650,12 @@ export function SystemView({
                 disabled={busy !== null}
                 onClick={() => void handleUpdateNow()}
               >
-                Update Now
+                <Download size={13} /> {busy === "update" ? "Updating…" : "Update Now"}
+              </button>
+            ) : null}
+            {updateApplied ? (
+              <button className="btn btn-primary btn-sm" onClick={() => void handleRestartApp()}>
+                <RefreshCw size={13} /> Relaunch stm-gui
               </button>
             ) : null}
           </div>
